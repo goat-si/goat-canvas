@@ -1,0 +1,72 @@
+import { createDemoDoc } from "../core/seed.ts";
+import { openBridge } from "../mcp/bridge.ts";
+import { createEngine } from "../mcp/engine.ts";
+import { snapshot } from "../renderer/snapshot.ts";
+import type { Editor } from "../state/editor.ts";
+import { selectStorage } from "../storage/select.ts";
+import { DocSync } from "../storage/sync.ts";
+import { errorCode } from "../storage/types.ts";
+
+/** Connects the editor to storage and to agents for the life of the page. */
+export class Session {
+  private readonly editor: Editor;
+  private sync: DocSync | null = null;
+  private closeBridge: () => void = () => {};
+
+  constructor(editor: Editor) {
+    this.editor = editor;
+  }
+
+  async start(): Promise<void> {
+    const { editor } = this;
+    editor.set({ phase: { name: "loading" } });
+    const storage = await selectStorage();
+    const sync = new DocSync(storage, {
+      getDoc: () => editor.state.doc,
+      adopt: (doc, changed) => editor.adopt(doc, changed),
+      onStatus: (status) => editor.set({ status }),
+      onConflict: (notice) => editor.addConflict(notice),
+    });
+    editor.set({ storage: { kind: storage.kind, optimistic: storage.optimistic } });
+    try {
+      const { doc, empty, problems } = await sync.load();
+      editor.load(empty ? createDemoDoc() : doc);
+      for (const problem of problems) editor.toast(problem, { tone: "error" });
+    } catch (error) {
+      storage.close();
+      editor.set({ phase: { name: "failed", detail: errorCode(error) } });
+      return;
+    }
+    this.sync = sync;
+    editor.readCopy = (key) => sync.readCopy(key);
+    editor.onDocChange = (source) => {
+      if (source !== "remote") sync.noteChange();
+    };
+    sync.start();
+    this.closeBridge = openBridge(createEngine({
+      live: true,
+      getDoc: () => editor.state.doc,
+      getPageId: () => editor.state.pageId,
+      getSelection: () => editor.state.selection,
+      patch: (ops, label) => editor.patch(ops, label, "agent"),
+      comment: (anchor, author, body) => editor.comment(anchor, author, body, "agent"),
+      reply: (id, author, body) => editor.reply(id, author, body, "agent"),
+      resolve: (id, resolved) => editor.resolve(id, resolved, "agent"),
+      screenshot: (id, scale) => snapshot(editor.state.doc, id, scale),
+    }));
+    document.addEventListener("visibilitychange", this.onHide);
+    addEventListener("pagehide", this.onHide);
+  }
+
+  private readonly onHide = (): void => {
+    if (document.visibilityState === "hidden") void this.sync?.flush();
+  };
+
+  stop(): void {
+    this.closeBridge();
+    void this.sync?.flush();
+    this.sync?.stop();
+    document.removeEventListener("visibilitychange", this.onHide);
+    removeEventListener("pagehide", this.onHide);
+  }
+}

@@ -1,0 +1,214 @@
+import { exportInlineHtml, exportReactTailwind } from "../core/codegen.ts";
+import { visibleComments } from "../core/comments.ts";
+import { framesTouchedBy, PatchError } from "../core/patch.ts";
+import { ancestorsOf, rootIdOf, subtreeIds } from "../core/tree.ts";
+import type { CanvasComment, CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
+import type { CommentAnchor } from "../core/comments.ts";
+import { NAMESPACE, type Schema, TOOLS } from "./schemas.ts";
+
+/** What the tools need from the place they run in: the open app, or a document file. */
+export interface McpHost {
+  /** True when a person has the canvas open, so that there is a selection. */
+  readonly live: boolean;
+  getDoc(): CanvasDoc;
+  getPageId(): string;
+  getSelection(): readonly string[];
+  patch(ops: readonly LayerPatchOp[], label: string): PatchResult | Promise<PatchResult>;
+  comment(anchor: CommentAnchor, author: string, body: string): CanvasComment | Promise<CanvasComment>;
+  reply(id: string, author: string, body: string): void | Promise<void>;
+  resolve(id: string, resolved: boolean): void | Promise<void>;
+  screenshot(id: string, scale: 1 | 2): Promise<{ dataUrl: string; width: number; height: number }>;
+}
+
+export class ToolError extends Error {
+  readonly code: string;
+  readonly details?: Readonly<Record<string, unknown>>;
+  constructor(code: string, message: string, details?: Readonly<Record<string, unknown>>) {
+    super(message);
+    this.name = "ToolError";
+    this.code = code;
+    if (details) this.details = details;
+  }
+}
+
+const typeOf = (value: unknown) => (Array.isArray(value) ? "array" : value === null ? "null" : Number.isInteger(value) ? "integer" : typeof value);
+
+function check(schema: Schema, value: unknown, path: string): void {
+  const type = typeOf(value);
+  if (schema.type && type !== schema.type && !(schema.type === "number" && type === "integer")) throw new ToolError("invalid_args", `${path} must be ${schema.type}, not ${type}`);
+  if (schema.enum && !schema.enum.includes(value as never)) throw new ToolError("invalid_args", `${path} must be one of ${schema.enum.join(", ")}`);
+  if (typeof value === "number" && ((schema.minimum ?? value) > value || (schema.maximum ?? value) < value)) throw new ToolError("invalid_args", `${path} must be between ${schema.minimum} and ${schema.maximum}`);
+  if (type === "array" && schema.items) (value as unknown[]).forEach((item, i) => check(schema.items!, item, `${path}[${i}]`));
+  if (type === "object" && schema.properties) {
+    const input = value as Record<string, unknown>;
+    for (const name of schema.required ?? []) if (input[name] === undefined) throw new ToolError("invalid_args", `${path}.${name} is missing`);
+    for (const [name, item] of Object.entries(input)) {
+      const property = schema.properties[name];
+      if (property) {
+        if (item !== undefined) check(property, item, `${path}.${name}`);
+      } else if (schema.additionalProperties === false) throw new ToolError("invalid_args", `${path}.${name} is not known. Known: ${Object.keys(schema.properties).join(", ") || "none"}`);
+    }
+  }
+}
+
+type Args = Record<string, any>;
+
+function rootOf(doc: CanvasDoc, id: string): string {
+  const root = doc.nodes[id] ? rootIdOf(doc, id) : null;
+  if (!root) throw new ToolError("not_found", `No artboard or layer ${id}`);
+  return root;
+}
+
+function describeFrame(doc: CanvasDoc, id: string) {
+  const { x, y, width, height, rev, pageId } = doc.frames[id]!;
+  const node = doc.nodes[id]!;
+  return { id, name: node.name, pageId, x, y, width, height, rev, layers: subtreeIds(doc.nodes, id).length - 1, hidden: Boolean(node.hidden), locked: Boolean(node.locked) };
+}
+
+function tree(doc: CanvasDoc, id: string, depth: number): Record<string, unknown> {
+  const node = doc.nodes[id]!;
+  return {
+    id, tag: node.tag, name: node.name, ...(node.text !== undefined ? { text: node.text } : {}), styles: node.styles,
+    ...(Object.keys(node.attrs).length > 0 ? { attrs: node.attrs } : {}), ...(node.hidden ? { hidden: true } : {}), ...(node.locked ? { locked: true } : {}),
+    ...(node.children.length === 0 ? {} : depth > 0 ? { children: node.children.map((child) => tree(doc, child, depth - 1)) } : { childCount: node.children.length }),
+  };
+}
+
+const describeComment = (comment: CanvasComment) => ({
+  id: comment.id, pageId: comment.pageId, frameId: comment.frameId, layerId: comment.nodeId, resolved: comment.resolved,
+  messages: comment.messages.map(({ author, body, at }) => ({ author, body, at: new Date(at).toISOString() })),
+});
+
+function checkRev(doc: CanvasDoc, ops: readonly LayerPatchOp[], expected: unknown): void {
+  if (expected === undefined || expected === null) return;
+  const touched = framesTouchedBy(doc, ops);
+  let wanted: Record<string, unknown>;
+  if (typeof expected === "number") {
+    if (touched.length > 1) throw new ToolError("invalid_args", "expectedRev must be {artboardId: rev} when the ops touch several artboards", { frames: touched });
+    wanted = touched[0] ? { [touched[0]]: expected } : {};
+  } else if (typeOf(expected) === "object") wanted = expected as Record<string, unknown>;
+  else throw new ToolError("invalid_args", "expectedRev must be a number or {artboardId: rev}");
+  const current: Record<string, number | null> = {};
+  for (const [id, rev] of Object.entries(wanted)) if (doc.frames[id]?.rev !== rev) current[id] = doc.frames[id]?.rev ?? null;
+  if (Object.keys(current).length > 0) throw new ToolError("conflict", "The artboard changed since you read it. Read it again, then patch. Nothing was applied", { currentRev: current });
+}
+
+const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
+  list_frames(host, { pageId = host.getPageId() }) {
+    const doc = host.getDoc();
+    const pages = pageId === "all" ? doc.pages : doc.pages.filter((page) => page.id === pageId);
+    if (pages.length === 0) throw new ToolError("not_found", `No page ${pageId}`, { pages: doc.pages.map(({ id, name }) => ({ id, name })) });
+    return { pages: doc.pages.map(({ id, name, frameIds }) => ({ id, name, frames: frameIds.length, open: id === host.getPageId() })), frames: pages.flatMap((page) => page.frameIds.map((id) => describeFrame(doc, id))) };
+  },
+  read_layers(host, { id, format = "tree", depth = 8 }) {
+    const doc = host.getDoc();
+    const frameId = rootOf(doc, id);
+    const head = { id, frameId, rev: doc.frames[frameId]!.rev, format };
+    return format === "html" ? { ...head, html: exportInlineHtml(doc, id) } : { ...head, layer: tree(doc, id, depth) };
+  },
+  find_layers(host, { query = "", tag, frameId, limit = 50 }) {
+    const doc = host.getDoc();
+    if (frameId !== undefined && !doc.frames[frameId]) throw new ToolError("not_found", `No artboard ${frameId}`);
+    const needle = String(query).trim().toLowerCase();
+    if (!needle && !tag) throw new ToolError("invalid_args", "query or tag is missing");
+    const frames = frameId ? [frameId] : doc.pages.flatMap((page) => page.frameIds);
+    const found = frames.flatMap((frame) => subtreeIds(doc.nodes, frame).map((id) => ({ frame, node: doc.nodes[id]! })))
+      .filter(({ node }) => (!tag || node.tag.toLowerCase() === String(tag).toLowerCase()) && (!needle || `${node.name}\n${node.text ?? ""}`.toLowerCase().includes(needle)));
+    return {
+      total: found.length,
+      layers: found.slice(0, limit).map(({ frame, node }) => ({
+        id: node.id, name: node.name, tag: node.tag, ...(node.text ? { text: node.text } : {}), frameId: frame, rev: doc.frames[frame]!.rev,
+        path: ancestorsOf(doc, node.id).map((item) => item.name).reverse().join(" / "),
+      })),
+    };
+  },
+  async patch_layers(host, { ops, expectedRev, label }) {
+    checkRev(host.getDoc(), ops, expectedRev);
+    try {
+      const { doc, created, changed, dropped, frames } = await host.patch(ops, label ? String(label).slice(0, 80) : "Agent edit");
+      return { applied: ops.length, created, changed, dropped, rev: Object.fromEntries(frames.map((id) => [id, doc.frames[id]!.rev])) };
+    } catch (error) {
+      if (error instanceof PatchError) throw new ToolError(error.code, `${error.message}. Nothing was applied`, { opIndex: error.index });
+      throw error;
+    }
+  },
+  read_selection(host) {
+    const doc = host.getDoc();
+    return {
+      live: host.live, pageId: host.getPageId(),
+      selection: host.getSelection().filter((id) => doc.nodes[id]).map((id) => {
+        const node = doc.nodes[id]!;
+        const frameId = rootOf(doc, id);
+        return { id, kind: id === frameId ? "frame" : "layer", name: node.name, tag: node.tag, ...(node.text ? { text: node.text } : {}), frameId, frameName: doc.nodes[frameId]!.name, rev: doc.frames[frameId]!.rev };
+      }),
+    };
+  },
+  async screenshot(host, { id, scale = 1 }) {
+    rootOf(host.getDoc(), id);
+    try {
+      return { id, scale, mimeType: "image/png", ...(await host.screenshot(id, scale)) };
+    } catch (error) {
+      if (error instanceof ToolError) throw error;
+      throw new ToolError("screenshot_failed", error instanceof Error ? error.message : "The picture could not be drawn");
+    }
+  },
+  read_code(host, { id, format = "react" }) {
+    const doc = host.getDoc();
+    const frameId = rootOf(doc, id);
+    return { id, frameId, rev: doc.frames[frameId]!.rev, format, code: format === "html" ? exportInlineHtml(doc, id) : exportReactTailwind(doc, id) };
+  },
+  async comments(host, { action = "list", commentId, id, body, author = "Agent", pageId, includeResolved = false }) {
+    if (action === "list") return { comments: visibleComments(host.getDoc(), pageId).filter((comment) => includeResolved || !comment.resolved).map(describeComment) };
+    if (action === "add" || action === "reply") if (!String(body ?? "").trim()) throw new ToolError("invalid_args", "body is missing");
+    if (action === "add") {
+      const frameId = rootOf(host.getDoc(), id ?? "");
+      return { comment: describeComment(await host.comment({ pageId: host.getDoc().frames[frameId]!.pageId, nodeId: id }, author, body)) };
+    }
+    if (!commentId || !host.getDoc().comments[commentId]) throw new ToolError("not_found", `No comment ${commentId ?? ""}`);
+    if (action === "reply") await host.reply(commentId, author, body);
+    else await host.resolve(commentId, action === "resolve");
+    return { comment: describeComment(host.getDoc().comments[commentId]!) };
+  },
+};
+
+export interface McpEngine {
+  readonly tools: typeof TOOLS;
+  /** Runs a tool by its bare or full name. Rejects with ToolError. */
+  call(name: string, args?: unknown): Promise<unknown>;
+}
+
+export function createEngine(host: McpHost): McpEngine {
+  return {
+    tools: TOOLS,
+    async call(name, args) {
+      const bare = name.startsWith(`${NAMESPACE}.`) ? name.slice(NAMESPACE.length + 1) : name;
+      const tool = TOOLS.find((item) => item.name === bare);
+      if (!tool) throw new ToolError("unknown_tool", `No tool ${name}. Known: ${TOOLS.map((item) => item.name).join(", ")}`);
+      const input = args ?? {};
+      check(tool.inputSchema, input, bare);
+      return handlers[bare]!(host, input as Args);
+    },
+  };
+}
+
+type Content = { readonly type: "text"; readonly text: string } | { readonly type: "image"; readonly data: string; readonly mimeType: string };
+export interface CallResult {
+  readonly content: readonly Content[];
+  readonly structuredContent?: Readonly<Record<string, unknown>>;
+  readonly isError?: boolean;
+}
+
+/** A tool call in the result form of MCP. A failed call is a result with `isError`, so that the model can read why. */
+export async function callForMcp(engine: McpEngine, name: string, args: unknown): Promise<CallResult> {
+  try {
+    const value = (await engine.call(name, args)) as Record<string, unknown>;
+    if (typeof value.dataUrl === "string") {
+      const { dataUrl, ...rest } = value;
+      return { content: [{ type: "image", data: (dataUrl as string).slice((dataUrl as string).indexOf(",") + 1), mimeType: "image/png" }, { type: "text", text: JSON.stringify(rest) }], structuredContent: rest };
+    }
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  } catch (error) {
+    const failure = { error: error instanceof ToolError ? error.code : "tool_failed", message: error instanceof Error ? error.message : String(error), ...(error instanceof ToolError ? error.details : {}) };
+    return { content: [{ type: "text", text: JSON.stringify(failure) }], isError: true };
+  }
+}

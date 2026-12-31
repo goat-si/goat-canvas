@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "openpeach-level2",
+  "slug": "openpeach_level2",
+  "name": "OpenPeach (Level 2 example)",
+  "description": "Example manifest: a local tool that runs as an MCP sidecar. GOAT starts it on the first call and stops it when it is idle.",
+  "version": "0.1.0",
+  "level": 2,
+  "runtime": {
+    "sidecar": {
+      "command": "openpeach",
+      "args": ["mcp", "--stdio"],
+      "idleTimeoutSecs": 300
+    }
+  },
+  "ui": {
+    "slots": ["right_dock", "tab"],
+    "defaultSlot": "right_dock",
+    "icon": "canvas"
+  },
+  "permissions": {
+    "storage": false,
+    "composerChip": true,
+    "network": false,
+    "localAgent": true,
+    "bots": false,
+    "externalAcp": false
+  },
+  "mcp": {
+    "namespace": "app.openpeach_level2",
+    "tools": []
+  }
+}

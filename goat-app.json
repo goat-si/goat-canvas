@@ -12,7 +12,11 @@
     "wasm": false
   },
   "ui": {
-    "slots": ["rail", "right_dock", "tab"],
+    "slots": [
+      "rail",
+      "right_dock",
+      "tab"
+    ],
     "defaultSlot": "right_dock",
     "icon": "canvas"
   },
@@ -27,14 +31,270 @@
   "mcp": {
     "namespace": "app.goat_canvas",
     "tools": [
-      { "name": "list_frames", "description": "List artboard frames on the current or specified page." },
-      { "name": "read_layers", "description": "Read the layer tree or sanitized HTML of a frame or layer." },
-      { "name": "find_layers", "description": "Search layers by text, tag, or name across frames." },
-      { "name": "patch_layers", "description": "Atomically apply immutable layer patch operations with optimistic expectedRev check." },
-      { "name": "read_selection", "description": "Read the currently selected frame/layer IDs (also attached as composer chips)." },
-      { "name": "screenshot", "description": "Render a PNG data URL snapshot of a frame or layer at 1x or 2x scale." },
-      { "name": "read_code", "description": "Export clean React+Tailwind or inline-CSS HTML for a frame or layer." },
-      { "name": "comments", "description": "List, add, reply to, or resolve canvas comment pins." }
+      {
+        "name": "list_frames",
+        "description": "List artboard frames on the current or specified page.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "pageId": {
+              "type": "string",
+              "description": "Page ID. Default: the open page. Use \"all\" for every page"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "read_layers",
+        "description": "Read the layer tree or sanitized HTML of a frame or layer.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artboard or layer ID"
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "tree",
+                "html"
+              ],
+              "default": "tree"
+            },
+            "depth": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 48,
+              "default": 8,
+              "description": "Levels of child layers in a tree"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "find_layers",
+        "description": "Search layers by text, tag, or name across frames.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "Words to find in the name or text, upper and lower case alike"
+            },
+            "tag": {
+              "type": "string",
+              "description": "Only this tag, such as button"
+            },
+            "frameId": {
+              "type": "string",
+              "description": "Only inside this artboard"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "patch_layers",
+        "description": "Atomically apply immutable layer patch operations with optimistic expectedRev check.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "ops": {
+              "type": "array",
+              "description": "Applied in order as one undo step. If one is invalid, none is applied",
+              "items": {
+                "type": "object",
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "enum": [
+                      "insert",
+                      "update_style",
+                      "update_text",
+                      "update_attrs",
+                      "rename",
+                      "toggle",
+                      "move",
+                      "duplicate",
+                      "delete"
+                    ]
+                  },
+                  "nodeId": {
+                    "type": "string",
+                    "description": "Layer or artboard ID. Every op except insert needs it"
+                  },
+                  "parentId": {
+                    "type": "string",
+                    "description": "insert, move, duplicate: the new parent layer. A page ID makes or moves an artboard"
+                  },
+                  "index": {
+                    "type": "integer",
+                    "description": "insert, move: place among the parent's children, counted without the moved layer"
+                  },
+                  "node": {
+                    "type": "object",
+                    "description": "insert: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}"
+                  },
+                  "styles": {
+                    "type": "object",
+                    "description": "update_style: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size"
+                  },
+                  "attrs": {
+                    "type": "object",
+                    "description": "update_attrs: attributes. null removes one"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "update_text"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "rename"
+                  },
+                  "hidden": {
+                    "type": "boolean",
+                    "description": "toggle"
+                  },
+                  "locked": {
+                    "type": "boolean",
+                    "description": "toggle"
+                  }
+                }
+              }
+            },
+            "expectedRev": {
+              "description": "The rev you read: a number if the ops touch one artboard, or {artboardId: rev}. A stale rev applies nothing and answers conflict"
+            },
+            "label": {
+              "type": "string",
+              "description": "Name of the undo step"
+            }
+          },
+          "required": [
+            "ops"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "read_selection",
+        "description": "Read the currently selected frame/layer IDs (also attached as composer chips).",
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "screenshot",
+        "description": "Render a PNG data URL snapshot of a frame or layer at 1x or 2x scale.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artboard or layer ID"
+            },
+            "scale": {
+              "type": "integer",
+              "enum": [
+                1,
+                2
+              ],
+              "default": 1
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "read_code",
+        "description": "Export clean React+Tailwind or inline-CSS HTML for a frame or layer.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artboard or layer ID"
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "react",
+                "html"
+              ],
+              "default": "react"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "comments",
+        "description": "List, add, reply to, or resolve canvas comment pins.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "list",
+                "add",
+                "reply",
+                "resolve",
+                "reopen"
+              ],
+              "default": "list"
+            },
+            "commentId": {
+              "type": "string",
+              "description": "reply, resolve, reopen"
+            },
+            "id": {
+              "type": "string",
+              "description": "add: the artboard or layer to pin to"
+            },
+            "body": {
+              "type": "string",
+              "description": "add, reply"
+            },
+            "author": {
+              "type": "string",
+              "description": "Name shown on the comment. Default: Agent"
+            },
+            "pageId": {
+              "type": "string",
+              "description": "list: only this page"
+            },
+            "includeResolved": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "additionalProperties": false
+        }
+      }
     ]
   }
 }

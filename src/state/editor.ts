@@ -1,0 +1,233 @@
+import { addComment, type CommentAnchor, deleteComment, replyToComment, resolveComment } from "../core/comments.ts";
+import { diffDocs, EMPTY_HISTORY, type History, record, step } from "../core/history.ts";
+import { addPage, createDoc, deletePage, renamePage } from "../core/pages.ts";
+import { applyLayerPatches, PatchError } from "../core/patch.ts";
+import { parseFrame } from "../core/records.ts";
+import { rootIdOf } from "../core/tree.ts";
+import type { CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
+import type { WheelMode } from "../renderer/camera.ts";
+import type { CanvasStorage } from "../storage/types.ts";
+import type { ConflictNotice, SaveStatus } from "../storage/sync.ts";
+import { toInput } from "./layerInput.ts";
+
+export type Tool = "select" | "hand" | "frame" | "box" | "text" | "comment";
+export type RightTab = "design" | "comments";
+export interface Toast {
+  readonly id: number;
+  readonly text: string;
+  readonly detail?: string;
+  readonly tone: "info" | "error";
+}
+export type OpenComment = { readonly kind: "thread"; readonly id: string } | { readonly kind: "draft"; readonly anchor: CommentAnchor };
+export interface TextDialog {
+  readonly title: string;
+  readonly note: string;
+  readonly text?: string;
+  readonly image?: string;
+}
+
+/** `failed` means that stored work could not be read. Nothing is written then, so nothing can be lost. */
+export type Phase = { readonly name: "loading" } | { readonly name: "ready" } | { readonly name: "failed"; readonly detail: string };
+
+export interface EditorState {
+  readonly phase: Phase;
+  readonly doc: CanvasDoc;
+  readonly pageId: string;
+  readonly selection: readonly string[];
+  readonly editingId: string | null;
+  readonly tool: Tool;
+  readonly history: History;
+  readonly status: SaveStatus;
+  readonly storage: Pick<CanvasStorage, "kind" | "optimistic"> | null;
+  readonly conflicts: readonly ConflictNotice[];
+  readonly toasts: readonly Toast[];
+  readonly openComment: OpenComment | null;
+  readonly rightTab: RightTab;
+  readonly leftOpen: boolean;
+  readonly rightOpen: boolean;
+  readonly wheelMode: WheelMode;
+  readonly dialog: TextDialog | null;
+}
+
+export type ChangeSource = "person" | "agent" | "remote";
+
+/** The one store of the app. Panels read it through `useEditor`. The canvas and the gestures use it directly. */
+export class Editor {
+  state: EditorState;
+  /** Called after each document change, with the layers it touched. */
+  onDocChange: (source: ChangeSource) => void = () => {};
+  /** Points out layers that an agent or another window changed. */
+  onPulse: (ids: readonly string[]) => void = () => {};
+  readCopy: (key: string) => Promise<string | null> = async () => null;
+  private readonly listeners = new Set<() => void>();
+  private toastId = 0;
+
+  constructor(doc: CanvasDoc = createDoc()) {
+    const wide = typeof innerWidth === "number" ? innerWidth : 1440;
+    this.state = {
+      phase: { name: "loading" }, doc, pageId: doc.pages[0]!.id, selection: [], editingId: null, tool: "select", history: EMPTY_HISTORY, status: { state: "saved" }, storage: null,
+      conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= 860, wheelMode: "auto", dialog: null,
+    };
+  }
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  set(change: Partial<EditorState>): void {
+    const keys = Object.keys(change) as (keyof EditorState)[];
+    if (keys.every((key) => Object.is(change[key], this.state[key]))) return;
+    this.state = { ...this.state, ...change };
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  /** Swaps the document and drops references to layers and pages that no longer exist. */
+  private setDoc(doc: CanvasDoc, source: ChangeSource, change: Partial<EditorState> = {}): void {
+    const pageId = change.pageId ?? this.state.pageId;
+    const page = doc.pages.find((item) => item.id === pageId) ?? doc.pages[0]!;
+    const selection = (change.selection ?? this.state.selection).filter((id) => {
+      const root = doc.nodes[id] ? rootIdOf(doc, id) : null;
+      return root && doc.frames[root]!.pageId === page.id;
+    });
+    const same = selection.length === this.state.selection.length && selection.every((id, i) => id === this.state.selection[i]);
+    const { editingId, openComment } = this.state;
+    this.set({
+      ...change, doc, pageId: page.id, selection: same ? this.state.selection : selection,
+      editingId: editingId && doc.nodes[editingId] ? editingId : null,
+      openComment: openComment?.kind === "thread" && !doc.comments[openComment.id] ? null : change.openComment !== undefined ? change.openComment : openComment,
+    });
+    this.onDocChange(source);
+  }
+
+  load(doc: CanvasDoc): void {
+    this.setDoc(doc, "remote", { pageId: doc.pages[0]!.id, selection: [], history: EMPTY_HISTORY, phase: { name: "ready" } });
+  }
+
+  adopt(doc: CanvasDoc, changed: readonly string[]): void {
+    this.setDoc(doc, "remote");
+    if (changed.length > 0) this.onPulse(changed);
+  }
+
+  /** One batch, one undo step. Throws PatchError like the engine does. */
+  patch(ops: readonly LayerPatchOp[], label: string, source: ChangeSource = "person", select?: (result: PatchResult) => readonly string[]): PatchResult {
+    const { doc, history } = this.state;
+    const result = applyLayerPatches(doc, ops);
+    if (result.doc !== doc) {
+      this.setDoc(result.doc, source, { history: record(history, diffDocs(doc, result.doc, label)), ...(select ? { selection: select(result) } : {}) });
+      if (source === "agent") this.onPulse(result.changed.length > 0 ? result.changed : result.frames);
+    }
+    return result;
+  }
+
+  /** `patch` for a person: problems become a message instead of an exception. */
+  edit(ops: readonly LayerPatchOp[], label: string, select?: (result: PatchResult) => readonly string[]): PatchResult | null {
+    if (ops.length === 0) return null;
+    try {
+      const result = this.patch(ops, label, "person", select);
+      this.reportDropped(result.dropped);
+      return result;
+    } catch (error) {
+      if (!(error instanceof PatchError)) throw error;
+      this.toast("That change is not possible", { detail: error.message.replace(/^op \d+: /, ""), tone: "error" });
+      return null;
+    }
+  }
+
+  reportDropped(dropped: readonly string[]): void {
+    if (dropped.length === 0) return;
+    const more = dropped.length > 3 ? ` and ${dropped.length - 3} more` : "";
+    this.toast(dropped.length === 1 ? "One item was removed for safety" : `${dropped.length} items were removed for safety`, { detail: dropped.slice(0, 3).join(". ") + more });
+  }
+
+  undo(): void {
+    this.travel("back");
+  }
+  redo(): void {
+    this.travel("forward");
+  }
+  private travel(direction: "back" | "forward"): void {
+    const moved = step(this.state.doc, this.state.history, direction);
+    if (!moved) return;
+    if (moved.result.doc) {
+      this.setDoc(moved.result.doc, "person", { history: moved.history });
+      return;
+    }
+    this.set({ history: moved.history });
+    this.toast(`${direction === "back" ? "Undo" : "Redo"} of "${moved.label}" was skipped`, { detail: moved.result.reason });
+  }
+
+  select(ids: readonly string[]): void {
+    const { selection } = this.state;
+    if (ids.length === selection.length && ids.every((id, i) => id === selection[i])) return;
+    this.set({ selection: ids });
+  }
+
+  openPage(pageId: string): void {
+    if (pageId !== this.state.pageId) this.set({ pageId, selection: [], editingId: null, openComment: null });
+  }
+
+  private changePages(next: CanvasDoc, label: string, change: Partial<EditorState> = {}): void {
+    if (next === this.state.doc) return;
+    this.setDoc(next, "person", { history: record(this.state.history, diffDocs(this.state.doc, next, label)), ...change });
+  }
+  addPage(): void {
+    const { doc, pageId } = addPage(this.state.doc);
+    this.changePages(doc, "Add page", { pageId, selection: [] });
+  }
+  renamePage(pageId: string, name: string): void {
+    this.changePages(renamePage(this.state.doc, pageId, name), "Rename page");
+  }
+  deletePage(pageId: string): void {
+    this.changePages(deletePage(this.state.doc, pageId), "Delete page");
+  }
+
+  comment(anchor: CommentAnchor, author: string, body: string, source: ChangeSource = "person") {
+    const { doc, comment } = addComment(this.state.doc, anchor, author, body);
+    this.setDoc(doc, source, source === "person" ? { openComment: { kind: "thread", id: comment.id } } : {});
+    return comment;
+  }
+  reply(id: string, author: string, body: string, source: ChangeSource = "person"): void {
+    this.setDoc(replyToComment(this.state.doc, id, author, body), source);
+  }
+  resolve(id: string, resolved: boolean, source: ChangeSource = "person"): void {
+    this.setDoc(resolveComment(this.state.doc, id, resolved), source);
+  }
+  removeComment(id: string): void {
+    this.setDoc(deleteComment(this.state.doc, id), "person");
+  }
+
+  toast(text: string, options: { detail?: string; tone?: Toast["tone"] } = {}): void {
+    this.toastId += 1;
+    const toast: Toast = { id: this.toastId, text, tone: options.tone ?? "info", ...(options.detail ? { detail: options.detail } : {}) };
+    this.set({ toasts: [...this.state.toasts.slice(-2), toast] });
+    setTimeout(() => this.dismiss(toast.id), options.detail || options.tone === "error" ? 7000 : 3000);
+  }
+  dismiss(id: number): void {
+    if (this.state.toasts.some((toast) => toast.id === id)) this.set({ toasts: this.state.toasts.filter((toast) => toast.id !== id) });
+  }
+
+  addConflict(notice: ConflictNotice): void {
+    this.set({ conflicts: [...this.state.conflicts.filter((item) => item.frameId !== notice.frameId), notice] });
+  }
+  dropConflict(copyKey: string): void {
+    this.set({ conflicts: this.state.conflicts.filter((item) => item.copyKey !== copyKey) });
+  }
+
+  /** Puts the set-aside version next to the artboard that took its place, so that a person can compare the two. */
+  async restoreConflict(notice: ConflictNotice): Promise<void> {
+    try {
+      const text = await this.readCopy(notice.copyKey);
+      const kept = text ? parseFrame(text) : null;
+      if (!kept) throw new Error("The copy could not be read");
+      const from: CanvasDoc = { ...createDoc(), nodes: kept.nodes, frames: { [kept.frame.id]: kept.frame } };
+      const now = this.state.doc.frames[notice.frameId];
+      const place = { left: (now ?? kept.frame).x, top: (now ? now.y + now.height : kept.frame.y) + 80 };
+      const input = toInput(from, kept.frame.id, { ...place, name: `${notice.name} (your version)` });
+      const pageId = this.state.doc.pages.some((page) => page.id === kept.frame.pageId) ? kept.frame.pageId : this.state.pageId;
+      if (this.edit([{ op: "insert", parentId: pageId, node: input }], "Restore your version", (result) => result.created)) this.dropConflict(notice.copyKey);
+    } catch (error) {
+      this.toast("Your version could not be restored", { detail: error instanceof Error ? error.message : undefined, tone: "error" });
+    }
+  }
+}

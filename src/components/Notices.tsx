@@ -1,0 +1,58 @@
+import { useEffect, useRef } from "react";
+import { copyText } from "../interaction/clipboard.ts";
+import { useApp, useEditor } from "../state/useEditor.ts";
+import { IconButton } from "./controls.tsx";
+
+export function Toasts() {
+  const { editor } = useApp();
+  const toasts = useEditor((state) => state.toasts);
+  return (
+    <div className="toasts" role="status" aria-live="polite">
+      {toasts.map((toast) => (
+        <div key={toast.id} className={`toast is-${toast.tone}`} data-testid="toast">
+          <div><strong>{toast.text}</strong>{toast.detail && <p>{toast.detail}</p>}</div>
+          <IconButton icon="close" label="Dismiss" onClick={() => editor.dismiss(toast.id)} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function ConflictBar() {
+  const { editor } = useApp();
+  const conflicts = useEditor((state) => state.conflicts);
+  const notice = conflicts[0];
+  if (!notice) return null;
+  return (
+    <div className="conflict-bar" role="alert" data-testid="conflict">
+      <p><strong>"{notice.name}" was also changed somewhere else.</strong> You see that version now. Yours is kept.</p>
+      <button type="button" className="button is-solid" onClick={() => void editor.restoreConflict(notice)}>Put mine next to it</button>
+      <button type="button" className="button" onClick={() => editor.dropConflict(notice.copyKey)}>Keep this one</button>
+    </div>
+  );
+}
+
+export function Dialog() {
+  const { editor } = useApp();
+  const dialog = useEditor((state) => state.dialog);
+  const element = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (dialog && !element.current?.open) element.current?.showModal();
+  }, [dialog]);
+  if (!dialog) return null;
+  const close = () => editor.set({ dialog: null });
+  return (
+    <dialog ref={element} className="dialog" aria-label={dialog.title} onClose={close}>
+      <header><h2>{dialog.title}</h2><IconButton icon="close" label="Close" onClick={close} /></header>
+      <p>{dialog.note}</p>
+      {dialog.text !== undefined && <textarea readOnly value={dialog.text} rows={14} aria-label={dialog.title} onFocus={(event) => event.currentTarget.select()} />}
+      {dialog.image && <img src={dialog.image} alt={dialog.title} />}
+      {dialog.text !== undefined && <footer><button type="button" className="button is-solid" onClick={async () => {
+        if (await copyText(dialog.text!)) {
+          editor.toast("Copied");
+          close();
+        }
+      }}>Try to copy again</button></footer>}
+    </dialog>
+  );
+}

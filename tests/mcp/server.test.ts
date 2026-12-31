@@ -1,0 +1,67 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import manifest from "../../goat-app.json" with { type: "json" };
+import level2 from "../../examples/openpeach-level2/goat-app.json" with { type: "json" };
+import { TOOLS } from "../../src/mcp/schemas.ts";
+
+let folder = "";
+const clients: Client[] = [];
+async function connect(...args: string[]): Promise<Client> {
+  const client = new Client({ name: "test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["mcp-server/index.ts", ...args], stderr: "pipe" }));
+  clients.push(client);
+  return client;
+}
+const call = async (client: Client, name: string, args: Record<string, unknown> = {}) => (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { type: string; text: string }[]; structuredContent: any };
+
+describe("the stdio server, driven by the official MCP client", () => {
+  beforeEach(async () => {
+    folder = await mkdtemp(join(tmpdir(), "goat-canvas-test-"));
+  });
+  afterEach(async () => {
+    for (const client of clients.splice(0)) await client.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+
+  it("lists the tools, edits a document file and finds the edit again after a restart", async () => {
+    const path = join(folder, "design.json");
+    const one = await connect("--doc", path, "--demo");
+    expect((await one.listTools()).tools.map((tool) => tool.name)).toEqual(TOOLS.map((tool) => tool.name));
+    const { created, rev } = (await call(one, "patch_layers", { expectedRev: 1, ops: [{ op: "insert", parentId: "demo-pricing", node: { html: "<p>Billed yearly</p>" } }] })).structuredContent;
+    expect(rev).toEqual({ "demo-pricing": 2 });
+    const stale = await call(one, "patch_layers", { expectedRev: 1, ops: [{ op: "delete", nodeId: "demo-pricing" }] });
+    expect(stale.isError).toBe(true);
+    expect(JSON.parse(stale.content[0]!.text)).toMatchObject({ error: "conflict", currentRev: { "demo-pricing": 2 } });
+    expect((await call(one, "read_selection")).structuredContent).toMatchObject({ live: false, selection: [] });
+    await call(one, "comments", { action: "add", id: created[0], body: "Check the price" });
+    const two = await connect("--doc", path);
+    expect((await call(two, "find_layers", { query: "billed yearly" })).structuredContent.layers[0].id).toBe(created[0]);
+    expect((await call(two, "comments")).structuredContent.comments).toHaveLength(1);
+  });
+
+  it("refuses a damaged file instead of replacing it", async () => {
+    const path = join(folder, "broken.json");
+    await writeFile(path, "{oops");
+    await expect(connect("--doc", path)).rejects.toThrow();
+    expect(await readFile(path, "utf8")).toBe("{oops");
+  });
+});
+
+describe("manifests", () => {
+  it("describe exactly the tools that exist, within the limits of the contract", () => {
+    expect(manifest.mcp.tools).toEqual(TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })));
+    for (const app of [manifest, level2]) {
+      expect(app).toMatchObject({ schemaVersion: 1, mcp: { namespace: `app.${app.slug}` } });
+      expect(app.id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+      expect(app.slug).toMatch(/^[a-z0-9_]+$/);
+      expect(app.ui.slots).toContain(app.ui.defaultSlot);
+      expect(Object.keys(app.permissions).sort()).toEqual(["bots", "composerChip", "externalAcp", "localAgent", "network", "storage"]);
+    }
+    expect(manifest).toMatchObject({ level: 1, runtime: { entry: "dist/index.html", bundleMaxBytes: 33554432, wasm: false } });
+    expect(level2).toMatchObject({ level: 2, runtime: { sidecar: { command: expect.stringMatching(/^[\w.-]+$/), args: expect.any(Array), idleTimeoutSecs: expect.any(Number) } } });
+  });
+});

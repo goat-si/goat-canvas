@@ -1,0 +1,81 @@
+/** The JSON Schema subset these tools need. `checkArgs` in engine.ts enforces it. */
+export interface Schema {
+  readonly type?: "object" | "string" | "number" | "integer" | "boolean" | "array";
+  readonly description?: string;
+  readonly properties?: Readonly<Record<string, Schema>>;
+  readonly required?: readonly string[];
+  readonly items?: Schema;
+  readonly enum?: readonly (string | number)[];
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly additionalProperties?: boolean;
+  readonly default?: string | number | boolean;
+}
+export interface ToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Schema;
+}
+
+export const NAMESPACE = "app.goat_canvas";
+const text = (description: string): Schema => ({ type: "string", description });
+const object = (properties: Record<string, Schema>, required: readonly string[] = []): Schema => ({ type: "object", properties, ...(required.length > 0 ? { required } : {}), additionalProperties: false });
+const target = text("Artboard or layer ID");
+
+export const TOOLS: readonly ToolDefinition[] = [
+  { name: "list_frames", description: "List artboard frames on the current or specified page.", inputSchema: object({ pageId: text("Page ID. Default: the open page. Use \"all\" for every page") }) },
+  {
+    name: "read_layers", description: "Read the layer tree or sanitized HTML of a frame or layer.",
+    inputSchema: object({
+      id: target, format: { type: "string", enum: ["tree", "html"], default: "tree" },
+      depth: { type: "integer", minimum: 0, maximum: 48, default: 8, description: "Levels of child layers in a tree" },
+    }, ["id"]),
+  },
+  {
+    name: "find_layers", description: "Search layers by text, tag, or name across frames.",
+    inputSchema: object({
+      query: text("Words to find in the name or text, upper and lower case alike"), tag: text("Only this tag, such as button"),
+      frameId: text("Only inside this artboard"), limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+    }),
+  },
+  {
+    name: "patch_layers", description: "Atomically apply immutable layer patch operations with optimistic expectedRev check.",
+    inputSchema: object({
+      ops: {
+        type: "array", description: "Applied in order as one undo step. If one is invalid, none is applied",
+        items: {
+          type: "object", required: ["op"],
+          properties: {
+            op: { type: "string", enum: ["insert", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete"] },
+            nodeId: text("Layer or artboard ID. Every op except insert needs it"),
+            parentId: text("insert, move, duplicate: the new parent layer. A page ID makes or moves an artboard"),
+            index: { type: "integer", description: "insert, move: place among the parent's children, counted without the moved layer" },
+            node: { type: "object", description: "insert: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}" },
+            styles: { type: "object", description: "update_style: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size" },
+            attrs: { type: "object", description: "update_attrs: attributes. null removes one" },
+            text: text("update_text"), name: text("rename"), hidden: { type: "boolean", description: "toggle" }, locked: { type: "boolean", description: "toggle" },
+          },
+        },
+      },
+      expectedRev: { description: "The rev you read: a number if the ops touch one artboard, or {artboardId: rev}. A stale rev applies nothing and answers conflict" },
+      label: text("Name of the undo step"),
+    }, ["ops"]),
+  },
+  { name: "read_selection", description: "Read the currently selected frame/layer IDs (also attached as composer chips).", inputSchema: object({}) },
+  {
+    name: "screenshot", description: "Render a PNG data URL snapshot of a frame or layer at 1x or 2x scale.",
+    inputSchema: object({ id: target, scale: { type: "integer", enum: [1, 2], default: 1 } }, ["id"]),
+  },
+  {
+    name: "read_code", description: "Export clean React+Tailwind or inline-CSS HTML for a frame or layer.",
+    inputSchema: object({ id: target, format: { type: "string", enum: ["react", "html"], default: "react" } }, ["id"]),
+  },
+  {
+    name: "comments", description: "List, add, reply to, or resolve canvas comment pins.",
+    inputSchema: object({
+      action: { type: "string", enum: ["list", "add", "reply", "resolve", "reopen"], default: "list" }, commentId: text("reply, resolve, reopen"),
+      id: text("add: the artboard or layer to pin to"), body: text("add, reply"), author: text("Name shown on the comment. Default: Agent"),
+      pageId: text("list: only this page"), includeResolved: { type: "boolean", default: false },
+    }),
+  },
+];
