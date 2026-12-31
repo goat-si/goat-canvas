@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "id": "goat-canvas",
+  "slug": "goat_canvas",
+  "name": "GOAT Canvas",
+  "description": "Clean-room MIT HTML/CSS visual UI design canvas — works standalone in browser or inside GOAT with live sync, composer chips, and Everywhere ACP/MCP tools.",
+  "version": "0.1.0",
+  "level": 1,
+  "runtime": {
+    "entry": "dist/index.html",
+    "bundleMaxBytes": 33554432,
+    "wasm": false
+  },
+  "ui": {
+    "slots": ["rail", "right_dock", "tab"],
+    "defaultSlot": "right_dock",
+    "icon": "canvas"
+  },
+  "permissions": {
+    "storage": true,
+    "composerChip": true,
+    "network": false,
+    "localAgent": true,
+    "bots": false,
+    "externalAcp": false
+  },
+  "mcp": {
+    "namespace": "app.goat_canvas",
+    "tools": [
+      { "name": "list_frames", "description": "List artboard frames on the current or specified page." },
+      { "name": "read_layers", "description": "Read the layer tree or sanitized HTML of a frame or layer." },
+      { "name": "find_layers", "description": "Search layers by text, tag, or name across frames." },
+      { "name": "patch_layers", "description": "Atomically apply immutable layer patch operations with optimistic expectedRev check." },
+      { "name": "read_selection", "description": "Read the currently selected frame/layer IDs (also attached as composer chips)." },
+      { "name": "screenshot", "description": "Render a PNG data URL snapshot of a frame or layer at 1x or 2x scale." },
+      { "name": "read_code", "description": "Export clean React+Tailwind or inline-CSS HTML for a frame or layer." },
+      { "name": "comments", "description": "List, add, reply to, or resolve canvas comment pins." }
+    ]
+  }
+}
