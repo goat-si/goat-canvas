@@ -224,6 +224,7 @@ export class Editor {
     this.set(this.wide);
   }
   openRight(rightTab: RightTab): void {
+    this.cleared = null;
     this.set({ rightTab, rightOpen: true, ...(innerWidth < NARROW ? { leftOpen: false } : {}) });
   }
 

@@ -96,6 +96,17 @@ describe("panels", () => {
     const { doc } = editor.state;
     expect(doc.pages[0]!.frameIds.map((id) => doc.frames[id]!.y)).toEqual([0, 0, 680, 1360]);
   });
+  it("forgets the cleared panels once another one is opened", () => {
+    at(1440);
+    const editor = new Editor(sampleDoc());
+    editor.togglePanels();
+    editor.openRight("code");
+    at(440);
+    editor.fitPanels(true);
+    at(1440);
+    editor.fitPanels(false);
+    expect(open(editor)).toEqual([false, true]);
+  });
   it("leaves panels closed that a person closed one by one", () => {
     at(1440);
     const editor = new Editor(sampleDoc());
