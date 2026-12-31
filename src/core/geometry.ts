@@ -4,12 +4,8 @@ import { borderSides, SIDES, toPx } from "./tailwind.ts";
 import { ancestorsOf, isLocked, subtreeIds, topMost } from "./tree.ts";
 import type { CanvasDoc, LayerNode, LayerPatchOp, StyleInput, StyleMap } from "./types.ts";
 
-export interface Rect {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-}
+import { type Axis, type Rect, end, middle, OTHER, SIZE, start, union, alignShifts, spreadShifts } from "./rects.ts";
+export type { Rect } from "./rects.ts";
 
 export interface SnapGuide {
   /** A vertical line stands at an x position, a horizontal one at a y position. */
@@ -39,14 +35,8 @@ export interface SnapResult {
   readonly spacing: readonly SnapSpacing[];
 }
 
-type Axis = "x" | "y";
-const SIZE = { x: "width", y: "height" } as const;
-const OTHER = { x: "y", y: "x" } as const;
 const EXACT = 0.01;
 const round = (value: number) => Math.round(value * 100) / 100 || 0;
-const start = (rect: Rect, axis: Axis) => rect[axis];
-const end = (rect: Rect, axis: Axis) => rect[axis] + rect[SIZE[axis]];
-const middle = (rect: Rect, axis: Axis) => rect[axis] + rect[SIZE[axis]] / 2;
 const isRect = (rect: Rect | null | undefined): rect is Rect => Boolean(rect) && [rect!.x, rect!.y, rect!.width, rect!.height].every(Number.isFinite) && rect!.width >= 0 && rect!.height >= 0;
 
 /** Every way two layers can line up on one axis: edges with edges, centers with centers. */
@@ -218,11 +208,6 @@ function shift(doc: CanvasDoc, id: string, axis: Axis, delta: number, rect: Rect
 
 const isAuto = (value: string | undefined) => value === undefined || value === "auto";
 
-const union = (rects: readonly Rect[]): Rect => {
-  const [x, y] = [Math.min(...rects.map((rect) => rect.x)), Math.min(...rects.map((rect) => rect.y))];
-  return { x, y, width: Math.max(...rects.map((rect) => end(rect, "x"))) - x, height: Math.max(...rects.map((rect) => end(rect, "y"))) - y };
-};
-
 export type AlignMode = "left" | "center-x" | "right" | "top" | "center-y" | "bottom" | "distribute-h" | "distribute-v";
 
 /**
@@ -237,34 +222,19 @@ export function alignLayerPatches(doc: CanvasDoc, nodeIds: readonly string[], mo
     return rect ? [{ id, rect, movable: isFree(doc, id) && !isLocked(doc, id) && isUpright(doc, id) }] : [];
   });
   const movable = known.filter((item) => item.movable);
-  const patch = (id: string, rect: Rect, to: number): LayerPatchOp[] => {
-    const delta = to - rect[axis];
-    const styles = Math.abs(delta) < EXACT ? null : shift(doc, id, axis, delta, rect, options);
-    return styles ? [{ op: "update_style", nodeId: id, styles }] : [];
-  };
-  if (mode === "distribute-h" || mode === "distribute-v") {
-    if (movable.length < 3) return [];
-    const sorted = [...movable].sort((a, b) => middle(a.rect, axis) - middle(b.rect, axis) || a.rect[axis] - b.rect[axis]);
-    const bounds = union(sorted.map((item) => item.rect));
-    const gap = (bounds[SIZE[axis]] - sorted.reduce((sum, item) => sum + item.rect[SIZE[axis]], 0)) / (sorted.length - 1);
-    let at = bounds[axis];
-    return sorted.flatMap(({ id, rect }) => {
-      const to = at;
-      at += rect[SIZE[axis]] + gap;
-      return patch(id, rect, to);
-    });
-  }
   let bounds: Rect | null = known.length > 1 ? union(known.map((item) => item.rect)) : null;
   if (known.length === 1 && !doc.frames[known[0]!.id]) {
     const holder = holderOf(doc, known[0]!.id);
     bounds = holder && layerRect(doc, holder.id, options);
   }
   if (!bounds) return [];
-  const area = bounds;
-  return movable.flatMap(({ id, rect }) => {
-    if (mode === "left" || mode === "top") return patch(id, rect, start(area, axis));
-    if (mode === "right" || mode === "bottom") return patch(id, rect, end(area, axis) - rect[SIZE[axis]]);
-    return patch(id, rect, middle(area, axis) - rect[SIZE[axis]] / 2);
+  const shifts = mode === "distribute-h" || mode === "distribute-v"
+    ? spreadShifts(movable, axis, "bounds")
+    : alignShifts(movable, mode === "center-x" ? "center" : mode === "center-y" ? "middle" : mode, bounds);
+  const measured = new Map(movable.map(({ id, rect }) => [id, rect]));
+  return shifts.flatMap(({ id, by }): LayerPatchOp[] => {
+    const styles = Math.abs(by) < EXACT ? null : shift(doc, id, axis, by, measured.get(id)!, options);
+    return styles ? [{ op: "update_style", nodeId: id, styles }] : [];
   });
 }
 

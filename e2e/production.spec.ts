@@ -338,11 +338,15 @@ test.describe("Production GOAT Bridge E2E Journey", () => {
     });
     expect(conflicts409[0].conflictKey).toMatch(/^conflict\/canvas\/frame\/demo-pricing\/\d+$/);
 
+    const copies = () => page.evaluate(() => [...(window as any).host.cells].filter(([key, cell]) => key.startsWith("conflict/canvas/frame/demo-pricing/") && cell.value !== null).map(([key]) => key));
+    expect(await copies()).toEqual([conflicts409[0].conflictKey]);
+
     // Remote winner is adopted in place, and one-click restore places local version next to it.
     await expect(app.locator(`[data-layer-id="${cta.id}"]`)).toHaveText("Host Winner 409");
     await app.getByRole("button", { name: "Put mine next to it" }).click();
     await expect(app.locator(".artboard-label", { hasText: "Pricing card (your version)" })).toBeVisible();
     await expect(app.locator("[data-layer-id]", { hasText: /^Local Loser 409$/ })).toBeVisible();
     await expect(app.getByTestId("save-status")).toHaveText("Saved");
+    await expect.poll(copies).toEqual([]);
   });
 });

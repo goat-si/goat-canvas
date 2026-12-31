@@ -1,6 +1,7 @@
 import { BASELINE_CSS, CANVAS_INERT, effectiveStyles, ROOT_STYLES } from "../core/baseline.ts";
 import { isSvgTag, scopeValue } from "../core/sanitizer.ts";
-import type { CanvasDoc, LayerNode } from "../core/types.ts";
+import { resolveStyleTokens, resolveSvgAttrs } from "../core/tokens.ts";
+import type { CanvasDoc, LayerNode, StyleMap } from "../core/types.ts";
 
 type LayerElement = HTMLElement | SVGElement;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -35,6 +36,7 @@ export class FrameRenderer {
   /** The layer whose text a person is typing. Its content is left alone until they finish. */
   editing: string | null = null;
   private readonly elements = new Map<string, LayerElement>();
+  private tokens: CanvasDoc["tokens"];
   private readonly drawn = new Map<string, LayerNode>();
 
   constructor(frameId: string) {
@@ -55,6 +57,7 @@ export class FrameRenderer {
     if (!root) return;
     const seen = new Set<string>();
     const element = this.draw(doc, root, seen);
+    this.tokens = doc.tokens;
     if (element.parentNode !== this.shadow) {
       element.classList.add("artboard");
       this.shadow.append(element);
@@ -83,7 +86,7 @@ export class FrameRenderer {
     const node = this.drawn.get(id);
     if (!element || !node) return;
     element.removeAttribute("style");
-    this.writeStyles(element, {}, effectiveStyles(node));
+    this.writeStyles(element, {}, resolveStyleTokens(effectiveStyles(node), this.tokens));
   }
 
   private draw(doc: CanvasDoc, node: LayerNode, seen: Set<string>): LayerElement {
@@ -99,9 +102,12 @@ export class FrameRenderer {
       before = undefined;
       this.writes += 1;
     }
-    if (before !== node) {
-      this.writeStyles(element, before ? effectiveStyles(before) : {}, effectiveStyles(node));
-      this.writeAttributes(element, before?.attrs ?? {}, node);
+    if (before !== node || this.tokens !== doc.tokens) {
+      const oldStyles = before ? resolveStyleTokens(effectiveStyles(before), this.tokens) : {};
+      this.writeStyles(element, oldStyles, resolveStyleTokens(effectiveStyles(node), doc.tokens));
+      const svg = isSvgTag(node.tag);
+      const oldAttrs = before?.attrs ?? {};
+      this.writeAttributes(element, svg ? resolveSvgAttrs(oldAttrs, this.tokens) : oldAttrs, node, svg ? resolveSvgAttrs(node.attrs, doc.tokens) : node.attrs);
       if (Boolean(before?.hidden) !== Boolean(node.hidden)) {
         element.toggleAttribute("data-goat-hidden", Boolean(node.hidden));
         this.writes += 1;
@@ -137,30 +143,34 @@ export class FrameRenderer {
   }
 
   private writeStyles(element: LayerElement, before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>): void {
+    let replay = false;
     for (const name in before) {
       if (!(name in after)) {
+        replay = true;
         element.style.removeProperty(name);
         this.writes += 1;
       }
     }
     for (const name in after) {
-      if (before[name] === after[name] || CANVAS_INERT.has(name)) continue;
+      if (CANVAS_INERT.has(name) || (!replay && before[name] === after[name])) continue;
+      // A changed shorthand resets its longhands, even if their values did not change.
+      if (name === "border-radius") replay = true;
       element.style.setProperty(name, scopeValue(name, after[name]!, this.frameId));
       this.writes += 1;
     }
   }
 
-  private writeAttributes(element: LayerElement, before: Readonly<Record<string, string>>, node: LayerNode): void {
+  private writeAttributes(element: LayerElement, before: StyleMap, node: LayerNode, attrs: StyleMap): void {
     for (const name in before) {
-      if (!(name in node.attrs)) {
+      if (!(name in attrs)) {
         element.removeAttribute(name);
         this.writes += 1;
       }
     }
-    for (const name in node.attrs) {
+    for (const name in attrs) {
       // A link on the canvas selects. Its target stays in the document and in the export.
-      if (before[name] === node.attrs[name] || (name === "href" && node.tag === "a")) continue;
-      element.setAttribute(name, scopeValue(name, node.attrs[name]!, this.frameId));
+      if (before[name] === attrs[name] || (name === "href" && node.tag === "a")) continue;
+      element.setAttribute(name, scopeValue(name, attrs[name]!, this.frameId));
       this.writes += 1;
     }
   }

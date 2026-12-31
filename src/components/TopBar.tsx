@@ -34,6 +34,7 @@ const WHEEL: readonly (readonly [WheelMode, string])[] = [["auto", "Detect mouse
 
 function ZoomControl() {
   const { editor, view } = useApp();
+  const dotGrid = useEditor((state) => state.dotGrid);
   const wheelMode = useEditor((state) => state.wheelMode);
   const [open, setOpen] = useState(false);
   const label = useRef<HTMLSpanElement>(null);
@@ -84,6 +85,10 @@ function ZoomControl() {
           <button type="button" role="menuitem" onClick={run(() => view.fitPage(true))}>Fit all artboards<kbd>⇧1</kbd></button>
           <button type="button" role="menuitem" onClick={run(() => view.fitSelection())}>Fit selection<kbd>⇧2</kbd></button>
           {[0.5, 1, 2].map((zoom) => <button key={zoom} type="button" role="menuitem" onClick={run(() => view.zoomTo(zoom))}>{zoom * 100}%</button>)}
+          <hr />
+          <button type="button" role="menuitemcheckbox" aria-checked={dotGrid} onClick={run(() => editor.set({ dotGrid: !dotGrid }))}>
+            Dot grid{dotGrid && <Icon name="check" />}<kbd>{mod("'")}</kbd>
+          </button>
           <hr />
           <p id="wheel-label">Mouse wheel</p>
           {WHEEL.map(([mode, name]) => (

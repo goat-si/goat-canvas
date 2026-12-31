@@ -25,13 +25,23 @@ export function Toasts() {
 export function ConflictBar() {
   const { editor } = useApp();
   const conflicts = useEditor((state) => state.conflicts);
+  const draft = useEditor((state) => state.drafts[0]);
+  if (draft) return (
+    <div className="conflict-bar" role="alert" data-testid="draft-conflict">
+      {draft.error ? <>
+        <p>Text not saved. {draft.error}</p>
+        <button type="button" className="button" onClick={() => editor.set({ dialog: { title: "Your draft", text: draft.text, note: "Copy this text before closing the window." } })}>View text</button>
+        <button type="button" className="button is-solid" onClick={() => void editor.saveDraft(draft)}>Retry</button>
+      </> : <p>Saving a copy of your text…</p>}
+    </div>
+  );
   const notice = conflicts[0];
   if (!notice) return null;
   return (
     <div className="conflict-bar" role="alert" data-testid="conflict">
-      <p><strong>"{notice.name}" was also changed somewhere else.</strong> You see that version now. Yours is kept.</p>
-      <button type="button" className="button is-solid" onClick={() => void editor.restoreConflict(notice)}>Put mine next to it</button>
-      <button type="button" className="button" onClick={() => editor.dropConflict(notice.copyKey)}>Keep this one</button>
+      <p><strong>"{notice.name}" has a saved conflict copy.</strong> Restore it to compare both versions.</p>
+      <button type="button" className="button is-solid" onClick={() => void editor.resolveConflict(notice, "restore")}>Put mine next to it</button>
+      <button type="button" className="button" onClick={() => void editor.resolveConflict(notice, "discard")}>Discard copy</button>
     </div>
   );
 }

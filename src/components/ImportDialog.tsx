@@ -1,16 +1,28 @@
 import { useDeferredValue, useMemo, useState } from "react";
-import { isLocked } from "../core/tree.ts";
+import { importHtml, type ImportOptions } from "../core/importHtml.ts";
+import type { LayerNodeInput } from "../core/types.ts";
+import { frameOf, isLocked } from "../core/tree.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { IconButton, Segments } from "./controls.tsx";
 import { Icon } from "./icons.tsx";
 import { insertLayer, placeFor } from "./insert.ts";
 import { Modal } from "./Modal.tsx";
-import { readHtml } from "./readHtml.ts";
 
 const WIDTHS = [1440, 1280, 768, 390].map((width) => ({ value: String(width), label: String(width) }));
 /** Code that was not imported yet. Closing the dialog by accident must not throw it away. */
 let unfinished = "";
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+function layerCount(node: LayerNodeInput): number {
+  return "html" in node ? 0 : 1 + (node.children ?? []).reduce((total, child) => total + layerCount(child), 0);
+}
+
+export function previewImport(source: string, options: ImportOptions = {}) {
+  if (!/<[a-z]/i.test(source)) return { root: null, layers: 0, dropped: [], note: source.trim() ? "Paste HTML with at least one element." : null };
+  const { root, dropped } = importHtml(source, options);
+  const note = /\breturn\s*\(|=>\s*[({]/.test(source) ? "For React, paste the rendered HTML." : null;
+  return { root, layers: root ? layerCount(root) : 0, dropped, note };
+}
 
 export function ImportDialog() {
   const { editor, view } = useApp();
@@ -25,8 +37,10 @@ export function ImportDialog() {
   const [width, setWidth] = useState("1280");
   const [failed, setFailed] = useState<string | null>(null);
   const read = useDeferredValue(source);
-  const report = useMemo(() => readHtml(read), [read]);
   const place = selected && !isLocked(doc, selected) ? placeFor(doc, selected, false) : null;
+  const here = target === "here" && place !== null;
+  const targetWidth = here ? frameOf(doc, place.parentId)?.width : Number(width);
+  const report = useMemo(() => previewImport(read, { width: targetWidth, tokens: doc.tokens }), [read, targetWidth, doc.tokens]);
   const close = () => editor.set({ modal: null });
   const cancel = () => {
     unfinished = "";
@@ -43,16 +57,14 @@ export function ImportDialog() {
     }
   };
   const submit = () => {
-    const now = readHtml(source);
-    if (!now.html) return;
-    const here = target === "here" && place !== null;
-    if (insertLayer(editor, view, { node: { html: now.html }, name: "Imported HTML", wide: false, width: Number(width), alone: !here })) cancel();
+    if (read !== source || !report.root) return;
+    if (insertLayer(editor, view, { node: report.root, name: "Imported HTML", wide: false, width: Number(width), alone: !here })) cancel();
   };
   return (
     <Modal label="Import HTML" className="import" onClose={close}>
       <header><h2>Import HTML</h2><IconButton icon="close" label="Close" onClick={close} /></header>
-      <p>Paste markup or choose a file. Inline styles are kept. Scripts and outside images are removed.</p>
-      <textarea data-autofocus="" className="import-code" rows={11} spellCheck={false} aria-label="HTML code" aria-describedby="import-report" placeholder={'<div style="padding: 24px">\n  <h1>Hello</h1>\n</div>'} value={source} onChange={(event) => setSource(event.target.value)} onKeyDown={(event) => {
+      <p>Paste HTML or choose a file. Inline CSS and supported Tailwind utilities become editable layers. Scripts, style sheets and external images are removed.</p>
+      <textarea data-autofocus="" className="import-code" rows={11} spellCheck={false} aria-label="HTML code" aria-describedby="import-report" placeholder={'<div class="p-6 rounded-xl">\n  <h1>Hello</h1>\n</div>'} value={source} onChange={(event) => setSource(event.target.value)} onKeyDown={(event) => {
         if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) submit();
       }} />
       <div className="import-row">
@@ -61,16 +73,16 @@ export function ImportDialog() {
           event.target.value = "";
         }} /></label>
         <p id="import-report" role="status" data-testid="import-report">
-          {failed ?? (report.layers > 0 ? `${plural(report.layers, "layer")}${report.removed.length > 0 ? `, ${plural(report.removed.length, "item")} will be removed` : ""}` : report.note === null && source.trim() ? "Nothing in it can be drawn" : "")}
+          {failed ?? (report.layers > 0 ? `${plural(report.layers, "layer")}${report.dropped.length > 0 ? `, ${plural(report.dropped.length, "item")} will be removed` : ""}` : report.note === null && source.trim() ? "Nothing in it can be drawn" : "")}
         </p>
       </div>
       {report.note && <p className="import-note">{report.note}</p>}
-      {report.removed.length > 0 && <ul className="import-removed">{report.removed.slice(0, 4).map((line, i) => <li key={i}>{line}</li>)}{report.removed.length > 4 && <li>and {report.removed.length - 4} more</li>}</ul>}
+      {report.dropped.length > 0 && <ul className="import-removed">{report.dropped.slice(0, 4).map((line, i) => <li key={i}>{line}</li>)}{report.dropped.length > 4 && <li>and {report.dropped.length - 4} more</li>}</ul>}
       <div className="import-options">
         <Segments label="Put it" value={place ? target : "new"} options={[{ value: "new", label: "New artboard" }, ...(place ? [{ value: "here", label: `In "${doc.nodes[place.parentId]!.name}"` }] : [])]} onChange={(value) => setTarget(value as typeof target)} />
         {(target === "new" || !place) && <Segments label="Size" value={width} options={WIDTHS} onChange={setWidth} />}
       </div>
-      <footer><button type="button" className="button" onClick={cancel}>Cancel</button><button type="button" className="button is-solid" disabled={!report.html} onClick={submit}>Import</button></footer>
+      <footer><button type="button" className="button" onClick={cancel}>Cancel</button><button type="button" className="button is-solid" disabled={read !== source || !report.root} onClick={submit}>Import</button></footer>
     </Modal>
   );
 }

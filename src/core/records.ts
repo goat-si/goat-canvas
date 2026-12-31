@@ -4,6 +4,7 @@ import { mergeRecord, sanitizeStyles } from "./css.ts";
 import { repairTree } from "./history.ts";
 import { MAX_FRAME, MAX_LAYERS, MIN_FRAME } from "./patch.ts";
 import { cleanName, cleanText, isAllowedTag, isContainerTag, isSvgTag, isVoidTag, sanitizeAttrs } from "./sanitizer.ts";
+import { sanitizeTokens, type TokenMap } from "./tokens.ts";
 import { sameNode, shallowEqual, subtreeIds } from "./tree.ts";
 import { mergeVersions, parseEdits, sameEdits, splitText } from "./versions.ts";
 import type { ArtboardFrame, CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
@@ -18,6 +19,7 @@ export interface FrameRecord {
   readonly nodes: Readonly<Record<string, LayerNode>>;
 }
 export interface IndexRecord {
+  readonly tokens?: TokenMap;
   readonly name: string;
   readonly pages: readonly CanvasPage[];
   /** Artboards whose keys are being deleted. Listed first, so that a half-finished delete is completed on load. */
@@ -35,7 +37,11 @@ export function serializeFrame(doc: CanvasDoc, frameId: string, guests: readonly
   const kept = guests.map((node) => (node.parentId && here.has(node.parentId) ? node : { ...node, parentId: frameId }));
   return JSON.stringify({ v: 1, frame, nodes: [...own.map((id) => doc.nodes[id]), ...kept] });
 }
-export const serializeIndex = (index: IndexRecord) => JSON.stringify({ v: 1, ...index });
+function indexTokens(input: unknown) {
+  const tokens = sanitizeTokens(input);
+  return Object.keys(tokens).length ? { tokens } : {};
+}
+export const serializeIndex = ({ tokens, ...index }: IndexRecord) => JSON.stringify({ v: 1, ...index, ...indexTokens(tokens) });
 export const serializeComment = (comment: CanvasComment) => JSON.stringify({ v: 1, comment });
 
 type Raw = Record<string, unknown>;
@@ -103,9 +109,17 @@ export function parseIndex(text: string): IndexRecord | null {
     id: page.id as string, name: cleanName(typeof page.name === "string" ? page.name : "") || "Page", frameIds: Array.isArray(page.frameIds) ? page.frameIds.filter(isId) : [],
   }));
   if (pages.length === 0) return null;
-  return { name: cleanName(typeof raw.name === "string" ? raw.name : "") || "Untitled", pages, deletedFrames: Array.isArray(raw.deletedFrames) ? raw.deletedFrames.filter(isId) : [],
+  return { ...indexTokens(raw.tokens), name: cleanName(typeof raw.name === "string" ? raw.name : "") || "Untitled", pages, deletedFrames: Array.isArray(raw.deletedFrames) ? raw.deletedFrames.filter(isId) : [],
     deletedAt: Object.fromEntries(Object.entries(isObject(raw.deletedAt) ? raw.deletedAt : {}).filter((item): item is [string, number] => isId(item[0]) && typeof item[1] === "number")),
   };
+}
+
+/** Local edits win ties. Tokens untouched here follow the stored document, including deletions. */
+export function mergeTokens(base: TokenMap = {}, mine: TokenMap = {}, theirs: TokenMap = {}): TokenMap | undefined {
+  const next = { ...theirs };
+  for (const name of Object.keys(base)) if (!Object.hasOwn(mine, name)) delete next[name];
+  for (const [name, value] of Object.entries(mine)) if (base[name] !== value) next[name] = value;
+  return Object.keys(next).length ? next : undefined;
 }
 
 /** The last moment a JavaScript date can show. */

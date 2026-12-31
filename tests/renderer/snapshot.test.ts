@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDoc } from "../../src/core/pages.ts";
 import { applyLayerPatches } from "../../src/core/patch.ts";
+import { FrameRenderer } from "../../src/renderer/frameRenderer.ts";
 import {
   copySnapshotToClipboard, dataUrlToBlob, exportFrameSvg, MAX_SIDE, snapshot,
 } from "../../src/renderer/snapshot.ts";
@@ -62,6 +63,26 @@ function buildSnapshotDoc() {
 }
 
 describe("snapshot — high-DPI 1x/2x/3x PNG, backgrounds & clipboard helper", () => {
+  it("renders token changes on reused layers and in exports, including after gesture restore", async () => {
+    const { doc } = applyLayerPatches(buildSnapshotDoc(), [{ op: "update_style", nodeId: "card", styles: { "border-radius": "$round" } }]);
+    const renderer = new FrameRenderer("hero");
+    renderer.render({ ...doc, tokens: { round: "8px" } });
+    const card = renderer.elementOf("card")!;
+    expect(card.style.borderRadius).toBe("8px");
+    const next = { ...doc, tokens: { round: "10px" } };
+    renderer.render(next);
+    expect(card.style.borderRadius).toBe("10px");
+    renderer.preview("card", { "border-radius": "3px" });
+    renderer.restore("card");
+    expect(card.style.borderRadius).toBe("10px");
+    expect(exportFrameSvg(next, "card").svg).toContain('rx="10.00"');
+    let image = "";
+    await snapshot(next, "card", 1, { rasterize: async (svg) => (image = svg) });
+    expect(image).toMatch(/border-radius:\s*10px/);
+    renderer.render(doc);
+    expect(card.style.borderRadius).toBe("");
+  });
+
   it("renders 1x, 2x, and 3x PNG dimensions with inline font fallback and validates MAX_SIDE", async () => {
     const doc = buildSnapshotDoc();
     let capturedSvg = "";

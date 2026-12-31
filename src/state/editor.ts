@@ -3,13 +3,13 @@ import { addComment, type CommentAnchor, deleteComment, replyToComment, resolveC
 import { diffDocs, EMPTY_HISTORY, type History, record, step } from "../core/history.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../core/pages.ts";
 import { applyLayerPatches, PatchError } from "../core/patch.ts";
-import { parseFrame } from "../core/records.ts";
-import { rootIdOf } from "../core/tree.ts";
+import { dismissConflictCopy, listConflictCopies, restoreConflictCopy } from "../storage/conflicts.ts";
+import { withTimeout } from "../storage/conflictCopies.ts";
+import { isLocked, rootIdOf } from "../core/tree.ts";
 import type { CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
 import type { WheelMode } from "../renderer/camera.ts";
 import type { CanvasStorage } from "../storage/types.ts";
-import type { ConflictNotice, SaveStatus } from "../storage/sync.ts";
-import { toInput } from "./layerInput.ts";
+import type { ConflictNotice, DocSync, SaveStatus } from "../storage/sync.ts";
 
 export type Tool = "select" | "hand" | "frame" | "box" | "text" | "comment";
 export type RightTab = "design" | "code" | "comments";
@@ -43,7 +43,15 @@ export interface TextDialog {
 /** `failed` means that stored work could not be read. Nothing is written then, so nothing can be lost. */
 export type Phase = { readonly name: "loading" } | { readonly name: "ready" } | { readonly name: "failed"; readonly detail: string };
 
+interface PendingDraft {
+  readonly doc: CanvasDoc;
+  readonly id: string;
+  readonly text: string;
+  readonly error?: string;
+}
+
 export interface EditorState {
+  readonly drafts: readonly PendingDraft[];
   readonly phase: Phase;
   readonly doc: CanvasDoc;
   readonly pageId: string;
@@ -59,6 +67,7 @@ export interface EditorState {
   readonly rightTab: RightTab;
   readonly leftOpen: boolean;
   readonly rightOpen: boolean;
+  readonly dotGrid: boolean;
   readonly wheelMode: WheelMode;
   readonly theme: Theme;
   readonly dialog: TextDialog | null;
@@ -75,7 +84,9 @@ export class Editor {
   onDocChange: (source: ChangeSource) => void = () => {};
   /** Points out layers that an agent or another window changed. */
   onPulse: (ids: readonly string[]) => void = () => {};
-  readCopy: (key: string) => Promise<string | null> = async () => null;
+  sync: DocSync | null = null;
+  private readonly recovering = new Set<string>();
+  private readonly restored = new Map<string, { frameId: string; copyRev: number }>();
   private readonly listeners = new Set<() => void>();
   private toastId = 0;
   /** The panels of a wide window, for when a narrow one gets wide again. */
@@ -87,7 +98,7 @@ export class Editor {
     const wide = typeof innerWidth === "number" ? innerWidth : 1440;
     this.state = {
       phase: { name: "loading" }, doc, pageId: doc.pages[0]!.id, selection: [], editingId: null, tool: "select", history: EMPTY_HISTORY, status: { state: "saved" }, storage: null,
-      conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= NARROW, wheelMode: "auto",
+      drafts: [], conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= NARROW, wheelMode: "auto", dotGrid: false,
       theme: typeof document === "undefined" ? "system" : readTheme(), dialog: null, modal: null, outside: null,
     };
   }
@@ -293,29 +304,68 @@ export class Editor {
   addConflict(notice: ConflictNotice): void {
     this.set({ conflicts: [...this.state.conflicts.filter((item) => item.copyKey !== notice.copyKey), notice] });
   }
-  dropConflict(copyKey: string): void {
-    this.set({ conflicts: this.state.conflicts.filter((item) => item.copyKey !== copyKey) });
+  commitText(start: CanvasDoc, id: string, text: string): void {
+    const before = start.nodes[id]!;
+    const current = this.state.doc.nodes[id];
+    if (before.text === text || current?.text === text) return;
+    if (current && current.text === before.text && current.edits?.text === before.edits?.text && !isLocked(this.state.doc, id)) {
+      this.edit([{ op: "update_text", nodeId: id, text }], "Edit text");
+      return;
+    }
+    void this.saveDraft({ doc: start, id, text });
   }
 
-  /** Puts the set-aside version next to the artboard that took its place, so that a person can compare the two. */
-  async restoreConflict(notice: ConflictNotice): Promise<void> {
+  async saveDraft(draft: PendingDraft): Promise<void> {
+    const pending = { ...draft, error: undefined };
+    this.set({ drafts: [...this.state.drafts.filter((item) => item !== draft), pending] });
     try {
-      const text = await this.readCopy(notice.copyKey);
-      const kept = text ? parseFrame(text) : null;
-      if (!kept) throw new Error("The copy could not be read");
-      const from: CanvasDoc = { ...createDoc(), nodes: kept.nodes, frames: { [kept.frame.id]: kept.frame } };
-      const now = this.state.doc.frames[notice.frameId];
-      const pageId = this.state.doc.pages.some((page) => page.id === kept.frame.pageId) ? kept.frame.pageId : this.state.pageId;
-      const { width, height } = kept.frame;
-      const left = (now ?? kept.frame).x;
-      let top = (now ? now.y + now.height : kept.frame.y) + 80;
-      // Below whatever is there already, for example another copy of the same artboard.
-      const others = Object.values(this.state.doc.frames).filter((frame) => frame.pageId === pageId && frame.x < left + width && left < frame.x + frame.width).sort((a, b) => a.y - b.y);
-      for (const frame of others) if (frame.y < top + height && top < frame.y + frame.height) top = frame.y + frame.height + 80;
-      const input = toInput(from, kept.frame.id, { left, top, name: `${notice.name} (your version)` });
-      if (this.edit([{ op: "insert", parentId: pageId, node: input }], "Restore your version", (result) => result.created)) this.dropConflict(notice.copyKey);
+      if (!this.sync) throw new Error("Storage is unavailable");
+      const result = applyLayerPatches(draft.doc, [{ op: "update_text", nodeId: draft.id, text: draft.text }]);
+      if (result.doc.nodes[draft.id]?.text !== draft.text) throw new Error("Copy your text before closing this window");
+      await this.sync.saveDraft(result.doc, draft.id);
+      this.set({ drafts: this.state.drafts.filter((item) => item !== pending) });
     } catch (error) {
-      this.toast("Your version could not be restored", { detail: error instanceof Error ? error.message : undefined, tone: "error" });
+      const failed = { ...draft, error: error instanceof Error ? error.message : "Storage is unavailable" };
+      this.set({ drafts: this.state.drafts.map((item) => item === pending ? failed : item) });
+    }
+  }
+
+  async discoverConflicts(): Promise<void> {
+    if (!this.sync) return;
+    try {
+      const copies = await withTimeout(listConflictCopies(this.sync.storage));
+      for (const { copyKey, frameId, name } of copies) {
+        if (frameId && name && !this.state.conflicts.some((item) => item.copyKey === copyKey)) this.addConflict({ copyKey, frameId, name });
+      }
+    } catch {
+      this.toast("Could not check saved copies", { tone: "error", action: { label: "Retry", run: () => void this.discoverConflicts() } });
+    }
+  }
+
+  async resolveConflict({ copyKey }: ConflictNotice, action: "restore" | "discard"): Promise<void> {
+    const sync = this.sync;
+    if (!sync || this.recovering.has(copyKey) || !this.state.conflicts.some((item) => item.copyKey === copyKey)) return;
+    this.recovering.add(copyKey);
+    try {
+      let entry = this.restored.get(copyKey);
+      if (action === "restore") {
+        if (!entry || !this.state.doc.frames[entry.frameId]) {
+          const before = this.state.doc;
+          const { doc, frameId, copyRev } = await withTimeout(restoreConflictCopy(sync.storage, before, copyKey, { dismiss: false }));
+          if (before !== this.state.doc) throw new Error("The canvas changed. Try again");
+          entry = { frameId, copyRev };
+          this.restored.set(copyKey, entry);
+          this.changePages(doc, "Restore version", { pageId: doc.frames[frameId]!.pageId, selection: [frameId] });
+        }
+        if (!(await sync.confirmRestore(entry.frameId))) throw new Error("The restored artboard has not been saved. The copy is still available");
+      }
+      await withTimeout(dismissConflictCopy(sync.storage, copyKey, entry?.copyRev));
+      this.restored.delete(copyKey);
+      this.set({ conflicts: this.state.conflicts.filter((item) => item.copyKey !== copyKey) });
+    } catch (error) {
+      this.toast("The conflict copy was kept", { detail: error instanceof Error ? error.message : undefined, tone: "error" });
+    } finally {
+      this.recovering.delete(copyKey);
     }
   }
 }

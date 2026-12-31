@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignShifts, spreadShifts } from "../../src/panels/arrange.ts";
+import { alignShifts, spreadShifts } from "../../src/core/rects.ts";
 import { dropOps, placeAt } from "../../src/panels/layerDrop.ts";
 import { apply, sampleDoc, treeProblems } from "../helpers.ts";
 

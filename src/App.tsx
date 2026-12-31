@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ARTBOARDS } from "./components/blocks.ts";
 import { CanvasTools } from "./components/CanvasTools.tsx";
+import { IconButton } from "./components/controls.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { CommentLayer } from "./components/CommentLayer.tsx";
 import { ImportDialog } from "./components/ImportDialog.tsx";
@@ -54,6 +55,8 @@ function listenToAppKeys(view: CanvasView): () => void {
       if (modal === "import") return;
       view.text.finish();
       editor.set({ modal: modal === "palette" ? null : "palette" });
+    } else if ((event.code === "Quote" || event.key === "'") && !modal) {
+      editor.set({ dotGrid: !editor.state.dotGrid });
     } else if (event.code === "Backslash" && !modal) {
       if (finishTyping()) view.viewport.focus({ preventScroll: true });
       editor.togglePanels();
@@ -103,6 +106,7 @@ function Workspace({ editor }: { editor: Editor }) {
         {app && (
           <AppProvider value={app}>
             <CanvasState />
+            <Minimap />
             <ConflictBar />
             <CommentLayer />
             <SelectionBar />
@@ -113,6 +117,28 @@ function Workspace({ editor }: { editor: Editor }) {
         )}
       </main>
       {app && <AppProvider value={app}><OpenModal /></AppProvider>}
+    </div>
+  );
+}
+
+function Minimap() {
+  const { view } = useApp();
+  const [open, setOpen] = useState(false);
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const map = view.attachMinimap(host.current!, { width: 172, height: 108 });
+    const resize = new ResizeObserver(() => map.update());
+    resize.observe(view.viewport);
+    return () => {
+      resize.disconnect();
+      map.destroy();
+    };
+  }, [view, open]);
+  return (
+    <div className="minimap">
+      <div ref={host} />
+      <IconButton icon="map" aria-expanded={open} label={open ? "Hide minimap" : "Show minimap"} onClick={() => setOpen(!open)} />
     </div>
   );
 }

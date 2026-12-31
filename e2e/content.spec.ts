@@ -99,13 +99,17 @@ test("copies React + Tailwind and HTML that looks like the canvas", async ({ pag
   exported.forEach((item, i) => item.slice(1).forEach((value, side) => expect(Math.abs(Number(value) - Number(canvas[i]![side + 1])), `${item[0]} ${i}`).toBeLessThanOrEqual(1)));
 });
 
-test("makes a PNG at 1x and 2x with the real picture in it", async ({ page }) => {
+test("exports a vector SVG and PNG at 1x, 2x and 3x with the real picture in it", async ({ page }) => {
   await open(page);
   await page.getByRole("treeitem", { name: "Pricing card" }).click();
-  for (const [name, scale] of [["1x", 1], ["2x", 2]] as const) {
+  const [vector] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Save SVG" }).click()]);
+  const svg = await readFile(await vector.path(), "utf8");
+  expect(svg).toContain("Choose Team");
+  expect(svg).not.toMatch(/foreignObject|data-layer-id/);
+  for (const [name, scale] of [["1x", 1], ["2x", 2], ["3x", 3]] as const) {
     await page.getByRole("group", { name: "PNG size" }).getByRole("button", { name }).click();
     const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Save PNG" }).click()]);
-    expect(download.suggestedFilename()).toBe(scale === 1 ? "pricing-card.png" : "pricing-card@2x.png");
+    expect(download.suggestedFilename()).toBe(scale === 1 ? "pricing-card.png" : `pricing-card@${scale}x.png`);
     const data = await readFile(await download.path());
     expect([data.readUInt32BE(16), data.readUInt32BE(20)]).toEqual([1280 * scale, 600 * scale]);
   }

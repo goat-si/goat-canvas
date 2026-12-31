@@ -1,4 +1,5 @@
 import { CONFLICT_PREFIX } from "../core/records.ts";
+import { parseConflictKey } from "./conflicts.ts";
 import { type CanvasStorage, errorCode } from "./types.ts";
 
 /** Marks the copy of the other side's version, which has the same key as ours but another time. */
@@ -31,6 +32,12 @@ export class ConflictCopies {
   constructor(storage: CanvasStorage, send: ConflictCopies["send"]) {
     this.storage = storage;
     this.send = send;
+  }
+
+  async reuse(id: string, copyKey: string, value: string): Promise<void> {
+    if (parseConflictKey(copyKey)?.sourceKey !== id) return;
+    const found = await withTimeout(this.storage.getWithRev(copyKey));
+    if (found?.value === value) this.open.set(id, { copyKey, rev: found.rev, sent: [value] });
   }
 
   isUpToDate(id: string, value: string): boolean {

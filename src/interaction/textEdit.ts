@@ -30,7 +30,8 @@ export class TextEditor {
     const renderer = stage.rendererFor(id);
     const element = renderer?.elementOf(id);
     if (!renderer || !(element instanceof HTMLElement) || !canEditText(editor.state.doc, id)) return false;
-    const before = editor.state.doc.nodes[id]!.text ?? "";
+    const start = editor.state.doc;
+    const before = start.nodes[id]!.text ?? "";
     renderer.editing = id;
     element.textContent = before;
     element.setAttribute("contenteditable", "plaintext-only");
@@ -73,7 +74,7 @@ export class TextEditor {
       renderer.editing = null;
       element.textContent = editor.state.doc.nodes[id]?.text ?? "";
       editor.set({ editingId: null });
-      if (commit && text !== before && editor.state.doc.nodes[id]) editor.edit([{ op: "update_text", nodeId: id, text }], "Edit text");
+      if (commit) editor.commitText(start, id, text);
       overlay.invalidate();
       this.view.viewport.focus({ preventScroll: true });
     };

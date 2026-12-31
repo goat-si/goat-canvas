@@ -35,8 +35,8 @@ export function SyncStatus() {
             {conflicts.map((notice) => (
               <li key={notice.copyKey}>
                 <span title={notice.name}>{notice.name}</span>
-                <button type="button" className="text-button" onClick={() => void editor.restoreConflict(notice)}>Restore copy</button>
-                <IconButton icon="close" label={`Discard the copy of ${notice.name}`} className="is-small" onClick={() => editor.dropConflict(notice.copyKey)} />
+                <button type="button" className="text-button" onClick={() => void editor.resolveConflict(notice, "restore")}>Restore copy</button>
+                <IconButton icon="close" label={`Discard the copy of ${notice.name}`} className="is-small" onClick={() => void editor.resolveConflict(notice, "discard")} />
               </li>
             ))}
           </ul>

@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { ARTBOARDS, BLOCKS } from "../../src/components/blocks.ts";
 import { grownHeight, insertOps, placeFor } from "../../src/components/insert.ts";
-import { bodyOf, readHtml } from "../../src/components/readHtml.ts";
+import { previewImport } from "../../src/components/ImportDialog.tsx";
 import { applyLayerPatches } from "../../src/core/patch.ts";
 import { apply, sampleDoc, treeProblems } from "../helpers.ts";
 
@@ -69,21 +69,25 @@ describe("the place of a new layer", () => {
 
 describe("pasted HTML", () => {
   it("takes the body of a whole page and keeps its styles", () => {
-    expect(bodyOf('<!doctype html><html><head><title>x</title></head><body style="color: red"><p>Hi</p></body></html>')).toBe('<div style="color: red"><p>Hi</p></div>');
-    expect(readHtml("<!doctype html><html><head><style>p{}</style></head><p>Hi</p></html>")).toMatchObject({ layers: 1, removed: [] });
+    const { root, dropped } = previewImport('<!doctype html><html><head><title>x</title></head><body style="color: red"><p>Hi</p></body></html>');
+    expect(root).toMatchObject({ tag: "div", styles: { color: "red" }, children: [{ tag: "p", text: "Hi" }] });
+    expect(dropped.join()).toMatch(/title/);
+    expect(previewImport("<html><head><style>p{}</style></head><p>Hi</p></html>")).toMatchObject({ layers: 1, dropped: [expect.stringMatching(/style/)] });
   });
   it("counts layers and names what goes", () => {
-    const report = readHtml('<div onclick="x()"><p>Hi</p><script>alert(1)</script></div>');
+    const report = previewImport('<div onclick="x()"><p>Hi</p><script>alert(1)</script></div>');
     expect(report.layers).toBe(2);
-    expect(report.removed.join()).toMatch(/script/);
-    expect(report.removed.join()).toMatch(/onclick/);
+    expect(report.dropped.join()).toMatch(/script/);
+    expect(report.dropped.join()).toMatch(/onclick/);
   });
   it("has nothing to insert for blank, plain or fully removed code", () => {
-    for (const source of ["", "   ", "just words", "<script>1</script>"]) expect(readHtml(source).html, source).toBe("");
+    for (const source of ["", "   ", "just words", "<script>1</script>"]) expect(previewImport(source).root, source).toBeNull();
   });
-  it("warns about React code and class names", () => {
-    expect(readHtml('<div className="p-4">Hi</div>').note).toMatch(/React/);
-    expect(readHtml('<div class="p-4">Hi</div>').note).toMatch(/inline styles/);
-    expect(readHtml('<div class="p-4" style="padding: 4px">Hi</div>').note).toBeNull();
+  it("resolves utilities at the target width, respects inline CSS and reports unsupported classes", () => {
+    expect(previewImport('return (<div className="p-4">Hi</div>)').note).toMatch(/React/);
+    expect(previewImport('<div class="p-4 md:p-6 unknown">Hi</div>', { width: 390 })).toMatchObject({
+      root: { styles: { "padding-top": "16px" } }, dropped: ["class unknown: not supported"],
+    });
+    expect(previewImport('<div class="p-4" style="padding: 4px">Hi</div>').root?.styles?.["padding-top"]).toBe("4px");
   });
 });

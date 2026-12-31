@@ -108,6 +108,16 @@ function resolverFor(tokens: TokenMap): Resolver {
 /** The value with each token replaced, or null when a token is unknown, refers to itself or holds unsafe text. */
 export const resolveTokenValue = (value: string, tokens: TokenMap = NONE): string | null => (value.includes("$") ? resolverFor(tokens)(value) : value);
 
+const DRAWN = /^(fill|stroke|color|opacity|stop-|flood-|font-|letter-spacing)/;
+
+export function resolveSvgAttrs(attrs: StyleMap, tokens?: TokenMap): StyleMap {
+  if (!Object.values(attrs).some((value) => value.includes("$"))) return attrs;
+  return Object.fromEntries(Object.entries(attrs).flatMap(([name, value]) => {
+    const text = DRAWN.test(name) ? resolveTokenValue(value, tokens) : value;
+    return text === null ? [] : [[name, text]];
+  }));
+}
+
 /** Styles ready for an element. A declaration whose token cannot be resolved is left out, as a browser would. */
 export function resolveStyleTokens(styles: StyleMap, tokens: TokenMap = NONE): StyleMap {
   if (!Object.values(styles).some((value) => value.includes("$"))) return styles;

@@ -20,7 +20,7 @@ interface FileFormat {
 
 export function encodeDoc(doc: CanvasDoc): string {
   const file: FileFormat = {
-    v: 1, index: serializeIndex({ name: doc.name, pages: doc.pages, deletedFrames: [] }),
+    v: 1, index: serializeIndex({ name: doc.name, pages: doc.pages, tokens: doc.tokens, deletedFrames: [] }),
     frames: Object.keys(doc.frames).map((id) => serializeFrame(doc, id)!), comments: Object.values(doc.comments).map(serializeComment),
   };
   return `${JSON.stringify(file, null, 1)}\n`;
@@ -31,7 +31,7 @@ export function decodeDoc(text: string): CanvasDoc {
   const file = JSON.parse(text) as FileFormat;
   const index = file?.v === 1 ? parseIndex(file.index) : null;
   if (!index || !Array.isArray(file.frames) || !Array.isArray(file.comments)) throw new Error("not a GOAT Canvas document");
-  let doc: CanvasDoc = { ...createDoc(index.name), pages: index.pages };
+  let doc: CanvasDoc = { ...createDoc(index.name), pages: index.pages, tokens: index.tokens };
   const records: FrameRecord[] = [];
   for (const item of file.frames) {
     const record = parseFrame(item);

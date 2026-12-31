@@ -7,7 +7,7 @@ import { Stage } from "../renderer/stage.ts";
 import type { Editor } from "../state/editor.ts";
 import { Overlay } from "./overlay.ts";
 import { PointerEngine } from "./pointerEngine.ts";
-import { TextEditor } from "./textEdit.ts";
+import { canEditText, TextEditor } from "./textEdit.ts";
 
 /** Joins the canvas parts that live outside React: camera, artboards, overlay, pointer and text input. */
 export class CanvasView {
@@ -131,7 +131,11 @@ export class CanvasView {
 
   private sync(): void {
     const { doc, pageId, editingId } = this.editor.state;
-    if (this.text.active && editingId === null) this.text.finish(false);
+    if (this.dotGrid !== this.editor.state.dotGrid) this.setDotGrid(this.editor.state.dotGrid);
+    if (this.text.active && (!editingId || !canEditText(doc, editingId) || !doc.pages.find((page) => page.id === pageId)?.frameIds.includes(this.stage.rendererFor(editingId)?.frameId ?? ""))) {
+      this.text.finish();
+      return this.sync();
+    }
     const opened = pageId !== this.pageId;
     if (this.stage.doc !== doc || opened) this.stage.render(doc, pageId);
     this.pageId = pageId;

@@ -4,7 +4,7 @@ import { createDoc } from "./pages.ts";
 import { parseComment, parseFrame, parseIndex, serializeComment, serializeFrame, serializeIndex } from "./records.ts";
 import { isSvgTag, isVoidTag, scopeValue } from "./sanitizer.ts";
 import { toTailwind } from "./tailwind.ts";
-import { referencesToVars, resolveStyleTokens, resolveTokenValue, sanitizeTokens, styleTokensToVars, tokensToCss, usedTokens } from "./tokens.ts";
+import { referencesToVars, resolveStyleTokens, resolveSvgAttrs, sanitizeTokens, styleTokensToVars, tokensToCss, usedTokens } from "./tokens.ts";
 import { ancestorsOf, rootIdOf } from "./tree.ts";
 import type { ArtboardFrame, CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 
@@ -16,14 +16,10 @@ const NUMERIC = new Set(["colspan", "rowspan", "rows", "cols", "start"]);
 export const escapeText = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\u00a0/g, "&nbsp;");
 export const escapeAttr = (text: string) => escapeText(text).replace(/"/g, "&quot;");
 
-const DRAWN = /^(fill|stroke|color|opacity|stop-|flood-|font-|letter-spacing)/;
-
 /** Attributes for an export: IDs scoped to the artboard, and the tokens of a drawing as values. */
 function exportAttrs(doc: CanvasDoc, node: LayerNode, root: string): [string, string][] {
-  return Object.entries(node.attrs).flatMap(([name, value]): [string, string][] => {
-    const text = isSvgTag(node.tag) && DRAWN.test(name) ? resolveTokenValue(value, doc.tokens) : value;
-    return text === null ? [] : [[name, scopeValue(name, text, root)]];
-  });
+  const attrs = isSvgTag(node.tag) ? resolveSvgAttrs(node.attrs, doc.tokens) : node.attrs;
+  return Object.entries(attrs).map(([name, value]) => [name, scopeValue(name, value, root)]);
 }
 
 function target(doc: CanvasDoc, id: string): { node: LayerNode; root: string } {

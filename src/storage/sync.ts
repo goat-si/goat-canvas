@@ -1,14 +1,14 @@
 import { createDoc } from "../core/pages.ts";
 import { repairTree } from "../core/history.ts";
 import {
-  COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, mergePageLists, parseComment, parseFrame, parseIndex,
+  COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, mergePageLists, mergeTokens, parseComment, parseFrame, parseIndex,
   serializeComment, serializeFrame, serializeIndex,
 } from "../core/records.ts";
-import { subtreeIds } from "../core/tree.ts";
+import { rootIdOf, subtreeIds } from "../core/tree.ts";
 import { createAuthor, knowsMore, lostEdits } from "../core/versions.ts";
 import type { CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "../core/types.ts";
 import { ConflictCopies, THEIRS, withTimeout } from "./conflictCopies.ts";
-import { type CanvasStorage, errorCode, type StorageChange } from "./types.ts";
+import { type CanvasStorage, conflictCopyKeyOf, errorCode, type StorageChange } from "./types.ts";
 
 export type SaveState = "saved" | "saving" | "unsaved" | "error";
 export interface SaveStatus {
@@ -96,8 +96,8 @@ export class DocSync {
   private slots = new Map<string, Slot>();
   private readonly unreadable = new Map<string, string[]>();
   private index: IndexRecord | null = null;
-  /** The pages and the name that hold no edit of this client beyond the stored index. */
-  private indexRef: Pick<CanvasDoc, "pages" | "name"> | null = null;
+  /** The index fields that hold no edit of this client beyond the stored index. */
+  private indexRef: Pick<CanvasDoc, "pages" | "name" | "tokens"> | null = null;
   private chain: Promise<void> = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private due = 0;
@@ -139,7 +139,7 @@ export class DocSync {
       await this.storage.set(`${CONFLICT_PREFIX}${INDEX_KEY}/${Date.now()}`, storedIndex.value);
     }
     const base = createDoc();
-    let doc: CanvasDoc = { ...base, name: this.index?.name ?? base.name, pages: this.index?.pages ?? [] };
+    let doc: CanvasDoc = { ...base, tokens: this.index?.tokens, name: this.index?.name ?? base.name, pages: this.index?.pages ?? [] };
     const { deletedFrames = [], deletedAt = {} } = this.index ?? {};
     const records: FrameRecord[] = [];
     for (const [key, stored] of values) {
@@ -218,8 +218,30 @@ export class DocSync {
     });
   }
 
-  async readCopy(copyKey: string): Promise<string | null> {
-    return (await withTimeout(this.storage.getWithRev(copyKey)))?.value ?? null;
+  async saveDraft(doc: CanvasDoc, nodeId: string): Promise<void> {
+    const frameId = rootIdOf(doc, nodeId);
+    const value = frameId && serializeFrame(doc, frameId);
+    if (!frameId || !value) throw new Error("Missing artboard");
+    const key = FRAME_PREFIX + frameId;
+    const work = this.chain.then(async () => {
+      if (this.stopped || !this.started) throw new Error("Storage is closed");
+      if (byteLength(value) > this.storage.maxValueBytes) throw new Error("The artboard is too large");
+      if (this.waitForBudget() > 0) throw new Error("Write limit reached. Try again in a minute");
+      const drafts = new ConflictCopies(this.storage, (copy, data, rev) => this.write(copy, data, rev));
+      await drafts.write(key, value);
+      this.host.onConflict({ copyKey: drafts.keyOf(key), frameId, name: this.nameOf(doc, key) });
+      await drafts.prune().catch((error) => this.fail(error));
+    });
+    this.chain = work.catch(() => {});
+    return work;
+  }
+
+  async confirmRestore(frameId: string): Promise<boolean> {
+    await this.flush();
+    const doc = this.host.getDoc();
+    const slot = this.slots.get(FRAME_PREFIX + frameId);
+    return Boolean(!this.stopped && doc.frames[frameId] && slot?.ref === doc.frames[frameId]
+      && slot.value === serializeFrame(doc, frameId) && this.index?.pages.some((page) => page.frameIds.includes(frameId)));
   }
 
   private enqueue(work: () => Promise<void>): Promise<void> {
@@ -266,15 +288,15 @@ export class DocSync {
     const pages: CanvasPage[] = doc.pages.map((page) => ({ ...page, frameIds: [...page.frameIds, ...(this.unreadable.get(page.id) ?? [])] }));
     // An artboard that keeps the only stored version of a layer is not named yet, or a reload would finish its deletion.
     const deletedFrames = [...this.slots.keys()].filter((key) => key.startsWith(FRAME_PREFIX) && !guests.has(key)).map((key) => key.slice(FRAME_PREFIX.length)).filter((id) => !doc.frames[id]);
-    return { name: doc.name, pages, deletedFrames, deletedAt: Object.fromEntries(deletedFrames.map((id) => [id, this.slots.get(FRAME_PREFIX + id)!.rev])) };
+    return { name: doc.name, pages, tokens: doc.tokens, deletedFrames, deletedAt: Object.fromEntries(deletedFrames.map((id) => [id, this.slots.get(FRAME_PREFIX + id)!.rev])) };
   }
 
   private indexNeedsSave(survey: Survey): boolean {
     const { doc } = survey;
     const next = this.indexFor(doc, survey);
     if (this.index && next.deletedFrames.some((id) => this.index!.deletedAt?.[id] !== next.deletedAt![id])) return true;
-    if (this.indexRef?.pages === doc.pages && this.indexRef.name === doc.name) return false;
-    const list = ({ name, pages }: IndexRecord) => serializeIndex({ name, pages, deletedFrames: [] });
+    if (this.indexRef?.pages === doc.pages && this.indexRef.name === doc.name && this.indexRef.tokens === doc.tokens) return false;
+    const list = ({ name, pages, tokens }: IndexRecord) => serializeIndex({ name, pages, tokens, deletedFrames: [] });
     return !this.index || list(this.index) !== list(next);
   }
 
@@ -297,8 +319,9 @@ export class DocSync {
     return { doc, homes, guests };
   }
 
-  private dependsOn(key: string, { doc, guests }: Survey): Refusal["because"][number] {
-    return [key, this.recordOf(doc, key), (guests.get(key) ?? []).map((node) => node.id).join()];
+  private dependsOn(key: string, survey: Survey): Refusal["because"][number] {
+    const { doc, guests } = survey;
+    return [key, key === INDEX_KEY ? this.valueOf(doc, key, survey) : this.recordOf(doc, key), (guests.get(key) ?? []).map((node) => node.id).join()];
   }
   private stillRefused({ because }: Refusal, survey: Survey): boolean {
     return because.every(([key, record, guests]) => {
@@ -330,7 +353,7 @@ export class DocSync {
     const frames = [...first, ...[...edited].filter((id) => !first.has(id))].map((id) => FRAME_PREFIX + id);
     const comments = Object.keys(doc.comments).map((id) => COMMENT_PREFIX + id).filter((key) => this.slots.get(key)?.ref !== this.recordOf(doc, key));
     return [
-      ...(this.indexNeedsSave(survey) ? [INDEX_KEY] : []),
+      ...(this.indexNeedsSave(survey) && open(INDEX_KEY) ? [INDEX_KEY] : []),
       // Deleting makes room, so it comes first. An artboard with guests waits. Once they are stored it has none.
       ...deletes.filter((key) => !guests.has(key) && open(key)),
       ...[...frames, ...comments].filter(open),
@@ -364,7 +387,7 @@ export class DocSync {
 
   private async write(key: string, value: string | null, expectedRev: number | undefined): Promise<number> {
     this.writes.push(Date.now());
-    const options = expectedRev === undefined ? undefined : { expectedRev };
+    const options = expectedRev === undefined ? undefined : { expectedRev, keepConflict: key.startsWith(FRAME_PREFIX) };
     if (value === null) {
       await withTimeout(this.storage.delete(key, options));
       return 0;
@@ -398,8 +421,11 @@ export class DocSync {
         this.settleSlot(key, value, await this.write(key, value, slot.rev), ref, doc);
       } catch (error) {
         const code = errorCode(error);
-        if (code === "conflict") await this.conflict(survey, key, value, ref);
-        else if (code === "value_too_large") this.refuse(key, survey);
+        if (code === "conflict") {
+          const copy = conflictCopyKeyOf(error);
+          if (copy && value && key.startsWith(FRAME_PREFIX)) await this.copies.reuse(key, copy, value);
+          await this.conflict(survey, key, value, ref);
+        } else if (code === "value_too_large") this.refuse(key, survey);
         else {
           if (value !== null) this.slots.set(key, { ...slot, unclear: [...(slot.unclear ?? []), value].slice(-4) });
           if (!FULL.has(code)) throw error;
@@ -421,6 +447,7 @@ export class DocSync {
     this.slots.set(key, { ...slot, refused: { why, because: [key, ...others].map((item) => this.dependsOn(item, survey)) } });
   }
   private nameOf(doc: CanvasDoc, key: string): string {
+    if (key === INDEX_KEY) return "Page list and design tokens";
     return key.startsWith(FRAME_PREFIX) ? doc.nodes[key.slice(FRAME_PREFIX.length)]?.name ?? "An artboard" : "A comment";
   }
   private tooLarge(doc: CanvasDoc, key: string): string {
@@ -533,8 +560,9 @@ export class DocSync {
         const edited = this.indexNeedsSave(this.survey(doc));
         const pages = edited ? mergePageLists(this.index?.pages ?? [], doc.pages, theirs.pages) : theirs.pages;
         const name = edited && this.index && doc.name !== this.index.name ? doc.name : theirs.name;
+        const tokens = edited ? mergeTokens(this.index?.tokens, doc.tokens, theirs.tokens) : theirs.tokens;
         this.index = theirs;
-        this.adoptPages({ ...doc, name, pages }, !edited);
+        this.adoptPages({ ...doc, name, pages, tokens }, !edited);
       }
       this.slots.set(key, { rev, value: remote, ref: null });
       return;
@@ -611,7 +639,7 @@ export class DocSync {
       if (!index) return;
       this.index = index;
       this.slots.set(key, { rev, value, ref: null });
-      this.adoptPages({ ...doc, name: index.name, pages: index.pages }, true);
+      this.adoptPages({ ...doc, name: index.name, pages: index.pages, tokens: index.tokens }, true);
       return;
     }
     if (key.startsWith(COMMENT_PREFIX)) {
@@ -671,7 +699,7 @@ export class DocSync {
   }
 
   private apply({ slots, doc, changed, problem }: Built): void {
-    if (this.indexRef?.pages === this.host.getDoc().pages) this.indexRef = doc;
+    if (this.indexRef?.pages === this.host.getDoc().pages) this.indexRef = { ...this.indexRef, pages: doc.pages };
     this.slots = slots;
     this.host.adopt(doc, changed);
     if (problem) this.host.onStatus({ state: "error", detail: problem });

@@ -38,11 +38,12 @@ export class Session {
       return;
     }
     this.sync = sync;
-    editor.readCopy = (key) => sync.readCopy(key);
+    editor.sync = sync;
     editor.onDocChange = (source) => {
       if (source !== "remote") sync.noteChange();
     };
     sync.start();
+    void editor.discoverConflicts();
     this.closeBridge = openBridge(createEngine({
       live: true,
       getDoc: () => editor.state.doc,

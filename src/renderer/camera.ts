@@ -1,10 +1,9 @@
+import { type Rect, union } from "../core/rects.ts";
+export type { Rect } from "../core/rects.ts";
+
 export interface Point {
   readonly x: number;
   readonly y: number;
-}
-export interface Rect extends Point {
-  readonly width: number;
-  readonly height: number;
 }
 /** A canvas point `p` is on screen at `p * z + (x, y)`. */
 export interface Camera extends Point {
@@ -63,10 +62,7 @@ export function wheelZoomFactor(
 }
 
 export function unionRects(rects: readonly Rect[]): Rect | null {
-  if (rects.length === 0) return null;
-  const x = Math.min(...rects.map((rect) => rect.x));
-  const y = Math.min(...rects.map((rect) => rect.y));
-  return { x, y, width: Math.max(...rects.map((rect) => rect.x + rect.width)) - x, height: Math.max(...rects.map((rect) => rect.y + rect.height)) - y };
+  return rects.length ? union(rects) : null;
 }
 
 /** Centres `bounds` in the free part of the view. Never larger than `maxZoom`. */

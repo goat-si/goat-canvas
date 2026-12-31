@@ -3,7 +3,8 @@ import type { IconName } from "../../components/icons.tsx";
 import type { LayerPatchOp } from "../../core/types.ts";
 import { flowAxis } from "../../interaction/drop.ts";
 import { unionRects } from "../../renderer/camera.ts";
-import { alignShifts, type Axis, axisOf, type Edge, type Item, type Shift, spreadShifts } from "../arrange.ts";
+import { alignShifts, type Axis, axisOf, type Edge, type Item, type Shift, spreadShifts } from "../../core/rects.ts";
+import { screenRectToCanvas } from "../../interaction/snapGuides.ts";
 import type { Bench } from "../useBench.ts";
 
 const EDGES: readonly (readonly [Edge, IconName, string])[] = [
@@ -14,10 +15,10 @@ const SELF: Readonly<Record<Edge, string>> = { left: "flex-start", center: "cent
 
 /** Where layers are on the canvas, whatever the zoom. */
 function itemsOf({ view, nodes }: Bench): Item[] {
-  const { x, y, z } = view.camera.camera;
+  const camera = view.camera.camera;
   return nodes.flatMap(({ id }) => {
     const rect = view.overlay.rectOf(id);
-    return rect ? [{ id, rect: { x: (rect.x - x) / z, y: (rect.y - y) / z, width: rect.width / z, height: rect.height / z } }] : [];
+    return rect ? [{ id, rect: screenRectToCanvas(rect, camera) }] : [];
   });
 }
 
@@ -41,7 +42,8 @@ export function ArrangeBar({ bench }: { bench: Bench }) {
   const canSpread = !locked && (boards || free) && nodes.length > 2;
 
   const move = (axis: Axis, shifts: readonly Shift[], label: string) => {
-    const ops = shifts.filter((shift) => shift.by !== 0).map(({ id, by }): LayerPatchOp => {
+    const ops = shifts.filter((shift) => Math.round(shift.by) !== 0).map(({ id, by: distance }): LayerPatchOp => {
+      const by = Math.round(distance);
       const frame = doc.frames[id];
       if (frame) return { op: "update_style", nodeId: id, styles: axis === "x" ? { left: frame.x + by } : { top: frame.y + by } };
       const now = Number.parseFloat(styleOf(id)?.[axis === "x" ? "left" : "top"] ?? "") || 0;
@@ -52,9 +54,9 @@ export function ArrangeBar({ bench }: { bench: Bench }) {
   const align = (edge: Edge) => {
     if (cross) return bench.set({ "align-self": SELF[edge] }, "Align");
     const items = itemsOf(bench);
-    const { x, y, z } = view.camera.camera;
+    const camera = view.camera.camera;
     const box = nodes.length === 1 && nodes[0]!.parentId ? view.overlay.rectOf(nodes[0]!.parentId) : null;
-    const within = box ? { x: (box.x - x) / z, y: (box.y - y) / z, width: box.width / z, height: box.height / z } : unionRects(items.map((item) => item.rect));
+    const within = box ? screenRectToCanvas(box, camera) : unionRects(items.map((item) => item.rect));
     if (within) move(axisOf(edge), alignShifts(items, edge, within), "Align");
   };
   return (

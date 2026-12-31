@@ -1,5 +1,6 @@
 import { MONO, ROOT_STYLES, SANS } from "../core/baseline.ts";
 import { isSvgTag, scopeValue } from "../core/sanitizer.ts";
+import { resolveStyleTokens, resolveSvgAttrs } from "../core/tokens.ts";
 import { isInside, rootIdOf } from "../core/tree.ts";
 import type { CanvasDoc, LayerNode } from "../core/types.ts";
 import type { Rect } from "./camera.ts";
@@ -114,7 +115,7 @@ function estimateDocLayout(doc: CanvasDoc, frameId: string): Map<string, Rect> {
   const layoutChildren = (nodeId: string, parentRect: Rect) => {
     const node = doc.nodes[nodeId];
     if (!node || node.hidden) return;
-    const s = node.styles;
+    const s = resolveStyleTokens(node.styles, doc.tokens);
     const padL = parsePx(s["padding-left"] ?? s.padding, 0);
     const padR = parsePx(s["padding-right"] ?? s.padding, 0);
     const padT = parsePx(s["padding-top"] ?? s.padding, 0);
@@ -131,7 +132,7 @@ function estimateDocLayout(doc: CanvasDoc, frameId: string): Map<string, Rect> {
     for (const childId of node.children) {
       const child = doc.nodes[childId];
       if (!child || child.hidden) continue;
-      const cs = child.styles;
+      const cs = resolveStyleTokens(child.styles, doc.tokens);
       const fontSize = parsePx(cs["font-size"], 16);
       const lineHeight = parseUnitlessOrPx(cs["line-height"], fontSize, fontSize * 1.4);
       const estTextW = child.text ? Math.min(innerW, Math.max(fontSize, child.text.length * fontSize * 0.56)) : innerW;
@@ -276,7 +277,7 @@ export async function snapshot(doc: CanvasDoc, id: string, scale: ExportScale = 
         applyTransparentIsolation(doc, rootEl, frameId, id);
       } else if (background === "artboard") {
         const rootNode = doc.nodes[frameId];
-        if (rootEl instanceof HTMLElement && rootNode && !hasExplicitBg(rootNode.styles)) {
+        if (rootEl instanceof HTMLElement && rootNode && !hasExplicitBg(resolveStyleTokens(rootNode.styles, doc.tokens))) {
           rootEl.style.backgroundColor = DEFAULT_ARTBOARD_BG;
         }
       } else if (rootEl instanceof HTMLElement && id === frameId) {
@@ -492,11 +493,11 @@ function serializeNativeSvgNode(doc: CanvasDoc, node: LayerNode, frameId: string
   if (node.tag === "svg" && rect) {
     attrs.push(`x="${rect.x.toFixed(2)}"`, `y="${rect.y.toFixed(2)}"`, `width="${rect.width.toFixed(2)}"`, `height="${rect.height.toFixed(2)}"`);
   }
-  for (const [key, value] of Object.entries(node.attrs)) {
+  for (const [key, value] of Object.entries(resolveSvgAttrs(node.attrs, doc.tokens))) {
     if (node.tag === "svg" && rect && (key === "x" || key === "y" || key === "width" || key === "height")) continue;
     attrs.push(`${key}="${escapeXml(scopeValue(key, value, frameId))}"`);
   }
-  const stylePairs = Object.entries(node.styles).filter(([key]) => key !== "width" && key !== "height" && key !== "position" && key !== "left" && key !== "top");
+  const stylePairs = Object.entries(resolveStyleTokens(node.styles, doc.tokens)).filter(([key]) => key !== "width" && key !== "height" && key !== "position" && key !== "left" && key !== "top");
   if (stylePairs.length > 0) {
     attrs.push(`style="${escapeXml(stylePairs.map(([k, v]) => `${k}:${scopeValue(k, v, frameId)}`).join(";"))}"`);
   }
@@ -611,7 +612,7 @@ export function exportFrameSvg(doc: CanvasDoc, id: string, options: SvgExportOpt
       return serializeNativeSvgNode(doc, node, frameId, rect);
     }
 
-    const s = node.styles;
+    const s = resolveStyleTokens(node.styles, doc.tokens);
     const fontSize = parsePx(s["font-size"], inherited.fontSize);
     const nextText: InheritedText = {
       color: s.color ?? inherited.color,

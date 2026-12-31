@@ -1,9 +1,10 @@
+import { type Axis, end, middle, OTHER } from "../core/rects.ts";
 import type { CanvasDoc } from "../core/types.ts";
 import { type Camera, type Rect } from "../renderer/camera.ts";
 import type { Handle } from "./overlay.ts";
 
 /** Visual orientation of a snap alignment guide or distance redline. */
-export type GuideAxis = "x" | "y";
+export type GuideAxis = Axis;
 
 export interface SnapTarget {
   readonly id: string;
@@ -111,34 +112,18 @@ interface AxisAnchor {
 }
 
 function anchorsFor(target: SnapTarget, axis: GuideAxis): AxisAnchor[] {
-  const { rect } = target;
-  if (axis === "x") {
-    return [
-      { value: rect.x, edge: "start", perpStart: rect.y, perpEnd: rect.y + rect.height, target },
-      { value: rect.x + rect.width / 2, edge: "center", perpStart: rect.y, perpEnd: rect.y + rect.height, target },
-      { value: rect.x + rect.width, edge: "end", perpStart: rect.y, perpEnd: rect.y + rect.height, target },
-    ];
-  }
-  return [
-    { value: rect.y, edge: "start", perpStart: rect.x, perpEnd: rect.x + rect.width, target },
-    { value: rect.y + rect.height / 2, edge: "center", perpStart: rect.x, perpEnd: rect.x + rect.width, target },
-    { value: rect.y + rect.height, edge: "end", perpStart: rect.x, perpEnd: rect.x + rect.width, target },
-  ];
+  const across = OTHER[axis];
+  const perpStart = target.rect[across];
+  const perpEnd = end(target.rect, across);
+  return movingPoints(target.rect, axis).map(({ value, edge }) => ({ value, edge, perpStart, perpEnd, target }));
 }
 
-function movingPoints(rect: Rect, axis: GuideAxis): readonly { value: number; edge: "start" | "center" | "end" }[] {
-  if (axis === "x") {
-    return [
-      { value: rect.x, edge: "start" },
-      { value: rect.x + rect.width / 2, edge: "center" },
-      { value: rect.x + rect.width, edge: "end" },
-    ];
-  }
+function movingPoints(rect: Rect, axis: GuideAxis) {
   return [
-    { value: rect.y, edge: "start" },
-    { value: rect.y + rect.height / 2, edge: "center" },
-    { value: rect.y + rect.height, edge: "end" },
-  ];
+    { value: rect[axis], edge: "start" },
+    { value: middle(rect, axis), edge: "center" },
+    { value: end(rect, axis), edge: "end" },
+  ] as const;
 }
 
 /**

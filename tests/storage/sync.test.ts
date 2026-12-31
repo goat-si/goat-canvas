@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { decodeDoc, encodeDoc } from "../../mcp-server/fileHost.ts";
 import { addComment, replyToComment } from "../../src/core/comments.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../../src/core/pages.ts";
 import { serializeFrame } from "../../src/core/records.ts";
@@ -61,6 +62,26 @@ describe("DocSync", () => {
     expect(one.statuses.at(-1)).toEqual({ state: "saved" });
     const again = await new Client(cells, "again").open();
     expect({ ...again.doc, author: undefined }).toEqual({ ...one.doc, author: undefined });
+  });
+
+  it("saves token-only edits, merges disjoint changes and clears tokens in live and reloaded documents", async () => {
+    const cells = new MemoryCells();
+    const a = await new Client(cells, "a").open(sampleDoc());
+    const b = await new Client(cells, "b").open();
+    a.doc = { ...a.doc, tokens: { brand: "#165abc" } };
+    b.doc = { ...b.doc, tokens: { inset: "4px" } };
+    await a.sync.flush();
+    await b.sync.flush();
+    await settle();
+    const both = { brand: "#165abc", inset: "4px" };
+    expect(a.doc.tokens).toEqual(both);
+    expect(decodeDoc(encodeDoc(a.doc)).tokens).toEqual(both);
+    expect((await new Client(cells, "reload").open()).doc.tokens).toEqual(both);
+    b.doc = { ...b.doc, tokens: undefined };
+    b.sync.noteChange();
+    await settle();
+    expect(a.doc.tokens).toBeUndefined();
+    expect((await new Client(cells, "fresh").open()).doc.tokens).toBeUndefined();
   });
 
   it("shows another client's edit, names the changed layers and ignores its own echo", async () => {
@@ -298,7 +319,7 @@ describe("DocSync", () => {
     await one.sync.flush();
     for (let i = 0; i < 4; i += 1) await settle();
     expect(two.conflicts.map((notice) => notice.frameId).sort()).toEqual(["hero", "side"]);
-    for (const { copyKey } of two.conflicts) expect(await two.sync.readCopy(copyKey)).toBeTruthy();
+    for (const { copyKey } of two.conflicts) expect((await two.storage.getWithRev(copyKey))?.value).toBeTruthy();
   });
 
   it("takes over a change that came in while it was loading, and one whose first read failed", async () => {

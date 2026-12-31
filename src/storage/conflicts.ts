@@ -27,6 +27,7 @@ export interface RestoreConflictResult {
   readonly frameId: string;
   readonly copyKey: string;
   readonly dismissed: boolean;
+  readonly copyRev: number;
 }
 
 const MAX_OFFLINE_QUEUE = 64;
@@ -71,7 +72,7 @@ export async function listConflictCopies(storage: CanvasStorage, frameId?: strin
       try {
         const stored = await storage.getWithRev(entry.copyKey);
         const frame = stored ? parseFrame(stored.value) : null;
-        name = frame ? (frame.nodes[frame.frame.id]?.name ?? null) : null;
+        name = frame?.frame.id === entry.frameId ? frame.nodes[frame.frame.id]?.name ?? null : null;
       } catch {
         name = null;
       }
@@ -90,7 +91,7 @@ export async function restoreConflictCopy(
   assertConflictKey(copyKey);
   const stored = await storage.getWithRev(copyKey);
   const parsed = stored ? parseFrame(stored.value) : null;
-  if (!parsed) throw new Error("conflict_copy_unreadable");
+  if (!stored || !parsed || parsed.frame.id !== parseConflictKey(copyKey)?.frameId) throw new Error("conflict_copy_unreadable");
 
   const mode = options.mode ?? "side-by-side";
   const pageId = doc.pages.some((page) => page.id === parsed.frame.pageId)
@@ -163,6 +164,13 @@ export async function restoreConflictCopy(
     }
     restoredFrameId = idMap.get(parsed.frame.id)!;
     const existing = doc.frames[parsed.frame.id];
+    const { x, width, height } = parsed.frame;
+    const left = existing?.x ?? x;
+    let top = existing ? existing.y + existing.height + 80 : parsed.frame.y;
+    const neighbors = Object.values(doc.frames).filter((frame) => frame.pageId === pageId && frame.x < left + width && left < frame.x + frame.width);
+    for (const frame of neighbors.sort((a, b) => a.y - b.y)) {
+      if (frame.y < top + height && top < frame.y + frame.height) top = frame.y + frame.height + 80;
+    }
     const suffix = options.nameSuffix ?? " (your version)";
     const nextNodes: Record<string, LayerNode> = { ...doc.nodes };
     for (const [oldId, node] of Object.entries(parsed.nodes)) {
@@ -180,8 +188,7 @@ export async function restoreConflictCopy(
       ...parsed.frame,
       id: restoredFrameId,
       pageId,
-      x: existing ? existing.x : parsed.frame.x,
-      y: existing ? existing.y + existing.height + 80 : parsed.frame.y,
+      x: left, y: top,
       rev: 1,
     };
     const pages = doc.pages.map((page) =>
@@ -197,15 +204,15 @@ export async function restoreConflictCopy(
 
   let dismissed = false;
   if (options.dismiss !== false) {
-    dismissed = await dismissConflictCopy(storage, copyKey);
+    dismissed = await dismissConflictCopy(storage, copyKey, stored.rev);
   }
-  return { doc: nextDoc, frameId: restoredFrameId, copyKey, dismissed };
+  return { doc: nextDoc, frameId: restoredFrameId, copyKey, copyRev: stored.rev, dismissed };
 }
 
 /** Permanently deletes a single conflict copy key (`conflict/...`). Refuses non-conflict keys. */
-export async function dismissConflictCopy(storage: CanvasStorage, copyKey: string): Promise<boolean> {
+export async function dismissConflictCopy(storage: CanvasStorage, copyKey: string, expectedRev?: number): Promise<boolean> {
   assertConflictKey(copyKey);
-  return storage.delete(copyKey);
+  return storage.delete(copyKey, expectedRev === undefined ? undefined : { expectedRev });
 }
 
 export interface QueuedWrite {
