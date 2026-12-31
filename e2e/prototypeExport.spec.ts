@@ -202,3 +202,32 @@ test("a stale sync destination and invisible sources create no offline controls 
     await expect(offline.locator("#name")).toHaveText("Side");
   });
 });
+
+test("an invisible flex sibling leaves its space but no content or link in the download", async ({ page, browser }, info) => {
+  await open(page);
+  const first = await find(page, "Connect a repository", "button");
+  const second = await find(page, "See a sample draft", "button");
+  await tool(page, "patch_layers", { ops: [
+    { op: "update_style", nodeId: first.id, styles: { opacity: "calc(1 - 1)", width: 220 } },
+    { op: "set_link", nodeId: first.id, linkToArtboardId: "demo-mobile" },
+    { op: "set_link", nodeId: second.id, linkToArtboardId: "demo-pricing" },
+  ] });
+  await saved(page);
+  await page.getByRole("button", { name: "Present", exact: true }).click();
+  const live = await box(page.locator(".preview-frame-shell"));
+  const linked = await box(page.getByTestId("preview-hotspot-" + second.id));
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("dialog").getByRole("button", { name: "Export Interactive Prototype (.html)" }).click(),
+  ]);
+  const file = info.outputPath("layout.html");
+  await download.saveAs(file);
+  expect((await readFile(file, "utf8")).includes("Connect a repository")).toBe(false);
+  await openOffline(browser, file, async offline => {
+    await expect(offline.locator(".hotspot")).toHaveCount(1);
+    const board = await box(offline.locator(".board"));
+    const next = await box(offline.locator(".hotspot"));
+    expect((next.x - board.x) / board.width).toBeCloseTo((linked.x - live.x) / live.width, 3);
+    expect((next.y - board.y) / board.height).toBeCloseTo((linked.y - live.y) / live.height, 3);
+  });
+});

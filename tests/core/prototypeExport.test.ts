@@ -102,6 +102,7 @@ describe("offline prototype", () => {
 
 it.each<Record<string, string>>([
   { opacity: "0%" }, { opacity: "0.0" }, { opacity: "$amount" }, { display: "NONE" }, { opacity: "-0.25" },
+  { opacity: "calc(1 - 1)" }, { opacity: "calc(100% - 100%)" }, { opacity: "min(0, 1)" },
 ])("excludes invisible destinations and their contents in both preview and offline output (%j)", (styles) => {
   const base = apply({ ...sampleDoc(), tokens: { amount: "0" } }, [
     { op: "insert", parentId: "side", node: { tag: "p", text: "Invisible content" } },
@@ -112,4 +113,10 @@ it.each<Record<string, string>>([
   expect(presentationOrder(base, "page-1")).toEqual(["hero"]);
   expect(exportPage(base)).not.toContain("Invisible content");
   expect(data(exportPage(base))).not.toMatch(/Side|destination|First|Second/);
+});
+
+it.each(["calc(1 - 0.5)", "calc(75% - 25%)", "clamp(0, 0.5, 1)", "max(0.3, 0)"])("keeps visible calculated opacity %s", (opacity) => {
+  const doc = apply(sampleDoc(), [{ op: "update_style", nodeId: "side", styles: { opacity } }]);
+  expect(presentationOrder(doc, "page-1")).toEqual(["hero", "side"]);
+  expect(JSON.parse(data(exportPage(doc)))[1].name).toBe("Side");
 });

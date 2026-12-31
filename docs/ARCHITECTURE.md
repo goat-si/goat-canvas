@@ -93,6 +93,9 @@ only scoped SVG references and embedded raster resources. Link destinations beco
 The file stores artwork in a JSON block with less-than signs escaped at the HTML boundary.
 `core/prototypePlayer.ts` creates inert artwork and positions separate buttons over its links.
 The content security policy permits the fixed player and stylesheet by nonce.
+Opacity is resolved before deciding which artboards and links can be shared. Unrecognized opacity math
+is treated as transparent. A transparent child can still affect layout. Its export retains a blank
+box with layout properties and measured dimensions when available, omitting content and links.
 
 ## Storage
 

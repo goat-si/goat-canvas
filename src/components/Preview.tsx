@@ -102,7 +102,7 @@ function Slide({ doc, frame, actualSize, navigate }: SlideProps) {
 
 export function PresentPreview() {
   const t = useT();
-  const { editor } = useApp();
+  const { editor, view } = useApp();
   const doc = useEditor((state) => state.doc);
   const pageId = useEditor((state) => state.pageId);
   const selection = useEditor((state) => state.selection);
@@ -180,7 +180,7 @@ export function PresentPreview() {
               <Icon name="link" />{t("Hotspot hints")}<kbd aria-hidden="true">H</kbd>
             </button>
             <button type="button" className="icon-button" aria-label={t("Export Interactive Prototype (.html)")}
-              title={t("Export Interactive Prototype (.html)")} onClick={() => savePrototype(editor, frame.pageId)}><Icon name="download" /></button>
+              title={t("Export Interactive Prototype (.html)")} onClick={() => savePrototype(view, frame.pageId)}><Icon name="download" /></button>
           </>}
           <span><kbd>←</kbd><kbd>→</kbd> {t("Artboards")}</span><span><kbd>Esc</kbd> {t("Exit")}</span>
         </footer>

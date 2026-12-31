@@ -1,3 +1,4 @@
+import type { CanvasView } from "./canvasView.ts";
 import { readStudioLocale, translate } from "../app/locale.ts";
 import { exportPrototypeHtml } from "../core/prototypeExport.ts";
 import type { Editor } from "../state/editor.ts";
@@ -20,9 +21,13 @@ export function saveFile(editor: Editor, file: CodeFile): void {
   editor.toast(translate("{file} saved", readStudioLocale(), { file: file.name }));
 }
 
-export function savePrototype(editor: Editor, pageId: string): void {
+export function savePrototype(view: CanvasView, pageId: string): void {
+  const { editor } = view;
   try {
-    const text = exportPrototypeHtml(editor.state.doc, pageId, readStudioLocale());
+    const text = exportPrototypeHtml(editor.state.doc, pageId, readStudioLocale(), (id) => {
+      const element = view.stage.styledElementOf(id);
+      return element ? getComputedStyle(element) : undefined;
+    });
     saveFile(editor, { name: "prototype.html", type: "text/html", text });
   } catch (error) {
     editor.toast("Could not export prototype", { tone: "error", detail: error instanceof Error ? error.message : undefined });

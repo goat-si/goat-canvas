@@ -2,7 +2,7 @@ import { CANVAS_INERT, effectiveStyles } from "./baseline.ts";
 import { isTransition } from "./components.ts";
 import { mergeRecord, RASTER_DATA_URL, sanitizeStyles, splitTopLevel } from "./css.ts";
 import { isId } from "./ids.ts";
-import { presentationOrder, visibleArtwork } from "./prototype.ts";
+import { artworkVisibility, presentationOrder } from "./prototype.ts";
 import { PLAYER, PLAYER_CSS } from "./prototypePlayer.ts";
 import { cleanName, cleanText, isAllowedTag, isContainerTag, isSvgTag, sanitizeAttrs, scopeValue } from "./sanitizer.ts";
 import { resolveStyleTokens, resolveSvgAttrs, sanitizeTokens, type TokenMap } from "./tokens.ts";
@@ -85,8 +85,23 @@ function artwork(node: LayerNode, tokens: TokenMap, scope: string, parent: numbe
   return { parent, tag, svg, attrs, styles, text };
 }
 
+type Measure = (id: string) => Pick<CSSStyleDeclaration, "width" | "height"> | undefined;
+
+// A transparent flex item still takes up space. Keep only its geometry, never
+// its text, resource attributes, descendants, authored paint or destination.
+function transparentBox(layer: ArtLayer, dimensions: ReturnType<Measure>): ArtLayer {
+  const styles: Record<string, string> = { opacity: "0" };
+  for (const [name, value] of Object.entries(layer.styles)) {
+    if (/^(?:display|box-sizing|position|inset|left|top|right|bottom|width|height|aspect-ratio|order|align-self|justify-self|min-|max-|flex|grid-|padding-|margin-|border-.*width)/.test(name) && !/url\s*\(/i.test(value)) styles[name] = value;
+  }
+  if (dimensions) for (const axis of ["width", "height"] as const) {
+    if (/^[\d.]+px$/.test(dimensions[axis])) styles[axis] = dimensions[axis];
+  }
+  return { parent: layer.parent, tag: "div", svg: false, attrs: {}, styles };
+}
+
 /** Walk only checked parent/child edges. The player gets local array indexes, never document IDs or selectors. */
-function slide(doc: CanvasDoc, id: string, destinations: Map<string, number>, tokens: TokenMap) {
+function slide(doc: CanvasDoc, id: string, destinations: Map<string, number>, tokens: TokenMap, measure?: Measure) {
   const { width, height } = doc.frames[id]!;
   const root = doc.nodes[id]!;
   if (!isContainerTag(root.tag)) throw new Error("Invalid artboard");
@@ -97,9 +112,15 @@ function slide(doc: CanvasDoc, id: string, destinations: Map<string, number>, to
   while (stack.length) {
     const { key, owner, parent } = stack.pop()!;
     const node = doc.nodes[key];
-    if (!isId(key) || seen.has(key) || !node || node.id !== key || node.parentId !== owner || !isAllowedTag(node.tag) || !visibleArtwork(doc, node)) continue;
+    if (!isId(key) || seen.has(key) || !node || node.id !== key || node.parentId !== owner || !isAllowedTag(node.tag)) continue;
+    const visibility = artworkVisibility(node, tokens);
+    if (visibility === "hidden") continue;
     seen.add(key);
     const layer = artwork(node, tokens, scope, parent);
+    if (visibility === "transparent") {
+      if (!layer.svg || layer.tag === "svg") layers.push(transparentBox(layer, measure?.(key)));
+      continue;
+    }
     const destination = destinations.get(node.linkToArtboardId ?? "");
     if (destination !== undefined && node.linkToArtboardId !== id) {
       layer.destination = destination;
@@ -113,12 +134,12 @@ function slide(doc: CanvasDoc, id: string, destinations: Map<string, number>, to
   return { width, height, name: cleanName(root.name), layers };
 }
 
-export function exportPrototypeHtml(doc: CanvasDoc, pageId: string, locale: "en" | "ko" = "en"): string {
+export function exportPrototypeHtml(doc: CanvasDoc, pageId: string, locale: "en" | "ko" = "en", measure?: Measure): string {
   const ids = presentationOrder(doc, pageId);
   if (!ids.length) throw new Error("No visible artboards on this page");
   const tokens = sanitizeTokens(doc.tokens);
   const destinations = new Map(ids.map((id, index) => [id, index]));
-  const slides = ids.map((id) => slide(doc, id, destinations, tokens));
+  const slides = ids.map((id) => slide(doc, id, destinations, tokens, measure));
   // JSON is the only authored content in the file. No '<' can reach the HTML raw-text parser.
   const data = JSON.stringify(slides).replaceAll("<", "\\u003c");
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
