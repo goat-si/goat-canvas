@@ -1,8 +1,10 @@
 import { visibleComments } from "../core/comments.ts";
 import { useState } from "react";
 import { Messages } from "../components/CommentLayer.tsx";
+import { SheetGrip } from "../components/SheetGrip.tsx";
 import type { RightTab } from "../state/editor.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
+import { CodePanel } from "./CodePanel.tsx";
 import { Inspector } from "./Inspector.tsx";
 
 function CommentsTab() {
@@ -41,7 +43,7 @@ function CommentsTab() {
   );
 }
 
-const TABS: readonly (readonly [RightTab, string])[] = [["design", "Design"], ["comments", "Comments"]];
+const TABS: readonly (readonly [RightTab, string])[] = [["design", "Design"], ["code", "Code"], ["comments", "Comments"]];
 
 export function RightPanel() {
   const { editor } = useApp();
@@ -49,16 +51,19 @@ export function RightPanel() {
   const open = useEditor((state) => visibleComments(state.doc, state.pageId).filter((comment) => !comment.resolved).length);
   return (
     <aside className="panel is-right" aria-label="Properties">
+      <SheetGrip side="right" />
       <div className="tabs" role="tablist" onKeyDown={(event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        editor.set({ rightTab: tab === "design" ? "comments" : "design" });
-        (event.currentTarget.querySelector('[aria-selected="false"]') as HTMLElement | null)?.focus();
+        const at = TABS.findIndex(([id]) => id === tab) + (event.key === "ArrowRight" ? 1 : -1);
+        const [next] = TABS[(at + TABS.length) % TABS.length]!;
+        editor.set({ rightTab: next });
+        event.currentTarget.querySelector<HTMLElement>(`#tab-${next}`)?.focus();
       }}>
         {TABS.map(([id, name]) => (
           <button key={id} type="button" role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls="right-body" tabIndex={tab === id ? 0 : -1} onClick={() => editor.set({ rightTab: id })}>{name}{id === "comments" && open > 0 && <span className="count">{open}</span>}</button>
         ))}
       </div>
-      <div className="panel-body" id="right-body" role="tabpanel" aria-labelledby={`tab-${tab}`}>{tab === "design" ? <Inspector /> : <CommentsTab />}</div>
+      <div className="panel-body" id="right-body" role="tabpanel" aria-labelledby={`tab-${tab}`}>{tab === "design" ? <Inspector /> : tab === "code" ? <CodePanel /> : <CommentsTab />}</div>
     </aside>
   );
 }

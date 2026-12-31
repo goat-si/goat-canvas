@@ -18,7 +18,7 @@ export function CanvasTools() {
   return (
     <div className="tools" role="toolbar" aria-label="Tools">
       {TOOLS.map(([id, icon, label, key]) => (
-        <IconButton key={id} icon={icon} label={label} keys={key} aria-pressed={tool === id} onClick={() => {
+        <IconButton key={id} icon={icon} label={label} keys={key} tip="up" aria-pressed={tool === id} onClick={() => {
           editor.set({ tool: id });
           view.viewport.focus({ preventScroll: true });
         }} />

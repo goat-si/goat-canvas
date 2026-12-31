@@ -1,3 +1,4 @@
+import { readTheme, type Theme } from "../app/preferences.ts";
 import { addComment, type CommentAnchor, deleteComment, replyToComment, resolveComment } from "../core/comments.ts";
 import { diffDocs, EMPTY_HISTORY, type History, record, step } from "../core/history.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../core/pages.ts";
@@ -11,7 +12,19 @@ import type { ConflictNotice, SaveStatus } from "../storage/sync.ts";
 import { toInput } from "./layerInput.ts";
 
 export type Tool = "select" | "hand" | "frame" | "box" | "text" | "comment";
-export type RightTab = "design" | "comments";
+export type RightTab = "design" | "code" | "comments";
+export type Modal = "palette" | "import";
+export type PanelSide = "left" | "right";
+/** Under this width the panels take turns, because two of them would leave no canvas. */
+export const NARROW = 860;
+/** Up to this width a panel is a sheet under the canvas. The style sheets use the same number. */
+export const SHEET = 520;
+
+/** The newest change that did not come from this window. */
+export interface OutsideChange {
+  readonly source: "agent" | "remote";
+  readonly ids: readonly string[];
+}
 export interface Toast {
   readonly id: number;
   readonly text: string;
@@ -47,7 +60,10 @@ export interface EditorState {
   readonly leftOpen: boolean;
   readonly rightOpen: boolean;
   readonly wheelMode: WheelMode;
+  readonly theme: Theme;
   readonly dialog: TextDialog | null;
+  readonly modal: Modal | null;
+  readonly outside: OutsideChange | null;
 }
 
 export type ChangeSource = "person" | "agent" | "remote";
@@ -62,12 +78,15 @@ export class Editor {
   readCopy: (key: string) => Promise<string | null> = async () => null;
   private readonly listeners = new Set<() => void>();
   private toastId = 0;
+  /** The panels as they were before Cmd+\ or a narrow window closed them. */
+  private panels = { leftOpen: true, rightOpen: true };
 
   constructor(doc: CanvasDoc = createDoc()) {
     const wide = typeof innerWidth === "number" ? innerWidth : 1440;
     this.state = {
       phase: { name: "loading" }, doc, pageId: doc.pages[0]!.id, selection: [], editingId: null, tool: "select", history: EMPTY_HISTORY, status: { state: "saved" }, storage: null,
-      conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= 860, wheelMode: "auto", dialog: null,
+      conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= NARROW, wheelMode: "auto",
+      theme: typeof document === "undefined" ? "system" : readTheme(), dialog: null, modal: null, outside: null,
     };
   }
 
@@ -107,7 +126,9 @@ export class Editor {
 
   adopt(doc: CanvasDoc, changed: readonly string[]): void {
     this.setDoc(doc, "remote");
-    if (changed.length > 0) this.onPulse(changed);
+    if (changed.length === 0) return;
+    this.onPulse(changed);
+    this.set({ outside: { source: "remote", ids: changed } });
   }
 
   /** One batch, one undo step. Throws PatchError like the engine does. */
@@ -116,7 +137,11 @@ export class Editor {
     const result = applyLayerPatches(doc, ops);
     if (result.doc !== doc) {
       this.setDoc(result.doc, source, { history: record(history, diffDocs(doc, result.doc, label)), ...(select ? { selection: select(result) } : {}) });
-      if (source === "agent") this.onPulse(result.changed.length > 0 ? result.changed : result.frames);
+      if (source === "agent") {
+        const ids = result.changed.length > 0 ? result.changed : result.frames;
+        this.onPulse(ids);
+        this.set({ outside: { source, ids } });
+      }
     }
     return result;
   }
@@ -164,6 +189,35 @@ export class Editor {
     this.set({ selection: ids });
   }
 
+  togglePanel(side: PanelSide): void {
+    const { leftOpen, rightOpen } = this.state;
+    const alone = innerWidth < NARROW;
+    if (side === "left") this.set({ leftOpen: !leftOpen, ...(alone ? { rightOpen: false } : {}) });
+    else this.set({ rightOpen: !rightOpen, ...(alone ? { leftOpen: false } : {}) });
+  }
+  /** Clears the view for the canvas, and brings the same panels back. */
+  togglePanels(): void {
+    const { leftOpen, rightOpen } = this.state;
+    if (leftOpen || rightOpen) {
+      this.panels = { leftOpen, rightOpen };
+      this.set({ leftOpen: false, rightOpen: false });
+    } else this.set(innerWidth < NARROW && this.panels.leftOpen ? { leftOpen: true } : this.panels);
+  }
+  /** A dock that gets narrow shows the canvas first. When it is wide again, the panels return. */
+  fitPanels(narrow: boolean): void {
+    const { leftOpen, rightOpen } = this.state;
+    if (!narrow) {
+      // Between the two widths the canvas has room for one panel only.
+      if (!leftOpen || !rightOpen) this.set({ leftOpen: this.panels.leftOpen && innerWidth >= 1100, rightOpen: this.panels.rightOpen });
+      return;
+    }
+    this.panels = { leftOpen, rightOpen };
+    this.set({ leftOpen: false, rightOpen: false });
+  }
+  openRight(rightTab: RightTab): void {
+    this.set({ rightTab, rightOpen: true, ...(innerWidth < NARROW ? { leftOpen: false } : {}) });
+  }
+
   openPage(pageId: string): void {
     if (pageId !== this.state.pageId) this.set({ pageId, selection: [], editingId: null, openComment: null });
   }
@@ -178,6 +232,19 @@ export class Editor {
   }
   renamePage(pageId: string, name: string): void {
     this.changePages(renamePage(this.state.doc, pageId, name), "Rename page");
+  }
+  /** Copies a page with its artboards and opens the copy, which stands right after the original. */
+  duplicatePage(pageId: string): void {
+    const source = this.state.doc.pages.find((page) => page.id === pageId);
+    if (!source) return;
+    const added = addPage(this.state.doc, `${source.name} copy`);
+    const copied = applyLayerPatches(added.doc, source.frameIds.map((nodeId) => ({ op: "duplicate", nodeId, parentId: added.pageId }) as const));
+    // On another page the artboards need no " copy" in their names.
+    const named = applyLayerPatches(copied.doc, copied.created.map((nodeId, i) => ({ op: "rename", nodeId, name: added.doc.nodes[source.frameIds[i]!]!.name }) as const)).doc;
+    const page = named.pages.find((item) => item.id === added.pageId)!;
+    const pages = named.pages.filter((item) => item !== page);
+    pages.splice(pages.findIndex((item) => item.id === pageId) + 1, 0, page);
+    this.changePages({ ...named, pages }, "Duplicate page", { pageId: page.id, selection: [] });
   }
   deletePage(pageId: string): void {
     this.changePages(deletePage(this.state.doc, pageId), "Delete page");

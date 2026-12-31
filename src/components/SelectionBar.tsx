@@ -5,6 +5,7 @@ import { isLocked } from "../core/tree.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { IconButton } from "./controls.tsx";
 import { Icon } from "./icons.tsx";
+import { mod } from "./keys.ts";
 
 /** The actions for the selected layers. They stay in one place above the tools, so that they never cover the design. */
 export function SelectionBar() {
@@ -13,14 +14,14 @@ export function SelectionBar() {
   const single = useEditor((state) => (state.selection.length === 1 ? state.selection[0]! : null));
   const locked = useEditor((state) => state.selection.every((id) => isLocked(state.doc, id)));
   if (!shown) return null;
-  const title = typeof window.goat?.composer?.attachChip === "function" ? "Adds the selection to your message (Cmd or Ctrl Enter)" : "Copies a reference to paste into a chat (Cmd or Ctrl Enter)";
+  const title = typeof window.goat?.composer?.attachChip === "function" ? `Adds the selection to your message (${mod("↵")})` : `Copies a reference to paste into a chat (${mod("↵")})`;
   return (
     <div className="selection-bar" role="toolbar" aria-label="Actions for the selection" data-testid="selection-bar">
       <button type="button" className="button is-solid" title={title} onClick={() => void sendToChat(editor)}><Icon name="send" />Send to GOAT Chat</button>
-      {single && <IconButton icon="comment" label="Comment on this layer" onClick={() => editor.set({ openComment: { kind: "draft", anchor: { pageId: editor.state.pageId, nodeId: single, u: 1, v: 0 } } })} />}
-      {single && <IconButton icon="code" label="Copy React and Tailwind" onClick={() => void copyCode(editor, single, "react")} />}
-      <IconButton icon="copy" label="Duplicate" keys="Cmd or Ctrl D" onClick={() => duplicateSelection(view)} />
-      <IconButton icon="trash" label={locked ? "Locked layers cannot be deleted" : "Delete"} keys="Backspace" disabled={locked} onClick={() => deleteSelection(view)} />
+      {single && <IconButton icon="comment" label="Comment on this layer" tip="up" onClick={() => editor.set({ openComment: { kind: "draft", anchor: { pageId: editor.state.pageId, nodeId: single, u: 1, v: 0 } } })} />}
+      {single && <IconButton icon="code" label="Copy React and Tailwind" tip="up" onClick={() => void copyCode(editor, single, "react")} />}
+      <IconButton icon="copy" label="Duplicate" keys={mod("D")} tip="up" onClick={() => duplicateSelection(view)} />
+      <IconButton icon="trash" label={locked ? "Locked layers cannot be deleted" : "Delete"} keys="⌫" tip="up" disabled={locked} onClick={() => deleteSelection(view)} />
     </div>
   );
 }

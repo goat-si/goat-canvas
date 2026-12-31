@@ -1,11 +1,14 @@
 import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { IconButton, NameField } from "../components/controls.tsx";
 import { Icon, type IconName } from "../components/icons.tsx";
-import { ancestorsOf, isInside, isLocked } from "../core/tree.ts";
-import type { CanvasDoc, LayerNode, LayerPatchOp } from "../core/types.ts";
-import { canHold } from "../interaction/drop.ts";
+import { SheetGrip } from "../components/SheetGrip.tsx";
+import { ancestorsOf, isLocked, topMost } from "../core/tree.ts";
+import type { CanvasDoc, LayerNode } from "../core/types.ts";
 import { deleteSelection } from "../interaction/keyboard.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
+import { type DropPlace, dropOps, placeAt } from "./layerDrop.ts";
+import { Pages } from "./Pages.tsx";
+import { SyncStatus } from "./SyncStatus.tsx";
 
 interface Row {
   readonly node: LayerNode;
@@ -22,12 +25,14 @@ function iconFor(doc: CanvasDoc, node: LayerNode): IconName {
   return node.styles.display?.includes("flex") ? "row" : "box";
 }
 
+const fits = (node: LayerNode, needle: string) => `${node.name}\n${node.text ?? ""}\n${node.tag}`.toLowerCase().includes(needle);
+
 function buildRows(doc: CanvasDoc, frameIds: readonly string[], open: ReadonlySet<string>, query: string): Row[] {
   const needle = query.trim().toLowerCase();
   const rows: Row[] = [];
   const matches = (id: string): boolean => {
     const node = doc.nodes[id]!;
-    return `${node.name}\n${node.text ?? ""}\n${node.tag}`.toLowerCase().includes(needle) || (node.tag !== "svg" && node.children.some(matches));
+    return fits(node, needle) || (node.tag !== "svg" && node.children.some(matches));
   };
   const visit = (id: string, depth: number) => {
     const node = doc.nodes[id];
@@ -42,37 +47,30 @@ function buildRows(doc: CanvasDoc, frameIds: readonly string[], open: ReadonlySe
   return rows;
 }
 
-type DropPlace = { readonly id: string; readonly where: "before" | "after" | "inside" };
-
-function dropOp(doc: CanvasDoc, moving: string, { id, where }: DropPlace): LayerPatchOp | null {
-  if (moving === id || isInside(doc, id, moving)) return null;
-  const frame = doc.frames[moving];
-  const target = doc.nodes[id]!;
-  const parentId = frame ? frame.pageId : where === "inside" ? id : target.parentId;
-  if (!parentId || (frame && (!doc.frames[id] || where === "inside")) || (!frame && !canHold(doc, parentId))) return null;
-  const list = (frame ? doc.pages.find((page) => page.id === parentId)!.frameIds : doc.nodes[parentId]!.children).filter((item) => item !== moving);
-  return { op: "move", nodeId: moving, parentId, index: where === "inside" ? list.length : list.indexOf(id) + (where === "after" ? 1 : 0) };
+/** What can be done with the selected row without a drag or a hover, which a touch screen does not have. */
+function RowActions({ id: single, onShift, onRename }: { id: string | null; onShift: (id: string, by: 1 | -1) => void; onRename: (id: string) => void }) {
+  const { editor } = useApp();
+  const doc = useEditor((state) => state.doc);
+  const lockHolder = single && !doc.nodes[single]?.locked ? ancestorsOf(doc, single).find((node) => node.locked) : undefined;
+  return (
+    <footer className="row-actions" role="toolbar" aria-label="Selected layer">
+      <IconButton icon="up" label="Move up" keys="Alt Up" disabled={!single} onClick={() => single && onShift(single, -1)} />
+      <IconButton icon="down" label="Move down" keys="Alt Down" disabled={!single} onClick={() => single && onShift(single, 1)} />
+      <IconButton icon={single && isLocked(doc, single) ? "lock" : "unlock"} label={doc.nodes[single ?? ""]?.locked ? "Unlock layer" : "Lock layer"} {...(lockHolder ? { title: `Locked by "${lockHolder.name}"` } : {})} disabled={!single} onClick={() => single && editor.edit([{ op: "toggle", nodeId: single, locked: !doc.nodes[single]!.locked }], "Lock")} />
+      <IconButton icon={doc.nodes[single ?? ""]?.hidden ? "eyeOff" : "eye"} label={doc.nodes[single ?? ""]?.hidden ? "Show layer" : "Hide layer"} disabled={!single} onClick={() => single && editor.edit([{ op: "toggle", nodeId: single, hidden: !doc.nodes[single]!.hidden }], "Hide")} />
+      <button type="button" className="button" disabled={!single} onClick={() => single && onRename(single)}>Rename</button>
+    </footer>
+  );
 }
 
-function Pages() {
+function RowToggles({ node }: { node: LayerNode }) {
   const { editor } = useApp();
-  const pages = useEditor((state) => state.doc.pages);
-  const pageId = useEditor((state) => state.pageId);
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const holder = useEditor((state) => (node.locked ? undefined : ancestorsOf(state.doc, node.id).find((parent) => parent.locked)));
   return (
-    <section className="pages">
-      <header><h2>Pages</h2><IconButton icon="plus" label="Add page" onClick={() => editor.addPage()} /></header>
-      <ul>
-        {pages.map((page) => (
-          <li key={page.id} className={page.id === pageId ? "is-current" : ""}>
-            {renaming === page.id
-              ? <NameField value={page.name} label="Page name" onCommit={(name) => editor.renamePage(page.id, name)} onDone={() => setRenaming(null)} />
-              : <button type="button" aria-current={page.id === pageId ? "page" : undefined} onClick={() => editor.openPage(page.id)} onDoubleClick={() => setRenaming(page.id)} onKeyDown={(event) => event.key === "F2" && setRenaming(page.id)}>{page.name}<span className="count">{page.frameIds.length}</span></button>}
-            {pages.length > 1 && <IconButton icon="trash" label={`Delete ${page.name}`} onClick={() => editor.deletePage(page.id)} />}
-          </li>
-        ))}
-      </ul>
-    </section>
+    <>
+      <IconButton icon={node.locked || holder ? "lock" : "unlock"} label={node.locked ? `Unlock ${node.name}` : `Lock ${node.name}`} {...(holder ? { title: `Locked by "${holder.name}"` } : {})} aria-pressed={Boolean(node.locked)} className={node.locked || holder ? "is-on" : ""} tabIndex={-1} onClick={() => editor.edit([{ op: "toggle", nodeId: node.id, locked: !node.locked }], node.locked ? "Unlock" : "Lock")} />
+      <IconButton icon={node.hidden ? "eyeOff" : "eye"} label={node.hidden ? `Show ${node.name}` : `Hide ${node.name}`} aria-pressed={Boolean(node.hidden)} className={node.hidden ? "is-on" : ""} tabIndex={-1} onClick={() => editor.edit([{ op: "toggle", nodeId: node.id, hidden: !node.hidden }], node.hidden ? "Show" : "Hide")} />
+    </>
   );
 }
 
@@ -85,10 +83,11 @@ export function LayersPanel() {
   const [query, setQuery] = useState("");
   const [renaming, setRenaming] = useState<string | null>(null);
   const [drop, setDrop] = useState<DropPlace | null>(null);
-  const dragging = useRef<string | null>(null);
+  const dragging = useRef<readonly string[]>([]);
   const list = useRef<HTMLUListElement>(null);
   const frameIds = doc.pages.find((page) => page.id === pageId)?.frameIds ?? [];
   const rows = useMemo(() => buildRows(doc, frameIds, open, query), [doc, frameIds, open, query]);
+  const found = query.trim() === "" ? null : rows.filter((row) => fits(row.node, query.trim().toLowerCase())).length;
   const active = selection[0] && rows.some((row) => row.node.id === selection[0]) ? selection[0] : rows[0]?.node.id;
 
   // A layer picked on the canvas becomes visible in the list.
@@ -137,49 +136,54 @@ export function LayersPanel() {
     event.stopPropagation();
   };
   const onDragOver = (event: DragEvent, node: LayerNode) => {
-    if (!dragging.current) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    const at = (event.clientY - rect.top) / rect.height;
-    const inside = canHold(doc, node.id) && !doc.frames[dragging.current];
-    const place: DropPlace = { id: node.id, where: inside && at > 0.28 && at < 0.72 ? "inside" : at < 0.5 ? "before" : "after" };
-    if (!dropOp(doc, dragging.current, place)) return setDrop(null);
-    event.preventDefault();
-    if (drop?.id !== place.id || drop.where !== place.where) setDrop(place);
+    const place = placeAt(doc, dragging.current, node.id, (event.clientY - rect.top) / rect.height);
+    if (place) event.preventDefault();
+    setDrop((now) => (now?.id === place?.id && now?.where === place?.where ? now : place));
   };
   const single = selection.length === 1 ? selection[0]! : null;
 
   return (
     <aside className="panel is-left" aria-label="Pages and layers">
+      <SheetGrip side="left" />
       <Pages />
       <section className="layers">
-        <header><h2>Layers</h2></header>
-        <label className="search"><Icon name="search" /><span className="sr-only">Search layers</span><input type="search" value={query} placeholder="Search layers" onChange={(event) => setQuery(event.target.value)} /></label>
+        <header><h2>Layers</h2>{found !== null && <span className="count" role="status">{found} found</span>}</header>
+        <label className="search"><Icon name="search" /><span className="sr-only">Search layers</span><input type="search" value={query} placeholder="Search layers" onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+          if (event.key !== "Escape" || !query) return;
+          event.preventDefault();
+          setQuery("");
+        }} /></label>
         {rows.length === 0 ? <p className="empty">{query ? `No layer matches "${query}".` : "This page has no artboards yet."}</p> : <ul ref={list} className="tree" role="tree" aria-label="Layers" aria-multiselectable="true">
           {rows.map((row) => {
             const { node, depth } = row;
             const selected = selection.includes(node.id);
-            const inherited = !node.locked && isLocked(doc, node.id);
             return (
               <li key={node.id} role="none" className={`row${selected ? " is-selected" : ""}${node.hidden ? " is-hidden" : ""}${drop?.id === node.id ? ` drop-${drop.where}` : ""}`} style={{ "--depth": depth } as React.CSSProperties}
                 draggable={renaming !== node.id}
                 onDragStart={(event) => {
-                  dragging.current = node.id;
+                  const inList = (id: string) => rows.findIndex((row) => row.node.id === id);
+                  // A row of the selection takes the whole selection along.
+                  dragging.current = selected ? topMost(doc, selection).sort((a, b) => inList(a) - inList(b)) : [node.id];
                   event.dataTransfer.effectAllowed = "move";
                   event.dataTransfer.setData("text/plain", node.name);
                 }}
                 onDragOver={(event) => onDragOver(event, node)}
                 onDragLeave={(event) => !event.currentTarget.contains(event.relatedTarget as Node | null) && setDrop(null)}
                 onDragEnd={() => {
-                  dragging.current = null;
+                  dragging.current = [];
                   setDrop(null);
                 }}
                 onDrop={(event) => {
                   event.preventDefault();
-                  const op = dragging.current && drop ? dropOp(doc, dragging.current, drop) : null;
-                  if (op) editor.edit([op], "Reorder");
+                  if (drop) {
+                    editor.edit(dropOps(doc, dragging.current, drop), "Reorder");
+                    if (drop.where === "inside") toggle(drop.id, true);
+                  }
                   setDrop(null);
                 }}
                 onPointerEnter={() => view.overlay.setHover(node.id)} onPointerLeave={() => view.overlay.setHover(null)}>
+                {depth > 0 && <span className="guides" aria-hidden="true" />}
                 {row.expandable ? <button type="button" className={`twist${row.open ? " is-open" : ""}`} tabIndex={-1} aria-label={row.open ? `Close ${node.name}` : `Open ${node.name}`} onClick={() => toggle(node.id, !row.open)}><Icon name="chevron" /></button> : <span className="twist" />}
                 {renaming === node.id ? (
                   <NameField value={node.name} label="Layer name" onCommit={(name) => editor.edit([{ op: "rename", nodeId: node.id, name }], "Rename")} onDone={() => {
@@ -196,20 +200,14 @@ export function LayersPanel() {
                     <Icon name={iconFor(doc, node)} /><span>{node.name}</span>
                   </button>
                 )}
-                <IconButton icon={node.locked || inherited ? "lock" : "unlock"} label={node.locked ? `Unlock ${node.name}` : `Lock ${node.name}`} aria-pressed={Boolean(node.locked)} className={node.locked ? "is-on" : ""} tabIndex={-1} onClick={() => editor.edit([{ op: "toggle", nodeId: node.id, locked: !node.locked }], node.locked ? "Unlock" : "Lock")} />
-                <IconButton icon={node.hidden ? "eyeOff" : "eye"} label={node.hidden ? `Show ${node.name}` : `Hide ${node.name}`} aria-pressed={Boolean(node.hidden)} className={node.hidden ? "is-on" : ""} tabIndex={-1} onClick={() => editor.edit([{ op: "toggle", nodeId: node.id, hidden: !node.hidden }], node.hidden ? "Show" : "Hide")} />
+                <RowToggles node={node} />
               </li>
             );
           })}
         </ul>}
-        <footer className="row-actions" role="toolbar" aria-label="Selected layer">
-          <IconButton icon="up" label="Move up" keys="Alt Up" disabled={!single} onClick={() => single && shift(single, -1)} />
-          <IconButton icon="down" label="Move down" keys="Alt Down" disabled={!single} onClick={() => single && shift(single, 1)} />
-          <IconButton icon={doc.nodes[single ?? ""]?.locked ? "lock" : "unlock"} label={doc.nodes[single ?? ""]?.locked ? "Unlock layer" : "Lock layer"} disabled={!single} onClick={() => single && editor.edit([{ op: "toggle", nodeId: single, locked: !doc.nodes[single]!.locked }], "Lock")} />
-          <IconButton icon={doc.nodes[single ?? ""]?.hidden ? "eyeOff" : "eye"} label={doc.nodes[single ?? ""]?.hidden ? "Show layer" : "Hide layer"} disabled={!single} onClick={() => single && editor.edit([{ op: "toggle", nodeId: single, hidden: !doc.nodes[single]!.hidden }], "Hide")} />
-          <button type="button" className="button" disabled={!single} onClick={() => single && setRenaming(single)}>Rename</button>
-        </footer>
+        <RowActions id={single} onShift={shift} onRename={setRenaming} />
       </section>
+      <SyncStatus />
     </aside>
   );
 }

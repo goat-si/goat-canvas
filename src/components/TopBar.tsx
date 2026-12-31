@@ -1,22 +1,20 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { applyTheme, readTheme, type Theme, writePreference } from "../app/preferences.ts";
+import { type Theme, writePreference } from "../app/preferences.ts";
 import type { WheelMode } from "../renderer/camera.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
+import { chooseTheme } from "./commands.ts";
 import { IconButton } from "./controls.tsx";
 import { Icon } from "./icons.tsx";
+import { mod, shiftMod } from "./keys.ts";
 
 const NEXT_THEME: Record<Theme, Theme> = { light: "dark", dark: "system", system: "light" };
 const THEME_ICON = { light: "sun", dark: "moon", system: "system" } as const;
 
 function ThemeButton() {
-  const [theme, setTheme] = useState(readTheme);
+  const { view } = useApp();
+  const theme = useEditor((state) => state.theme);
   const next = NEXT_THEME[theme];
-  return (
-    <IconButton icon={THEME_ICON[theme]} label={`Theme: ${theme}. Switch to ${next}`} data-testid="theme" onClick={() => {
-      applyTheme(next);
-      setTheme(next);
-    }} />
-  );
+  return <IconButton icon={THEME_ICON[theme]} label={`Theme: ${theme}. Switch to ${next}`} tip="down" className="theme-button" data-testid="theme" onClick={() => chooseTheme(view, next)} />;
 }
 
 function SaveStatus() {
@@ -78,13 +76,13 @@ function ZoomControl() {
   };
   return (
     <div className="zoom" ref={root}>
-      <IconButton icon="minus" label="Zoom out" className="wide-only" onClick={() => view.zoomBy(0.8)} />
+      <IconButton icon="minus" label="Zoom out" keys={mod("−")} tip="down" className="wide-only" onClick={() => view.zoomBy(0.8)} />
       <button ref={trigger} type="button" className="zoom-value" aria-haspopup="menu" aria-expanded={open} aria-label="Zoom options" onClick={() => setOpen(!open)}><span ref={label} data-testid="zoom" /></button>
-      <IconButton icon="plus" label="Zoom in" className="wide-only" onClick={() => view.zoomBy(1.25)} />
+      <IconButton icon="plus" label="Zoom in" keys={mod("+")} tip="down" className="wide-only" onClick={() => view.zoomBy(1.25)} />
       {open && (
         <div className="menu" role="menu" aria-label="Zoom" onKeyDown={onMenuKey}>
-          <button type="button" role="menuitem" onClick={run(() => view.fitPage(true))}>Fit all artboards<kbd>Shift 1</kbd></button>
-          <button type="button" role="menuitem" onClick={run(() => view.fitSelection())}>Fit selection<kbd>Shift 2</kbd></button>
+          <button type="button" role="menuitem" onClick={run(() => view.fitPage(true))}>Fit all artboards<kbd>⇧1</kbd></button>
+          <button type="button" role="menuitem" onClick={run(() => view.fitSelection())}>Fit selection<kbd>⇧2</kbd></button>
           {[0.5, 1, 2].map((zoom) => <button key={zoom} type="button" role="menuitem" onClick={run(() => view.zoomTo(zoom))}>{zoom * 100}%</button>)}
           <hr />
           <p id="wheel-label">Mouse wheel</p>
@@ -107,20 +105,22 @@ export function TopBar() {
   const canUndo = useEditor((state) => state.history.past.length > 0);
   const canRedo = useEditor((state) => state.history.future.length > 0);
   const name = useEditor((state) => state.doc.name);
-  const narrow = () => innerWidth < 860;
   return (
     <header className="top-bar">
       <div className="top-start">
-        <IconButton icon="layers" label={leftOpen ? "Hide layers" : "Show layers"} aria-pressed={leftOpen} onClick={() => editor.set({ leftOpen: !leftOpen, ...(narrow() ? { rightOpen: false } : {}) })} />
+        <IconButton icon="layers" label={leftOpen ? "Hide layers" : "Show layers"} aria-pressed={leftOpen} tip="down" onClick={() => editor.togglePanel("left")} />
         <span className="doc-name" title={name}>{name}</span>
         <SaveStatus />
       </div>
+      <button type="button" className="command-field" aria-haspopup="dialog" aria-label="Insert or run a command" data-testid="open-palette" onClick={() => editor.set({ modal: "palette" })}>
+        <Icon name="plus" /><span>Insert or run a command</span><kbd>{mod("K")}</kbd>
+      </button>
       <div className="top-end">
-        <IconButton icon="undo" label="Undo" keys="Cmd or Ctrl Z" disabled={!canUndo} onClick={() => editor.undo()} />
-        <IconButton icon="redo" label="Redo" keys="Shift Cmd or Ctrl Z" disabled={!canRedo} onClick={() => editor.redo()} />
+        <IconButton icon="undo" label="Undo" keys={mod("Z")} tip="down" disabled={!canUndo} onClick={() => editor.undo()} />
+        <IconButton icon="redo" label="Redo" keys={shiftMod("Z")} tip="down" disabled={!canRedo} onClick={() => editor.redo()} />
         <ZoomControl />
         <ThemeButton />
-        <IconButton icon="sliders" label={rightOpen ? "Hide properties" : "Show properties"} aria-pressed={rightOpen} onClick={() => editor.set({ rightOpen: !rightOpen, ...(narrow() ? { leftOpen: false } : {}) })} />
+        <IconButton icon="sliders" label={rightOpen ? "Hide properties" : "Show properties"} aria-pressed={rightOpen} tip="down" onClick={() => editor.togglePanel("right")} />
       </div>
     </header>
   );

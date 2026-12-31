@@ -1,0 +1,55 @@
+import { IconButton } from "../components/controls.tsx";
+import { frameOf } from "../core/tree.ts";
+import { useApp, useEditor } from "../state/useEditor.ts";
+import { innermost } from "./changedLayers.ts";
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+/** Where the designs are kept, what others changed last, and every version that is still set aside. */
+export function SyncStatus() {
+  const { editor, view } = useApp();
+  const storage = useEditor((state) => state.storage);
+  const status = useEditor((state) => state.status);
+  const outside = useEditor((state) => state.outside);
+  const conflicts = useEditor((state) => state.conflicts);
+  const doc = useEditor((state) => state.doc);
+  const changed = outside ? innermost(doc, outside.ids) : [];
+  const lost = storage?.kind === "memory";
+  const bad = lost || status.state === "error";
+  const place = storage?.kind === "goat" ? "GOAT Sync" : lost ? "No storage" : "This browser";
+  const state = lost ? "Closing this window loses the work" : { saved: storage?.kind === "goat" ? "Live, all changes stored" : "All changes stored", saving: "Storing changes", unsaved: "Changes wait to be stored", error: status.detail ?? "Changes are not stored" }[status.state];
+  const show = () => {
+    // Changes on several pages are shown one page at a time, the first one now.
+    const pageId = frameOf(doc, changed[0]!)?.pageId;
+    if (pageId) editor.openPage(pageId);
+    editor.select(changed.filter((id) => frameOf(doc, id)?.pageId === pageId).slice(0, 50));
+    requestAnimationFrame(() => view.fitSelection());
+    editor.set({ outside: null });
+  };
+  return (
+    <footer className="sync" data-testid="sync-status">
+      {conflicts.length > 0 && (
+        <div className="sync-copies" data-testid="conflict-copies">
+          <h3>{plural(conflicts.length, "conflict copy").replace("copys", "copies")}</h3>
+          <ul>
+            {conflicts.map((notice) => (
+              <li key={notice.copyKey}>
+                <span title={notice.name}>{notice.name}</span>
+                <button type="button" className="text-button" onClick={() => void editor.restoreConflict(notice)}>Restore copy</button>
+                <IconButton icon="close" label={`Discard the copy of ${notice.name}`} className="is-small" onClick={() => editor.dropConflict(notice.copyKey)} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {outside && changed.length > 0 && (
+        <p className="sync-change" role="status">
+          <span>{outside.source === "agent" ? "An agent" : "Another window"} changed {plural(changed.length, "layer")}</span>
+          <button type="button" className="text-button" onClick={show}>Show</button>
+          <IconButton icon="close" label="Dismiss change notice" className="is-small" onClick={() => editor.set({ outside: null })} />
+        </p>
+      )}
+      <p className={`sync-place${bad ? " is-bad" : ""}${status.state === "saved" && !bad ? " is-live" : ""}`}><strong>{place}</strong><span>{state}</span></p>
+    </footer>
+  );
+}
