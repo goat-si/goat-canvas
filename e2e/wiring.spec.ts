@@ -97,6 +97,22 @@ test.describe("narrow touch dock", () => {
   });
 });
 
+test("Cmd and Ctrl target a nested HTML button on pointer down inside a selected parent", async ({ page }) => {
+  await open(page);
+  const button = await find(page, "Connect a repository", "button");
+  const { cx, cy } = await box(layer(page, button.id));
+  for (const key of ["Meta", "Control"]) {
+    await page.getByRole("treeitem", { name: "SaaS hero", exact: true }).click();
+    expect((await tool(page, "read_selection")).selection[0]?.id).toBe("demo-hero");
+    await page.keyboard.down(key);
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    expect((await tool(page, "read_selection")).selection[0]?.id).toBe(button.id);
+    await page.mouse.up();
+    await page.keyboard.up(key);
+  }
+});
+
 test("deep selection and free placement keep SVG paths inside the drawing", async ({ page }) => {
   await open(page);
   await tool(page, "patch_layers", { ops: [{ op: "insert", parentId: "demo-hero", node: {

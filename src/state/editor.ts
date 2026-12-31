@@ -334,7 +334,7 @@ export class Editor {
   async discoverConflicts(): Promise<void> {
     if (!this.sync) return;
     try {
-      const copies = await withTimeout(listConflictCopies(this.sync.storage));
+      const copies = await withTimeout(listConflictCopies(this.sync.storage, undefined, this.state.doc));
       for (const { copyKey, frameId, name, copyRev } of copies) {
         if (frameId && name && !this.state.conflicts.some((item) => item.copyKey === copyKey)) this.addConflict({ copyKey, frameId, name, copyRev });
       }

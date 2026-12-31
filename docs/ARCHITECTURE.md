@@ -62,7 +62,7 @@ One key per record, so two people on two artboards never collide:
 | `canvas/frame/<id>` | one artboard with its layers |
 | `canvas/comment/<id>` | one comment thread |
 | `conflict/<key>/<ts>` | an artboard version set aside during conflict resolution |
-| `conflict-restore/<key>/<ts>` | recovery record while the original is being dismissed, also listed after interrupted cleanup |
+| `conflict-restore/<key>/<ts>` | original v1 frame, with a destination line added on successful recovery |
 
 Studio uses the same checked HTML and Tailwind tree for import preview and insertion. Token references stay in layer styles.
 The renderer, PNG and SVG exports resolve them from the document. Browser storage and the stdio file host share the v1
@@ -79,7 +79,11 @@ another. Its rules:
 - Both text editors compare the starting text and its field version at commit. A conflicting draft becomes a separate
   artboard copy. A failed write keeps the draft visible for retry. On startup, Studio offers saved copies again.
 - Restoring records `restoredFrom` on the new artboard. A retry reuses a matching restored tree. Only after the stored
-  tree and placement are checked does Studio dismiss the original at its expected revision.
+  tree and placement are checked does Studio dismiss the original at its expected revision. The restore journal remains
+  readable if Undo interrupts cleanup, even when writes are rate-limited. An acknowledgment adds the destination
+  ID, page ID, x, y, width and height as a space-separated line before the original payload. Studio hides the entry while the
+  saved placement and content match. It keeps the current and 19 most recent matching recoveries. Pending or
+  unmatched entries remain available for explicit recovery or dismissal.
 - A write whose answer was lost is remembered. If its value turns up in the storage, it is ours and not a conflict.
 - Merging never makes anything unsaved, only an edit on this client does. What the document shows follows from the stored
   records alone (`composeFrames`), whatever the order in which they arrive. A client that only watches writes nothing.

@@ -193,24 +193,49 @@ describe("panels", () => {
     expect(afterUndo.state.conflicts.map((copy) => copy.copyKey)).toEqual([second]);
     await afterUndo.resolveConflict(afterUndo.state.conflicts[0]!, "restore");
     expect(afterUndo.state.conflicts).toHaveLength(0);
-    expect(await storage.keys("conflict-restore/")).toEqual([]);
+    expect(await storage.keys("conflict-restore/")).toEqual([
+      "conflict-restore/canvas/frame/hero/42",
+      "conflict-restore/canvas/frame/hero/43",
+    ]);
     const last = "conflict/canvas/frame/hero/44";
-    await storage.set(last, value);
+    const original = value.replace("Hello", "Only draft");
+    await storage.set(last, original);
     await afterUndo.discoverConflicts();
+    const write = storage.set;
+    let interrupted = false;
     storage.delete = async (key, options) => {
-      if (key === "conflict-restore/canvas/frame/hero/44") {
+      if (key === last) {
+        interrupted = true;
         afterUndo.undo();
-        vi.spyOn(storage, "set").mockRejectedValueOnce(new Error("rate_limited"));
+        storage.set = async () => { throw new Error("rate_limited"); };
       }
       return remove(key, options);
     };
     await afterUndo.resolveConflict(afterUndo.state.conflicts[0]!, "restore");
+    expect(interrupted).toBe(true);
     expect(afterUndo.state.status.state).toBe("error");
+    // A second client opens before any compensating write or retry can succeed.
+    const immediate = await load();
+    expect(immediate.state.conflicts.map((copy) => copy.copyKey)).toEqual([last]);
+    immediate.sync!.stop();
+    const preserved = await storage.getWithRev("conflict-restore/canvas/frame/hero/44");
+    expect(preserved?.value).toBe(original);
     await afterUndo.sync!.flush();
+    expect(afterUndo.state.status).toMatchObject({ state: "error", detail: "Saving again in a moment" });
+    storage.set = write;
+    storage.delete = remove;
+    await afterUndo.sync!.flush();
+    afterUndo.sync!.stop();
     const reopened = await load();
     expect(reopened.state.conflicts.map((copy) => copy.copyKey)).toEqual([last]);
+    await reopened.resolveConflict(reopened.state.conflicts[0]!, "restore");
+    expect(Object.values(reopened.state.doc.nodes).filter((node) => node.text === "Only draft")).toHaveLength(1);
+    expect(reopened.state.conflicts).toHaveLength(0);
     reopened.sync!.stop();
-    afterUndo.sync!.stop();
+    const verified = await load();
+    expect(verified.state.conflicts).toHaveLength(0);
+    expect(Object.values(verified.state.doc.nodes).filter((node) => node.text === "Only draft")).toHaveLength(1);
+    verified.sync!.stop();
     expect(next.state.conflicts).toHaveLength(1);
     next.sync!.stop();
   });

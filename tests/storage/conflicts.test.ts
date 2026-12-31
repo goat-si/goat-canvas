@@ -6,7 +6,9 @@ import {
   OfflineWriteQueue,
   parseConflictKey,
   restoreConflictCopy,
+  restoreMarkerKey,
 } from "../../src/storage/conflicts.ts";
+import { completeRestore } from "../../src/storage/restore.ts";
 import { DocSync } from "../../src/storage/sync.ts";
 import { goatStorage } from "../../src/storage/goat.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
@@ -127,6 +129,57 @@ describe("GOAT storage keepConflict + expectedRev: 0 + HTTP 409 recovery", () =>
     expect([...cells.keys()].filter((id) => id.startsWith(CONFLICT_PREFIX))).toHaveLength(1);
     expect(doc.nodes.title?.text).toBe("Remote");
     sync.stop();
+  });
+
+  it("keeps the only draft when Undo races the final marker write and storage stops accepting writes", async () => {
+    const storage = memoryStorage();
+    const base = sampleDoc();
+    const payload = serializeFrame(base, "hero")!.replace("Hello", "Draft in flight");
+    const key = "conflict/canvas/frame/hero/45";
+    await storage.set(key, payload);
+    const result = await restoreConflictCopy(storage, base, key, { dismiss: false });
+    await storage.set(FRAME_PREFIX + result.frameId, serializeFrame(result.doc, result.frameId)!);
+    let doc = result.doc;
+    const write = storage.set;
+    storage.set = async (id, value, options) => {
+      if (id === restoreMarkerKey(key) && options?.expectedRev === 1) {
+        doc = base;
+        throw new Error("rate_limited");
+      }
+      return write(id, value, options);
+    };
+    await expect(completeRestore(storage, result, () => doc)).rejects.toThrow("rate_limited");
+    expect(await storage.getWithRev(key)).toBeNull();
+    expect((await storage.getWithRev(restoreMarkerKey(key)))?.value).toBe(payload);
+    expect(await listConflictCopies(storage, "hero", result.doc)).toMatchObject([{ copyKey: key }]);
+    expect((await restoreConflictCopy(storage, result.doc, key, { dismiss: false })).frameId).toBe(result.frameId);
+  });
+
+  it("retains a pending copy and the latest 20 confirmed restores, and never hides a changed destination", async () => {
+    const storage = memoryStorage();
+    let doc = sampleDoc();
+    const payload = serializeFrame(doc, "hero")!;
+    const prefix = "conflict/canvas/frame/hero/";
+    const pending = prefix + 0;
+    await storage.set(restoreMarkerKey(pending), payload);
+    let lastId = "";
+    for (let n = 1; n <= 21; n++) {
+      const key = prefix + n;
+      await storage.set(key, payload);
+      const result = await restoreConflictCopy(storage, doc, key, { dismiss: false });
+      doc = result.doc;
+      lastId = result.frameId;
+      await storage.set(FRAME_PREFIX + lastId, serializeFrame(doc, lastId)!);
+      await completeRestore(storage, result, () => doc);
+    }
+    expect(await storage.keys("conflict-restore/")).toHaveLength(21);
+    expect(await storage.getWithRev(restoreMarkerKey(prefix + 1))).toBeNull();
+    const visible = async () => (await listConflictCopies(storage, "hero", doc)).map((copy) => copy.copyKey);
+    expect(await visible()).toEqual([pending]);
+    doc = apply(doc, [{ op: "rename", nodeId: lastId, name: "Changed after restore" }]);
+    expect(await visible()).toEqual([prefix + 21, pending]);
+    await dismissConflictCopy(storage, prefix + 21);
+    expect(await visible()).toEqual([pending]);
   });
 
   it("supports replace restore mode, explicit dismiss, and rejects non-conflict keys", async () => {
