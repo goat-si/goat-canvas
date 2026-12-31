@@ -414,14 +414,6 @@ export class DocSync {
       else this.take(key, remote.value, remote.rev);
       return;
     }
-    if (key === INDEX_KEY && remote) {
-      const collision = tokenConflict(this.index?.tokens, doc.tokens, parseIndex(remote.value)?.tokens);
-      if (collision) {
-        this.news.set(key, { key, op: "set", rev: remote.rev, source: "conflict" });
-        this.refuse(key, survey, `Design token "${collision}" changed elsewhere. Undo your token change and try again`);
-        return;
-      }
-    }
     if (key === INDEX_KEY || key.startsWith(COMMENT_PREFIX)) {
       this.mergeRecord(key, theirs, remote?.rev ?? 0);
       return;
@@ -490,6 +482,12 @@ export class DocSync {
         const pages = edited ? mergePageLists(this.index?.pages ?? [], doc.pages, theirs.pages) : theirs.pages;
         const name = edited && this.index && doc.name !== this.index.name ? doc.name : theirs.name;
         const tokens = edited ? mergeTokens(this.index?.tokens, doc.tokens, theirs.tokens) : theirs.tokens;
+        const collision = edited && tokenConflict(this.index?.tokens, doc.tokens, theirs.tokens, tokens);
+        if (collision) {
+          this.news.set(key, { key, op: "set", rev, source: "conflict" });
+          this.refuse(key, surveyOf(doc, this.slots), `Design token "${collision}" changed elsewhere. Undo your token change and try again`);
+          return;
+        }
         this.index = theirs;
         this.adoptPages({ ...doc, name, pages, tokens }, !edited);
       }

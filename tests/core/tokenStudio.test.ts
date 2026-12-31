@@ -1,3 +1,4 @@
+import { parseFrame, serializeFrame } from "../../src/core/records.ts";
 import { describe, expect, it } from "vitest";
 import { createToken, deleteToken, listStudioTokens, renameToken, tokenUsage, updateToken, validateTokenMap } from "../../src/core/tokenStudio.ts";
 import { sampleDoc } from "../helpers.ts";
@@ -47,4 +48,22 @@ it("preserves literal text and attributes and changes only the referenced record
   expect(after.nodes?.row).toBe(nodes.row);
   expect(after.tokens?.["font-mono"]).toBe('"$brand"');
   expect(validateTokenMap({ "font-mono": '"$missing"' })).toBeNull();
+});
+
+it("rejects a rename that overflows a raw style and round-trips the longest fitting replacement", () => {
+  const doc = sampleDoc();
+  const nodes = { ...doc.nodes, hero: { ...doc.nodes.hero!, styles: {
+    "background-image": "linear-gradient(" + Array(65).fill("$color-a").join(", ") + ")",
+  } } };
+  const tokens = { "color-a": "#fff" };
+  const rename = (n: number) => renameToken(tokens, nodes, "color-a", { name: "b".repeat(n), kind: "Color" });
+  expect(() => rename(58)).toThrow(/too long/);
+  const next = rename(52);
+  const raw = serializeFrame({ ...doc, tokens: next.tokens, nodes: next.nodes! }, "hero")!;
+  const dropped: string[] = [];
+  const restored = parseFrame(raw, dropped);
+  expect(dropped).toEqual([]);
+  expect(restored!.nodes.hero!.styles["background-image"]).toContain("$color-" + "b".repeat(52));
+  const drawing = { ...nodes.hero, tag: "svg", styles: {}, attrs: { fill: Array(65).fill("$color-a").join(" ") } };
+  expect(() => renameToken(tokens, { hero: drawing }, "color-a", { name: "b".repeat(58), kind: "Color" })).toThrow(/too long/);
 });

@@ -4,7 +4,7 @@ import { decodeDoc, encodeDoc } from "../../mcp-server/fileHost.ts";
 import { addComment, replyToComment } from "../../src/core/comments.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../../src/core/pages.ts";
 import { serializeFrame } from "../../src/core/records.ts";
-import { resolveStyleTokens } from "../../src/core/tokens.ts";
+import { resolveStyleTokens, resolveTokenValue } from "../../src/core/tokens.ts";
 import type { CanvasDoc, LayerPatchOp } from "../../src/core/types.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { type ConflictNotice, DocSync, type SaveStatus } from "../../src/storage/sync.ts";
@@ -232,6 +232,39 @@ describe("DocSync", () => {
       expect(resolveStyleTokens(client.doc.nodes.title!.styles, client.doc.tokens).color).toBe("#165abc");
       expect(resolveStyleTokens(client.doc.nodes.side!.styles, client.doc.tokens)["background-color"]).toBe("#165abc");
     }
+  });
+
+  it.each(["rename", "alias"])("keeps concurrent aliases resolvable when %s saves first", async (first) => {
+    const cells = new MemoryCells();
+    const a = await new Client(cells, "a").open(withBrand(sampleDoc(), "brand"));
+    const b = await new Client(cells, "b").open();
+    const watcher = await new Client(cells, "watcher").open();
+    const echoes = vi.spyOn(watcher.storage, "set");
+    a.doc = withBrand(a.doc, "ink");
+    b.doc = { ...b.doc, tokens: { ...b.doc.tokens, surface: "$brand", button: "$surface" } };
+    for (const client of first === "rename" ? [a, b] : [b, a]) await client.sync.flush();
+    await settle();
+    const fresh = await new Client(cells, "fresh").open();
+    for (const client of [a, b, watcher, fresh]) {
+      expect(resolveTokenValue("$button", client.doc.tokens)).toBe("#165abc");
+      expect(resolveTokenValue("$ink", client.doc.tokens)).toBe("#165abc");
+      expect(client.doc.nodes.title!.styles.color).toBe("$ink");
+      expect(client.statuses.at(-1)).toMatchObject({ state: "saved" });
+    }
+    expect(echoes).not.toHaveBeenCalled();
+  });
+
+  it("refuses a merged alias cycle before it reaches the stored index", async () => {
+    const cells = new MemoryCells();
+    const a = await new Client(cells, "a").open({ ...sampleDoc(), tokens: { a: "#123", b: "#456" } });
+    const b = await new Client(cells, "b").open();
+    a.doc = { ...a.doc, tokens: { a: "$b", b: "#456" } };
+    b.doc = { ...b.doc, tokens: { a: "#123", b: "$a" } };
+    await a.sync.flush();
+    await b.sync.flush();
+    expect(b.statuses.at(-1)?.state).toBe("error");
+    const fresh = await new Client(cells, "fresh").open();
+    expect(fresh.doc.tokens).toEqual({ a: "$b", b: "#456" });
   });
 
   it("refuses oversized files and stored indexes before any truncated save", async () => {

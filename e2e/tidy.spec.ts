@@ -68,11 +68,15 @@ test("a complete flex group distributes and tidies through its parent", async ({
   await arrange.getByRole("button", { name: "Distribute across" }).click();
   expect(await stylesOf(page, "flex-tidy")).toMatchObject({ "justify-content": "space-between" });
   await page.keyboard.press("ControlOrMeta+z");
+  await arrange.getByRole("button", { name: "Align top edges" }).click();
+  expect((await stylesOf(page, "flex-a"))["align-self"]).toBe("flex-start");
   await arrange.getByRole("button", { name: "Auto tidy-up" }).click();
+  await expect(layer(page, "flex-a")).toHaveCSS("align-self", "auto");
   expect(await stylesOf(page, "flex-tidy")).toMatchObject({ "justify-content": "space-between", "align-items": "center" });
   await expect(layer(page, "flex-a")).toBeVisible();
   await page.keyboard.press("ControlOrMeta+z");
   expect((await stylesOf(page, "flex-tidy"))["align-items"]).toBeUndefined();
+  expect((await stylesOf(page, "flex-a"))["align-self"]).toBe("flex-start");
   await tool(page, "patch_layers", { ops: [{ op: "toggle", nodeId: "flex-tidy", locked: true }] });
   await expect(arrange.getByRole("button", { name: "Auto tidy-up" })).toBeDisabled();
   await tool(page, "patch_layers", { ops: [

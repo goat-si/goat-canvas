@@ -1,16 +1,25 @@
 import { isId } from "./ids.ts";
 import { MAX_FRAME, MIN_FRAME } from "./patch.ts";
-import type { CanvasDoc } from "./types.ts";
+import { resolveStyleTokens } from "./tokens.ts";
+import type { CanvasDoc, LayerNode } from "./types.ts";
 
 const validSize = (value: number) => Number.isFinite(value) && value >= MIN_FRAME && value <= MAX_FRAME;
+
+/** Resolve visibility before serializing a subtree, including token-bound and percentage opacity. */
+export function visibleArtwork(doc: CanvasDoc, node: LayerNode): boolean {
+  if (node.hidden) return false;
+  const styles = resolveStyleTokens(node.styles, doc.tokens);
+  if (/^none$/i.test(styles.display?.trim() ?? "") || /^(hidden|collapse)$/i.test(styles.visibility?.trim() ?? "")) return false;
+  const opacity = styles.opacity?.trim().replace(/^calc\(\s*([^()]*)\s*\)$/i, "$1").trim().replace(/%$/, "");
+  return !opacity || !(Number(opacity) <= 0);
+}
 
 function visibleFrame(doc: CanvasDoc, id: string | undefined): id is string {
   if (!isId(id)) return false;
   const frame = doc.frames[id];
   const root = doc.nodes[id];
   return !!frame && frame.id === id && validSize(frame.width) && validSize(frame.height)
-    && root?.id === id && root.parentId === null && !root.hidden
-    && root.styles.display !== "none" && root.styles.visibility !== "hidden" && root.styles.opacity !== "0";
+    && root?.id === id && root.parentId === null && visibleArtwork(doc, root);
 }
 
 /** Live links can leave the page. Only offer a destination that still has a visible, listed artboard. */

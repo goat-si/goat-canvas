@@ -6,7 +6,7 @@ import { mergeRecord, sanitizeStyles } from "./css.ts";
 import { repairTree } from "./history.ts";
 import { MAX_FRAME, MAX_LAYERS, MIN_FRAME } from "./patch.ts";
 import { cleanName, cleanText, isAllowedTag, isContainerTag, isSvgTag, isVoidTag, sanitizeAttrs } from "./sanitizer.ts";
-import { checkTokenLimit, sanitizeTokens, type TokenMap } from "./tokens.ts";
+import { checkTokenLimit, replaceReferences, sanitizeTokens, type TokenMap } from "./tokens.ts";
 import { sameNode, shallowEqual, subtreeIds } from "./tree.ts";
 import { mergeVersions, parseEdits, sameEdits, splitText } from "./versions.ts";
 import type { ArtboardFrame, CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
@@ -129,6 +129,21 @@ export function mergeTokens(base: TokenMap = {}, mine: TokenMap = {}, theirs: To
   const next = { ...theirs };
   for (const name of Object.keys(base)) if (!Object.hasOwn(mine, name)) delete next[name];
   for (const [name, value] of Object.entries(mine)) if (base[name] !== value) next[name] = value;
+  // A new alias on one side can still use a name retired on the other.
+  // Carry along just the missing definitions from the alias's source.
+  const pending = Object.keys(next);
+  for (const name of pending) {
+    const value = next[name]!;
+    if (!value.includes("$")) continue;
+    const source = mine[name] === value ? mine : theirs;
+    replaceReferences(value, (ref) => {
+      if (!Object.hasOwn(next, ref) && Object.hasOwn(source, ref)) {
+        next[ref] = source[ref]!;
+        pending.push(ref);
+      }
+      return "$" + ref;
+    });
+  }
   return Object.keys(next).length ? next : undefined;
 }
 

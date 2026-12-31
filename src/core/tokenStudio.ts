@@ -1,4 +1,5 @@
 import { parseColor } from "./color.ts";
+import { rejectCssValue } from "./css.ts";
 import { checkTokenLimit, replaceReferences, resolveTokenValue, sanitizeTokens, tokenAttribute, type TokenMap } from "./tokens.ts";
 import type { LayerNode, StyleMap } from "./types.ts";
 
@@ -129,6 +130,9 @@ function rewrite(map: StyleMap, replace: (value: string) => string, attrs = fals
     if (!value.includes("$") || (attrs && !tokenAttribute(key))) continue;
     const next = replace(value);
     if (next === value) continue;
+    // Stored records are sanitized again on reload, before token resolution.
+    const problem = rejectCssValue(next);
+    if (problem) throw new Error(`Cannot rename token. The updated ${key} is ${problem}`);
     (changed ??= { ...map })[key] = next;
   }
   return changed ?? map;

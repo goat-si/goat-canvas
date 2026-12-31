@@ -72,7 +72,12 @@ export function ArrangeBar({ bench }: { bench: Bench }) {
   };
   const tidy = () => {
     if (fullFlexGroup) {
-      editor.edit([{ op: "update_style", nodeId: parentId!, styles: { "justify-content": "space-between", "align-items": "center", gap: null, "row-gap": null, "column-gap": null } }], "Auto tidy-up");
+      const reset = nodes.filter((node) => node.styles["align-self"] && node.styles["align-self"] !== "auto")
+        .map((node): LayerPatchOp => ({ op: "update_style", nodeId: node.id, styles: { "align-self": null } }));
+      editor.edit([
+        { op: "update_style", nodeId: parentId!, styles: { "justify-content": "space-between", "align-items": "center", gap: null, "row-gap": null, "column-gap": null } },
+        ...reset,
+      ], "Auto tidy-up");
       return;
     }
     const items = itemsOf(bench);

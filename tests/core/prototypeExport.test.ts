@@ -1,3 +1,4 @@
+import { presentationOrder } from "../../src/core/prototype.ts";
 import { describe, expect, it } from "vitest";
 import { createDoc } from "../../src/core/pages.ts";
 import { exportPrototypeHtml } from "../../src/core/prototypeExport.ts";
@@ -97,4 +98,18 @@ describe("offline prototype", () => {
     const doc = change(sampleDoc(), "a", { tag: "use", attrs: { href: "https://example.invalid/a.svg#shape", filter: "url(//example.invalid/f)" } });
     expect(data(exportPage(doc))).not.toContain("example.invalid");
   });
+});
+
+it.each<Record<string, string>>([
+  { opacity: "0%" }, { opacity: "0.0" }, { opacity: "$amount" }, { display: "NONE" }, { opacity: "-0.25" },
+])("excludes invisible destinations and their contents in both preview and offline output (%j)", (styles) => {
+  const base = apply({ ...sampleDoc(), tokens: { amount: "0" } }, [
+    { op: "insert", parentId: "side", node: { tag: "p", text: "Invisible content" } },
+    { op: "set_link", nodeId: "title", linkToArtboardId: "side" },
+    { op: "update_style", nodeId: "side", styles },
+    { op: "update_style", nodeId: "row", styles },
+  ]);
+  expect(presentationOrder(base, "page-1")).toEqual(["hero"]);
+  expect(exportPage(base)).not.toContain("Invisible content");
+  expect(data(exportPage(base))).not.toMatch(/Side|destination|First|Second/);
 });

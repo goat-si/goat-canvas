@@ -1,7 +1,7 @@
 import { createDoc } from "../core/pages.ts";
 import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex } from "../core/records.ts";
 import { subtreeIds } from "../core/tree.ts";
-import { tokenAttribute, type TokenMap, usedTokens } from "../core/tokens.ts";
+import { resolveTokenValue, tokenAttribute, type TokenMap, usedTokens } from "../core/tokens.ts";
 import type { CanvasComment, CanvasDoc, LayerNode } from "../core/types.ts";
 import { knowsMore } from "../core/versions.ts";
 import { withTimeout } from "./conflictCopies.ts";
@@ -67,10 +67,16 @@ export function retainTokens(next: CanvasDoc["tokens"], stored: TokenMap = {}, r
 
 /** A competing creation or deletion cannot be resolved by choosing a winner:
  * artboards may already depend on what each name means. */
-export function tokenConflict(base: TokenMap = {}, mine: TokenMap = {}, theirs: TokenMap = {}): string | undefined {
-  return [...new Set([...Object.keys(base), ...Object.keys(mine)])].find((name) =>
+export function tokenConflict(base: TokenMap = {}, mine: TokenMap = {}, theirs: TokenMap = {}, merged: TokenMap = {}): string | undefined {
+  const collision = [...new Set([...Object.keys(base), ...Object.keys(mine)])].find((name) =>
     Object.hasOwn(base, name) !== Object.hasOwn(mine, name) &&
     theirs[name] !== base[name] && theirs[name] !== mine[name]);
+  // Two individually valid alias edits can form a cycle when combined.
+  return collision ?? Object.keys(merged).find((name) => {
+    const value = merged[name]!;
+    if (!value.includes("$") || resolveTokenValue(value, merged) !== null) return false;
+    return resolveTokenValue(value, mine[name] === value ? mine : theirs) !== null;
+  });
 }
 
 export async function readDocument(storage: CanvasStorage) {

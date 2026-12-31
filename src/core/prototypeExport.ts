@@ -2,7 +2,7 @@ import { CANVAS_INERT, effectiveStyles } from "./baseline.ts";
 import { isTransition } from "./components.ts";
 import { mergeRecord, RASTER_DATA_URL, sanitizeStyles, splitTopLevel } from "./css.ts";
 import { isId } from "./ids.ts";
-import { presentationOrder } from "./prototype.ts";
+import { presentationOrder, visibleArtwork } from "./prototype.ts";
 import { PLAYER, PLAYER_CSS } from "./prototypePlayer.ts";
 import { cleanName, cleanText, isAllowedTag, isContainerTag, isSvgTag, sanitizeAttrs, scopeValue } from "./sanitizer.ts";
 import { resolveStyleTokens, resolveSvgAttrs, sanitizeTokens, type TokenMap } from "./tokens.ts";
@@ -97,7 +97,7 @@ function slide(doc: CanvasDoc, id: string, destinations: Map<string, number>, to
   while (stack.length) {
     const { key, owner, parent } = stack.pop()!;
     const node = doc.nodes[key];
-    if (!isId(key) || seen.has(key) || !node || node.id !== key || node.parentId !== owner || node.hidden || !isAllowedTag(node.tag)) continue;
+    if (!isId(key) || seen.has(key) || !node || node.id !== key || node.parentId !== owner || !isAllowedTag(node.tag) || !visibleArtwork(doc, node)) continue;
     seen.add(key);
     const layer = artwork(node, tokens, scope, parent);
     const destination = destinations.get(node.linkToArtboardId ?? "");
