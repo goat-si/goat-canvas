@@ -81,6 +81,18 @@ export async function listConflictCopies(storage: CanvasStorage, frameId?: strin
   }));
 }
 
+function placeCopy(doc: CanvasDoc, frame: ArtboardFrame, pageId: string) {
+  const existing = doc.frames[frame.id];
+  const { x, width, height } = frame;
+  const left = existing?.x ?? x;
+  let top = existing ? existing.y + existing.height + 80 : frame.y;
+  const neighbors = Object.values(doc.frames).filter((frame) => frame.pageId === pageId && frame.x < left + width && left < frame.x + frame.width);
+  for (const frame of neighbors.sort((a, b) => a.y - b.y)) {
+    if (frame.y < top + height && top < frame.y + frame.height) top = frame.y + frame.height + 80;
+  }
+  return { left, top };
+}
+
 /** Restores a conflict copy into `doc` (side-by-side by default so neither version is lost) and optionally dismisses the copy. */
 export async function restoreConflictCopy(
   storage: CanvasStorage,
@@ -163,14 +175,7 @@ export async function restoreConflictCopy(
       idMap.set(id, allocate(id === parsed.frame.id ? "frame" : "layer"));
     }
     restoredFrameId = idMap.get(parsed.frame.id)!;
-    const existing = doc.frames[parsed.frame.id];
-    const { x, width, height } = parsed.frame;
-    const left = existing?.x ?? x;
-    let top = existing ? existing.y + existing.height + 80 : parsed.frame.y;
-    const neighbors = Object.values(doc.frames).filter((frame) => frame.pageId === pageId && frame.x < left + width && left < frame.x + frame.width);
-    for (const frame of neighbors.sort((a, b) => a.y - b.y)) {
-      if (frame.y < top + height && top < frame.y + frame.height) top = frame.y + frame.height + 80;
-    }
+    const { left, top } = placeCopy(doc, parsed.frame, pageId);
     const suffix = options.nameSuffix ?? " (your version)";
     const nextNodes: Record<string, LayerNode> = { ...doc.nodes };
     for (const [oldId, node] of Object.entries(parsed.nodes)) {

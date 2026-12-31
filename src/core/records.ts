@@ -139,17 +139,8 @@ export function parseComment(text: string): CanvasComment | null {
 }
 
 /**
- * Puts stored artboards into the document in place of the ones it shows. The other artboards stay as they are.
- *
- * Two artboards can hold the same layer, because a move between them is two writes. The layer is shown where its `moves` is
- * higher, and with equal numbers in the artboard with the smaller ID. What it contains comes from all versions, each field
- * from the one that edited it more often. The result depends only on what is put in and never on the order, so everyone who
- * has read the same records sees the same document without writing anything.
- *
- * `spares` are stored layers of artboards that are not replaced. They count like the others, so that a layer is not lost when
- * the artboard that showed it lets go of it.
- *
- * `mixed` names the replaced artboards that now show something from one that was not replaced, so no record holds them as shown.
+ * For layers moving between two records, higher moves wins, then smaller artboard ID. Merge each field by edit version.
+ * Spares supply layers from records with local edits. Mixed frames contain local edits that still need saving.
  */
 export function composeFrames(
   doc: CanvasDoc, records: readonly FrameRecord[], skip: (layer: string, frameId: string) => boolean = () => false,
