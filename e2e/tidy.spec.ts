@@ -6,7 +6,7 @@ async function selectItems(page: import("@playwright/test").Page, query: string,
   const search = page.getByRole("searchbox", { name: "Search layers" });
   await search.fill(query);
   await page.locator(`[data-row="${ids[0]}"]`).click();
-  for (const id of ids.slice(1)) await page.locator(`[data-row="${id}"]`).click({ modifiers: ["Control"] });
+  for (const id of ids.slice(1)) await page.locator(`[data-row="${id}"]`).click({ modifiers: ["ControlOrMeta"] });
   await search.fill("");
   await page.getByTestId("viewport").focus();
   await page.keyboard.press("Shift+2");
