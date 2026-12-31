@@ -191,6 +191,20 @@ describe("wrapInAutoLayoutPatches", () => {
     const grid = wrap(cards({ display: "grid", "grid-template-columns": "repeat(3, minmax(0, 1fr))", gap: 16 }, {}), "row");
     expect(grid.wrap!.styles).toMatchObject({ "grid-column": "span 2 / span 2", gap: "16px" });
     expect(grid.p!.styles).toEqual({ width: "256px", "flex-shrink": "0" });
+    const basis = wrap(cards({ display: "flex", gap: 16 }, { "flex-basis": "25%" }), "row");
+    expect([basis.wrap!.styles.width, basis.p!.styles["flex-basis"]]).toEqual(["528px", "256px"]);
+    const placed = (p: StyleInput, q: StyleInput, direction: "row" | "column", known: Record<string, Rect>) => {
+      const doc = apply(cards({ display: "grid", gap: 16 }, {}), [{ op: "update_style", nodeId: "p", styles: p }, { op: "update_style", nodeId: "q", styles: q }]);
+      const { nodes } = apply(doc, wrapInAutoLayoutPatches(doc, ["p", "q"], direction, { ...options, measured: known }));
+      return [nodes.wrap!.styles["grid-column"], nodes.wrap!.styles["grid-row"], nodes.p!.styles["grid-column"], nodes.p!.styles.width];
+    };
+    const below = { p: rect(0, 0, 800, 40), q: rect(0, 56, 800, 40) };
+    expect(placed({ "grid-column": "1 / -1" }, { "grid-column": "1 / -1" }, "column", below)).toEqual(["1 / -1", "span 2 / span 2", undefined, undefined]);
+    expect(placed({ "grid-column-start": "1", "grid-column-end": "3" }, {}, "row", { p: rect(0, 0, 528, 40), q: rect(544, 0, 256, 40) })).toEqual(["1 / span 3", undefined, undefined, "528px"]);
+    expect(placed({ "grid-column-start": "2" }, { "grid-column-start": "3" }, "row", { p: rect(272, 0, 256, 40), q: rect(544, 0, 256, 40) })).toEqual(["2 / span 2", undefined, undefined, "256px"]);
+    expect(placed({}, { "grid-column": "span 2 / span 2" }, "column", { p: rect(0, 0, 256, 40), q: rect(0, 56, 528, 40) })).toEqual(["span 2 / span 2", "span 2 / span 2", undefined, "256px"]);
+    const narrow = apply(sampleDoc(), wrapInAutoLayoutPatches(sampleDoc(), ["title", "row"], "column", { ...options, measured: { title: rect(0, 0, 800, 40), row: rect(0, 40, 300, 40) } }));
+    expect(narrow.nodes.wrap!.styles["align-items"]).toBe("stretch");
     const full = cards({}, { width: "100%" });
     expect(apply(full, wrapInAutoLayoutPatches(full, ["p", "q"], "column", { ...options, measured: { p: rect(0, 0, 800, 40), q: rect(0, 40, 800, 40) } })).nodes.p!.styles).toEqual({ width: "100%" });
   });
