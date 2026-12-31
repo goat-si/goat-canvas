@@ -5,7 +5,7 @@ import { addPage, createDoc, deletePage, renamePage } from "../core/pages.ts";
 import { applyLayerPatches, PatchError } from "../core/patch.ts";
 import { dismissConflictCopy, listConflictCopies, restoreConflictCopy } from "../storage/conflicts.ts";
 import { withTimeout } from "../storage/conflictCopies.ts";
-import { isLocked, rootIdOf } from "../core/tree.ts";
+import { drawingRoot, isLocked, rootIdOf } from "../core/tree.ts";
 import type { CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
 import type { WheelMode } from "../renderer/camera.ts";
 import type { CanvasStorage } from "../storage/types.ts";
@@ -197,9 +197,10 @@ export class Editor {
   }
 
   select(ids: readonly string[]): void {
-    const { selection } = this.state;
-    if (ids.length === selection.length && ids.every((id, i) => id === selection[i])) return;
-    this.set({ selection: ids });
+    const { doc, selection } = this.state;
+    const next = [...new Set(ids.map((id) => drawingRoot(doc, id)))];
+    if (next.length === selection.length && next.every((id, i) => id === selection[i])) return;
+    this.set({ selection: next });
   }
 
   togglePanel(side: PanelSide): void {

@@ -4,7 +4,7 @@ import { mergeRecord, sanitizeStyles } from "./css.ts";
 import { repairTree } from "./history.ts";
 import { MAX_FRAME, MAX_LAYERS, MIN_FRAME } from "./patch.ts";
 import { cleanName, cleanText, isAllowedTag, isContainerTag, isSvgTag, isVoidTag, sanitizeAttrs } from "./sanitizer.ts";
-import { MAX_TOKENS, sanitizeTokens, type TokenMap } from "./tokens.ts";
+import { checkTokenLimit, sanitizeTokens, type TokenMap } from "./tokens.ts";
 import { sameNode, shallowEqual, subtreeIds } from "./tree.ts";
 import { mergeVersions, parseEdits, sameEdits, splitText } from "./versions.ts";
 import type { ArtboardFrame, CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
@@ -42,7 +42,7 @@ function indexTokens(input: unknown) {
   return Object.keys(tokens).length ? { tokens } : {};
 }
 export function serializeIndex({ tokens, ...index }: IndexRecord): string {
-  if (tokens && Object.keys(tokens).length > MAX_TOKENS) throw new Error("too_many_tokens");
+  checkTokenLimit(tokens);
   return JSON.stringify({ v: 1, ...index, ...indexTokens(tokens) });
 }
 export const serializeComment = (comment: CanvasComment) => JSON.stringify({ v: 1, comment });
@@ -111,6 +111,7 @@ export function parseFrame(text: string, dropped: string[] = []): FrameRecord | 
 export function parseIndex(text: string): IndexRecord | null {
   const raw = parse(text);
   if (!raw || !Array.isArray(raw.pages)) return null;
+  checkTokenLimit(raw.tokens);
   const pages = raw.pages.filter((page): page is Raw => isObject(page) && isId(page.id)).map((page) => ({
     id: page.id as string, name: cleanName(typeof page.name === "string" ? page.name : "") || "Page", frameIds: Array.isArray(page.frameIds) ? page.frameIds.filter(isId) : [],
   }));

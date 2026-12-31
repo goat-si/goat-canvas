@@ -9,7 +9,7 @@ import { rootIdOf, subtreeIds } from "../core/tree.ts";
 import { createAuthor, lostEdits } from "../core/versions.ts";
 import type { CanvasDoc, CanvasPage, LayerNode } from "../core/types.ts";
 import { ConflictCopies, THEIRS, withTimeout } from "./conflictCopies.ts";
-import { completeRestore } from "./restore.ts";
+import { RestoreQueue } from "./restore.ts";
 import type { RestoreConflictResult } from "./conflicts.ts";
 import { type CanvasStorage, conflictCopyKeyOf, errorCode, type StorageChange } from "./types.ts";
 
@@ -70,6 +70,7 @@ export class DocSync {
   /** The newest change of each key that still has to be looked at. */
   private readonly news = new Map<string, StorageChange>();
   private readonly copies: ConflictCopies;
+  private readonly restores = new RestoreQueue();
   private readonly drafts = new WeakMap<object, ConflictCopies>();
   private readonly author = createAuthor();
   private started = false;
@@ -127,6 +128,7 @@ export class DocSync {
     this.timer = undefined;
     if (!this.started || this.stopped) return Promise.resolve();
     return this.enqueue(async () => {
+      await this.restores.preserve(this.storage);
       await this.readNews();
       await this.save();
       await this.readNews();
@@ -161,7 +163,9 @@ export class DocSync {
       || !this.index?.pages.some((page) => page.frameIds.includes(frameId))) {
       throw new Error("The restored artboard could not be saved. Try again");
     }
-    await completeRestore(this.storage, result, () => this.host.getDoc());
+    const cleanup = this.chain.then(() => this.restores.complete(this.storage, result, () => this.host.getDoc()));
+    this.chain = cleanup.catch((error) => this.fail(error));
+    return cleanup;
   }
 
   private enqueue(work: () => Promise<void>): Promise<void> {

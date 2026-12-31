@@ -14,6 +14,12 @@ export const MAX_TOKENS = 1000;
 /** How many tokens may refer to one another in a row. */
 const MAX_CHAIN = 100;
 
+export function checkTokenLimit(input: unknown): void {
+  if (input && typeof input === "object" && Object.keys(input).length > MAX_TOKENS) {
+    throw new Error("This document contains more than 1,000 design tokens");
+  }
+}
+
 /** Rewrites every `var(--name, fallback)` by what `read` returns. */
 export function replaceVars(value: string, read: (name: string, fallback: string | null) => string): string {
   let done = "";

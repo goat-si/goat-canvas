@@ -109,17 +109,14 @@ export class Stage {
     return null;
   }
 
-  /**
-   * The deepest unlocked layer at a screen point. `skip` leaves out layers that are being dragged.
-   * When `options.deep` is true (Cmd/Ctrl+Click), selects inner nested elements (including SVG descendants) directly.
-   */
-  hit(x: number, y: number, skip?: (id: string) => boolean, options?: { readonly deep?: boolean }): Hit | null {
+  /** A drawing is one editable layer, including when the pointer bypasses a selected ancestor. */
+  hit(x: number, y: number, skip?: (id: string) => boolean): Hit | null {
     const renderer = this.frameAt(x, y);
     if (!renderer || !this.doc) return null;
     for (const element of renderer.shadow.elementsFromPoint(x, y)) {
       const id = element.getRootNode() === renderer.shadow ? element.getAttribute("data-layer-id") : null;
       if (!id || !this.doc.nodes[id]) continue;
-      const target = options?.deep ? id : drawingRoot(this.doc, id);
+      const target = drawingRoot(this.doc, id);
       if (isLocked(this.doc, target) || skip?.(target)) continue;
       return { frameId: renderer.frameId, id: target };
     }

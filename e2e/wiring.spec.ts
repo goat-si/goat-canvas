@@ -96,3 +96,27 @@ test.describe("narrow touch dock", () => {
     }
   });
 });
+
+test("deep selection and free placement keep SVG paths inside the drawing", async ({ page }) => {
+  await open(page);
+  await tool(page, "patch_layers", { ops: [{ op: "insert", parentId: "demo-hero", node: {
+    id: "drawing", tag: "svg", styles: { width: 100, height: 100, position: "absolute", left: 110, top: 130 },
+    attrs: { viewBox: "0 0 100 100" }, children: [{ tag: "g", children: [{ id: "shape", tag: "path", attrs: { d: "M0 0H100V100H0Z" } }] }],
+  } }] });
+  const shape = layer(page, "shape");
+  await shape.click({ modifiers: ["ControlOrMeta"] });
+  expect((await tool(page, "read_selection")).selection[0]?.id).toBe("drawing");
+  const place = page.getByRole("group", { name: "Place" });
+  await place.getByRole("button", { name: "In line" }).click();
+  await place.getByRole("button", { name: "Free" }).click();
+  await expect(layer(page, "drawing")).toHaveCSS("position", "absolute");
+  const from = await box(shape);
+  await page.keyboard.down("ControlOrMeta");
+  await page.mouse.move(from.cx, from.cy);
+  await page.mouse.down();
+  await page.mouse.move(from.cx + 32, from.cy + 16, { steps: 5 });
+  await page.mouse.up();
+  await page.keyboard.up("ControlOrMeta");
+  await expect(layer(page, "drawing").locator("g > path")).toHaveCount(1);
+  expect((await box(shape)).x).toBeGreaterThan(from.x + 24);
+});

@@ -183,7 +183,6 @@ describe("panels", () => {
     storage.delete = async (key, options) => {
       if (key === second) {
         next.undo();
-        vi.spyOn(storage, "set").mockRejectedValueOnce(new Error("rate_limited"));
       }
       return remove(key, options);
     };
@@ -195,6 +194,22 @@ describe("panels", () => {
     await afterUndo.resolveConflict(afterUndo.state.conflicts[0]!, "restore");
     expect(afterUndo.state.conflicts).toHaveLength(0);
     expect(await storage.keys("conflict-restore/")).toEqual([]);
+    const last = "conflict/canvas/frame/hero/44";
+    await storage.set(last, value);
+    await afterUndo.discoverConflicts();
+    storage.delete = async (key, options) => {
+      if (key === "conflict-restore/canvas/frame/hero/44") {
+        afterUndo.undo();
+        vi.spyOn(storage, "set").mockRejectedValueOnce(new Error("rate_limited"));
+      }
+      return remove(key, options);
+    };
+    await afterUndo.resolveConflict(afterUndo.state.conflicts[0]!, "restore");
+    expect(afterUndo.state.status.state).toBe("error");
+    await afterUndo.sync!.flush();
+    const reopened = await load();
+    expect(reopened.state.conflicts.map((copy) => copy.copyKey)).toEqual([last]);
+    reopened.sync!.stop();
     afterUndo.sync!.stop();
     expect(next.state.conflicts).toHaveLength(1);
     next.sync!.stop();

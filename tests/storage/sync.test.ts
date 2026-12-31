@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { exportCanvasFile, parseCanvasFile } from "../../src/core/codegen.ts";
 import { decodeDoc, encodeDoc } from "../../mcp-server/fileHost.ts";
 import { addComment, replyToComment } from "../../src/core/comments.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../../src/core/pages.ts";
@@ -82,6 +83,21 @@ describe("DocSync", () => {
     await settle();
     expect(a.doc.tokens).toBeUndefined();
     expect((await new Client(cells, "fresh").open()).doc.tokens).toBeUndefined();
+  });
+
+  it("refuses oversized files and stored indexes before any truncated save", async () => {
+    const doc = sampleDoc();
+    const tokens = Object.fromEntries(Array.from({ length: 1001 }, (_, i) => ["t" + i, "1px"]));
+    const index = JSON.stringify({ v: 1, pages: doc.pages, tokens });
+    const cells = new MemoryCells();
+    cells.cells.set("canvas/index", { value: index, rev: 1 });
+    await expect(new Client(cells, "a").open()).rejects.toThrow(/tokens/);
+    expect(cells.cells.get("canvas/index")).toEqual({ value: index, rev: 1 });
+    expect(() => decodeDoc(JSON.stringify({ ...JSON.parse(encodeDoc(doc)), index }))).toThrow(/tokens/);
+    expect(() => exportCanvasFile({ ...doc, tokens })).toThrow(/tokens/);
+    const file = JSON.parse(exportCanvasFile(doc));
+    expect(parseCanvasFile(JSON.stringify({ ...file, tokens })).doc).toBeNull();
+    expect(parseCanvasFile(JSON.stringify({ ...file, index: JSON.parse(index) })).doc).toBeNull();
   });
 
   it("keeps all 1,001 tokens visible and reports a refused merge until the excess is removed", async () => {

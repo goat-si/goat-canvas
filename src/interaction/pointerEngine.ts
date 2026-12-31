@@ -127,7 +127,7 @@ export class PointerEngine {
 
     const deepSelect = Boolean(pointer.meta || pointer.ctrl);
     const label = target?.dataset.labelFor;
-    const hit = label ? { frameId: label, id: label } : view.stage.hit(event.clientX, event.clientY, undefined, { deep: deepSelect });
+    const hit = label ? { frameId: label, id: label } : view.stage.hit(event.clientX, event.clientY);
     if (!hit) return marqueeGesture(view, null, pointer);
     if (pointer.shift) {
       view.editor.select(selection.includes(hit.id) ? selection.filter((id) => id !== hit.id) : [...selection, hit.id]);

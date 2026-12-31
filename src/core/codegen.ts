@@ -4,7 +4,7 @@ import { createDoc } from "./pages.ts";
 import { parseComment, parseFrame, parseIndex, serializeComment, serializeFrame, serializeIndex } from "./records.ts";
 import { isSvgTag, isVoidTag, scopeValue } from "./sanitizer.ts";
 import { toTailwind } from "./tailwind.ts";
-import { referencesToVars, resolveStyleTokens, resolveSvgAttrs, sanitizeTokens, styleTokensToVars, tokensToCss, usedTokens } from "./tokens.ts";
+import { checkTokenLimit, referencesToVars, resolveStyleTokens, resolveSvgAttrs, sanitizeTokens, styleTokensToVars, tokensToCss, usedTokens } from "./tokens.ts";
 import { ancestorsOf, rootIdOf } from "./tree.ts";
 import type { ArtboardFrame, CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 
@@ -200,6 +200,7 @@ const MAX_FILE_DEPTH = 500;
 
 /** The whole document as the text of a `.goatcanvas.json` file. */
 export function exportCanvasFile(doc: CanvasDoc): string {
+  checkTokenLimit(doc.tokens);
   const tokens = sanitizeTokens(doc.tokens);
   const read = (text: string | null) => JSON.parse(text!) as unknown;
   return `${JSON.stringify({
@@ -239,7 +240,13 @@ export function parseCanvasFile(text: string): CanvasFileResult {
   if (!raw || typeof raw !== "object" || raw.format !== CANVAS_FILE_FORMAT) return refuse("The file is not a GOAT Canvas document");
   if (typeof raw.version !== "number" || raw.version < 1) return refuse("The file has no valid version");
   if (raw.version > CANVAS_FILE_VERSION) return refuse(`The file has version ${raw.version}. This version of GOAT Canvas reads up to ${CANVAS_FILE_VERSION}`);
-  const index = parseIndex(JSON.stringify(raw.index ?? null));
+  let index;
+  try {
+    checkTokenLimit(raw.tokens);
+    index = parseIndex(JSON.stringify(raw.index ?? null));
+  } catch (error) {
+    return refuse(error instanceof Error ? error.message : "Unreadable design tokens");
+  }
   if (!index) return refuse("The file has no readable list of pages");
   if (!Array.isArray(raw.frames)) return refuse("The file has no list of artboards");
 
@@ -284,7 +291,7 @@ export function parseCanvasFile(text: string): CanvasFileResult {
   });
   for (const frame of frames) if (!pageIds.has(frame.pageId)) dropped.push(`artboard ${frame.id}: its page is missing, so it moved to the first page`);
   const pages: CanvasPage[] = index.pages.map((page) => ({ ...page }));
-  const tokens = sanitizeTokens(raw.tokens, dropped);
+  const tokens = sanitizeTokens(raw.tokens ?? index.tokens, dropped);
   const doc = repairTree({
     ...createDoc(index.name), pages, comments, frames: Object.fromEntries(frames.map((frame) => [frame.id, frame])), nodes: Object.fromEntries(nodes.map((node) => [node.id, node])),
     ...(Object.keys(tokens).length > 0 ? { tokens } : {}),

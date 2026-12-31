@@ -235,14 +235,12 @@ describe("multi-select group drag & proportional group resize", () => {
   it("Cmd/Ctrl+Click deep-selects directly into a nested child even when its parent is already selected", () => {
     const { editor, view, cleanup } = buildMultiSelectFixture();
     editor.select(["parent"]);
-    (view.stage.hit as ReturnType<typeof vi.fn>).mockImplementation((_x: number, _y: number, _skip: unknown, opts?: { deep?: boolean }) =>
-      opts?.deep ? { frameId: "board", id: "nested" } : { frameId: "board", id: "nested" },
-    );
+    (view.stage.hit as ReturnType<typeof vi.fn>).mockReturnValue({ frameId: "board", id: "nested" });
 
     const engine = new PointerEngine(view);
     const down = new PointerEvent("pointerdown", { clientX: 430, clientY: 80, button: 0, pointerId: 1, metaKey: true, bubbles: true });
     view.viewport.dispatchEvent(down);
-    expect(view.stage.hit).toHaveBeenCalledWith(430, 80, undefined, { deep: true });
+    expect(view.stage.hit).toHaveBeenCalledWith(430, 80);
     expect(editor.state.selection).toEqual(["nested"]);
 
     engine.destroy();

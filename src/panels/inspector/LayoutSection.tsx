@@ -30,7 +30,7 @@ function placeFreely({ editor, view, doc, nodes }: Bench): void {
   for (const node of nodes) {
     const box = view.stage.styledElementOf(node.id);
     const parent = node.parentId ? view.stage.styledElementOf(node.parentId) : null;
-    if (!(box instanceof HTMLElement) || !parent) continue;
+    if (!box || !parent) continue;
     if (!doc.frames[node.parentId!] && getComputedStyle(parent).position === "static") ops.push({ op: "update_style", nodeId: node.parentId!, styles: { position: "relative" } });
     const zoom = view.camera.camera.z;
     const a = box.getBoundingClientRect();
