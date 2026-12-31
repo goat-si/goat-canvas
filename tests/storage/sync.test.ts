@@ -46,7 +46,10 @@ const copies = (cells: MemoryCells) => [...cells.cells].filter(([key, cell]) => 
 
 describe("DocSync", () => {
   beforeEach(() => void vi.useFakeTimers());
-  afterEach(() => void vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   it("restores the document after a reload and writes only what changed", async () => {
     const cells = new MemoryCells();
@@ -581,20 +584,28 @@ describe("DocSync", () => {
     }
   });
 
-  it("goes on saving when a deletion meets a change that cannot be shown yet", async () => {
+  it.each([["mine", 200, 1], ["theirs", 1, 200]])("goes on saving when a deletion meets a change that cannot be stored yet, if %s is shown", async (_shown, mine, theirs) => {
+    // The mark of an edit decides between two that were made at once.
+    let mark = mine;
+    vi.spyOn(crypto, "getRandomValues").mockImplementation((array) => {
+      (array as unknown as Uint8Array).fill(mark);
+      return array;
+    });
     const cells = new MemoryCells();
     const log: string[] = [];
     const one = await new Client(cells, "one").open(sampleDoc());
     const two = await new Client(cells, "two", sized(3000, log)).open();
     // Two has a text in `a` that is too large to be stored, or copied, anywhere.
     two.edit([text("a", "x".repeat(4000))]);
+    two.edit([{ op: "delete", nodeId: "side" }, { op: "insert", parentId: "page-1", node: { id: "later", tag: "div" } }]);
+    mark = theirs;
     one.edit([{ op: "move", nodeId: "row", parentId: "side" }, text("a", "Theirs")]);
     await one.sync.flush();
-    two.edit([{ op: "delete", nodeId: "side" }, { op: "insert", parentId: "page-1", node: { id: "later", tag: "div" } }]);
+    mark = mine;
     await vi.advanceTimersByTimeAsync(30_000);
     expect(cells.cells.get("canvas/frame/later")?.value).toBeTruthy();
-    expect(two.statuses.at(-1)).toMatchObject({ state: "error", detail: expect.stringContaining("smaller") });
-    expect(two.doc.nodes.a!.text).toHaveLength(4000);
+    expect(two.statuses.at(-1)).toMatchObject({ state: "error", detail: expect.stringMatching(/smaller|too large/) });
+    expect(two.doc.nodes.a!.text, "nothing typed is taken away").toHaveLength(4000);
     two.edit([text("a", "short")]);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(two.statuses.at(-1)).toEqual({ state: "saved" });

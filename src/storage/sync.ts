@@ -1,12 +1,13 @@
 import { createDoc } from "../core/pages.ts";
 import { repairTree } from "../core/history.ts";
 import {
-  COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex,
+  COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, mergePageLists, parseComment, parseFrame, parseIndex,
   serializeComment, serializeFrame, serializeIndex,
 } from "../core/records.ts";
 import { subtreeIds } from "../core/tree.ts";
 import { knowsMore, lostEdits, newMarks } from "../core/versions.ts";
 import type { CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "../core/types.ts";
+import { ConflictCopies, THEIRS, withTimeout } from "./conflictCopies.ts";
 import { type CanvasStorage, errorCode, type StorageChange } from "./types.ts";
 
 export type SaveState = "saved" | "saving" | "unsaved" | "error";
@@ -57,14 +58,6 @@ interface Built {
   readonly changed: readonly string[];
   readonly problem: string | null;
 }
-/** A conflict copy that is being written. It can take several attempts, and the person can go on editing meanwhile. */
-interface Copy {
-  copyKey: string;
-  rev: number;
-  /** All values this client has sent there. One of them in the storage means that the key is ours. */
-  readonly sent: (string | null)[];
-}
-
 /** Something that cannot be stored now. It is tried again as soon as one of the records it depends on has changed. */
 interface Refusal {
   readonly why: string;
@@ -86,28 +79,7 @@ const PROBLEMS: Readonly<Record<string, string>> = {
   storage_timeout: "Storage does not answer. Trying again",
 };
 const FULL = new Set(["quota_exceeded", "disk_space_low"]);
-const COPIES_KEPT = 20;
-const TIMEOUT_MS = 15_000;
 const RETRY_MS = 5_000;
-
-function withTimeout<T>(work: Promise<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("storage_timeout")), TIMEOUT_MS);
-    work.then(resolve, reject).finally(() => clearTimeout(timer));
-  });
-}
-
-/** Keeps what either side added, deleted or renamed since `base`. If both renamed a page, the local name stays. */
-function mergePageLists(base: readonly CanvasPage[], mine: readonly CanvasPage[], theirs: readonly CanvasPage[]): readonly CanvasPage[] {
-  const find = (pages: readonly CanvasPage[], id: string) => pages.find((page) => page.id === id);
-  const kept = theirs.filter((page) => find(mine, page.id) || !find(base, page.id)).map((page) => {
-    const local = find(mine, page.id);
-    const before = find(base, page.id);
-    return local && before && local.name !== before.name ? { ...page, name: local.name } : page;
-  });
-  const merged = [...kept, ...mine.filter((page) => !find(base, page.id) && !find(theirs, page.id))];
-  return merged.length > 0 ? merged : mine;
-}
 
 /** The local version of an artboard for a conflict copy: what a person sees, without guests. */
 const serializeOwn = (doc: CanvasDoc, key: string) => serializeFrame(doc, key.slice(FRAME_PREFIX.length));
@@ -135,8 +107,7 @@ export class DocSync {
   private stopListening: () => void = () => {};
   /** The newest change of each key that still has to be looked at. */
   private readonly news = new Map<string, StorageChange>();
-  private readonly copies = new Map<string, Copy>();
-  private lastStamp = 0;
+  private readonly copies: ConflictCopies;
   /** The document as it was last looked at, and the marks of all edits made on this client. */
   private seen: CanvasDoc | null = null;
   private readonly mine = new Set<string>();
@@ -146,6 +117,7 @@ export class DocSync {
   constructor(storage: CanvasStorage, host: SyncHost) {
     this.storage = storage;
     this.host = host;
+    this.copies = new ConflictCopies(storage, (key, value, rev) => this.write(key, value, rev));
   }
 
   /** Reads everything. Throws when the storage cannot be read, and then nothing may be written either. */
@@ -546,49 +518,24 @@ export class DocSync {
       const large = [...wanted].filter(([, value]) => value !== null && byteLength(value) > this.storage.maxValueBytes).map(([key]) => key);
       if (large.length > 0) return large;
       const hidden = theirFrame !== null && Object.values(theirFrame.nodes).some((node) => lost(node));
-      if (hidden) wanted.set(`${entries[0]!.key}#theirs`, theirs);
-      const behind = [...wanted].filter(([id, value]) => value !== null && this.copies.get(id)?.sent.at(-1) !== value);
+      if (hidden) wanted.set(entries[0]!.key + THEIRS, theirs);
+      const behind = [...wanted].filter(([id, value]) => value !== null && !this.copies.isUpToDate(id, value));
       if (behind.length === 0) {
         if (!allowed()) return [];
         this.apply(built);
-        const notices = [...wanted].filter(([id, value]) => value !== null && !id.endsWith("#theirs")).map(([key]): ConflictNotice => ({ frameId: key.slice(FRAME_PREFIX.length), name: this.nameOf(doc, key), copyKey: this.copies.get(key)!.copyKey }));
-        for (const id of wanted.keys()) this.copies.delete(id);
+        const notices = [...wanted].filter(([id, value]) => value !== null && !id.endsWith(THEIRS)).map(([key]): ConflictNotice => ({ frameId: key.slice(FRAME_PREFIX.length), name: this.nameOf(doc, key), copyKey: this.copies.keyOf(key) }));
+        this.copies.finish(wanted.keys());
         for (const notice of notices) this.host.onConflict(notice);
-        if (wanted.size > 0) await this.pruneCopies();
+        if (wanted.size > 0) await this.copies.prune();
         return [];
       }
       for (const [id, value] of behind) {
         try {
-          await this.writeCopy(id, value!);
+          await this.copies.write(id, value!);
         } catch (error) {
           if (errorCode(error) !== "value_too_large") throw error;
-          return [id.replace("#theirs", "")];
+          return [id.replace(THEIRS, "")];
         }
-      }
-    }
-  }
-
-  /** Two copies can come from the same millisecond, on this client or on two. Neither may replace the other. */
-  private async writeCopy(id: string, value: string): Promise<void> {
-    const fresh = () => {
-      this.lastStamp = Math.max(Date.now(), this.lastStamp + 1);
-      return `${CONFLICT_PREFIX}${id.replace("#theirs", "")}/${this.lastStamp}`;
-    };
-    const copy = this.copies.get(id) ?? { copyKey: fresh(), rev: 0, sent: [] };
-    this.copies.set(id, copy);
-    for (;;) {
-      const before = copy.sent.slice();
-      // Noted before the answer, because it can get lost. The last place says what is certain to be there.
-      copy.sent.splice(0, copy.sent.length, ...before, value, null);
-      try {
-        copy.rev = await this.write(copy.copyKey, value, copy.rev);
-        copy.sent.push(value);
-        return;
-      } catch (error) {
-        if (errorCode(error) !== "conflict") throw error;
-        const there = await withTimeout(this.storage.getWithRev(copy.copyKey));
-        if (there && before.includes(there.value)) copy.rev = there.rev;
-        else Object.assign(copy, { copyKey: fresh(), rev: 0 });
       }
     }
   }
@@ -614,12 +561,6 @@ export class DocSync {
     if (!mine || !theirs) return;
     const messages = [...theirs.messages, ...mine.messages.filter((item) => !theirs.messages.some((other) => other.id === item.id))].sort((a, b) => a.at - b.at);
     this.adopt({ ...doc, comments: { ...doc.comments, [mine.id]: { ...mine, resolved: mine.resolved || theirs.resolved, messages } } }, []);
-  }
-
-  private async pruneCopies(): Promise<void> {
-    const copies = await withTimeout(this.storage.keys(CONFLICT_PREFIX));
-    const stamp = (key: string) => Number(key.slice(key.lastIndexOf("/") + 1)) || 0;
-    for (const key of copies.sort((a, b) => stamp(b) - stamp(a)).slice(COPIES_KEPT)) await this.write(key, null, undefined);
   }
 
   private async readNews(): Promise<void> {

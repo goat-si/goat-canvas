@@ -265,3 +265,15 @@ export function dropFrame(doc: CanvasDoc, frameId: string): CanvasDoc {
   const { [frameId]: _frame, ...frames } = doc.frames;
   return repairTree({ ...doc, frames });
 }
+
+/** Keeps what either side added, deleted or renamed since `base`. If both renamed a page, the local name stays. */
+export function mergePageLists(base: readonly CanvasPage[], mine: readonly CanvasPage[], theirs: readonly CanvasPage[]): readonly CanvasPage[] {
+  const find = (pages: readonly CanvasPage[], id: string) => pages.find((page) => page.id === id);
+  const kept = theirs.filter((page) => find(mine, page.id) || !find(base, page.id)).map((page) => {
+    const local = find(mine, page.id);
+    const before = find(base, page.id);
+    return local && before && local.name !== before.name ? { ...page, name: local.name } : page;
+  });
+  const merged = [...kept, ...mine.filter((page) => !find(base, page.id) && !find(theirs, page.id))];
+  return merged.length > 0 ? merged : mine;
+}

@@ -16,7 +16,7 @@ core  <-  storage, renderer, mcp  <-  state  <-  interaction  <-  components, pa
 CanvasDoc
   pages     ordered list of { id, name, frameIds }
   frames    id -> { id, pageId, x, y, width, height, rev }
-  nodes     id -> { id, tag, name, parentId, children, styles, attrs, text?, hidden?, locked?, moves? }
+  nodes     id -> { id, tag, name, parentId, children, styles, attrs, text?, hidden?, locked?, moves?, edits? }
   comments  id -> { id, pageId, frameId?, nodeId?, u, v, x, y, resolved, messages }
 ```
 
@@ -75,7 +75,12 @@ another. Its rules:
 - Merging never makes anything unsaved, only an edit on this client does. What the document shows follows from the stored
   records alone (`composeFrames`), whatever the order in which they arrive. A client that only watches writes nothing.
   Only an artboard that receives a layer from one with local edits has to be stored as well.
-- A layer that changes its artboard counts it in `moves`. Two keys cannot be written at once, so the new artboard is stored
+- A layer's place and its content are two questions. Each field notes in `edits` how often it was edited and the marks of the
+  last edits (`core/versions.ts`). Where two stored versions meet, each field comes from the one that edited it more often, so
+  text typed into a group survives when someone else moves the group.
+- Before a new picture replaces something on screen, a client looks for edits of its own that the new version was made without.
+  It keeps them in a conflict copy first and tells the person. So whoever has made an edit also looks after it.
+- A layer that changes its parent counts it in `moves`. Two keys cannot be written at once, so the new artboard is stored
   first. While both hold the layer, it is shown where the number is higher. If the new artboard cannot be stored, the old one
   keeps the layer on board and is not deleted either.
 - What the storage refuses is set aside with its reason, and tried again when a record it depends on changes. This also holds
