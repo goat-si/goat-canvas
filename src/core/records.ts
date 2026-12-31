@@ -4,7 +4,7 @@ import { mergeRecord, sanitizeStyles } from "./css.ts";
 import { repairTree } from "./history.ts";
 import { MAX_FRAME, MAX_LAYERS, MIN_FRAME } from "./patch.ts";
 import { cleanName, cleanText, isAllowedTag, isContainerTag, isSvgTag, isVoidTag, sanitizeAttrs } from "./sanitizer.ts";
-import { rootIdOf, sameNode, shallowEqual, subtreeIds } from "./tree.ts";
+import { sameNode, shallowEqual, subtreeIds } from "./tree.ts";
 import type { ArtboardFrame, CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 
 export const INDEX_KEY = "canvas/index";
@@ -21,6 +21,8 @@ export interface IndexRecord {
   readonly pages: readonly CanvasPage[];
   /** Artboards whose keys are being deleted. Listed first, so that a half-finished delete is completed on load. */
   readonly deletedFrames: readonly string[];
+  /** The revision each of them had when it was deleted. A newer one was brought back by an edit and must not be deleted. */
+  readonly deletedAt?: Readonly<Record<string, number>>;
 }
 
 /** `guests` are layers on their way to another artboard. They stay here until that one is stored. */
@@ -99,7 +101,9 @@ export function parseIndex(text: string): IndexRecord | null {
     id: page.id as string, name: cleanName(typeof page.name === "string" ? page.name : "") || "Page", frameIds: Array.isArray(page.frameIds) ? page.frameIds.filter(isId) : [],
   }));
   if (pages.length === 0) return null;
-  return { name: cleanName(typeof raw.name === "string" ? raw.name : "") || "Untitled", pages, deletedFrames: Array.isArray(raw.deletedFrames) ? raw.deletedFrames.filter(isId) : [] };
+  return { name: cleanName(typeof raw.name === "string" ? raw.name : "") || "Untitled", pages, deletedFrames: Array.isArray(raw.deletedFrames) ? raw.deletedFrames.filter(isId) : [],
+    deletedAt: Object.fromEntries(Object.entries(isObject(raw.deletedAt) ? raw.deletedAt : {}).filter((item): item is [string, number] => isId(item[0]) && typeof item[1] === "number")),
+  };
 }
 
 /** The last moment a JavaScript date can show. */
@@ -119,90 +123,103 @@ export function parseComment(text: string): CanvasComment | null {
 }
 
 /**
- * Puts another writer's version of an artboard into the document. Unchanged layers keep their object. When the content
- * differs, `rev` ends above both versions, so a number an agent read before can never match other content.
- * With `keepExtra`, layers of the artboard that the record does not know stay.
+ * Puts stored artboards into the document in place of the ones it shows. The other artboards stay as they are.
+ *
+ * Two artboards can hold the same layer, because a move between them is two writes. The layer is shown where its `moves` is
+ * higher, and with equal numbers in the artboard with the smaller ID. The result depends only on what is put in and never on
+ * the order, so everyone who has read the same records sees the same document without writing anything.
  */
-export function adoptFrame(doc: CanvasDoc, record: FrameRecord, keepExtra = false): { doc: CanvasDoc; changed: string[] } {
-  const { frame } = record;
-  const mine = new Set(doc.frames[frame.id] ? subtreeIds(doc.nodes, frame.id) : []);
-  const nodes: Record<string, LayerNode> = { ...doc.nodes };
-  const incoming: Record<string, LayerNode> = {};
-  const changed: string[] = [];
-  let strays = false;
-  for (const [id, node] of Object.entries(record.nodes)) {
-    const elsewhere = nodes[id] && !mine.has(id) ? rootIdOf(doc, id) : null;
-    if (elsewhere) {
-      const there = nodes[id]!.moves ?? 0;
-      const here = node.moves ?? 0;
-      strays = true;
-      if (id !== frame.id && (there > here || (there === here && elsewhere < frame.id))) continue;
+export function composeFrames(doc: CanvasDoc, records: readonly FrameRecord[], skip: (layer: string, frameId: string) => boolean = () => false): CanvasDoc {
+  const placed = new Set(records.map(({ frame }) => frame.id));
+  const nodes: Record<string, LayerNode> = {};
+  const origin = new Map<string, string>();
+  const offer = (node: LayerNode, frameId: string) => {
+    const rival = nodes[node.id];
+    if (rival && node.id !== frameId) {
+      const lead = (node.moves ?? 0) - (rival.moves ?? 0);
+      const from = origin.get(node.id)!;
+      if (from === node.id || lead < 0 || (lead === 0 && from < frameId)) return;
     }
-    const old = nodes[id];
-    incoming[id] = old && sameNode(old, node) ? old : node;
-    if (incoming[id] !== old) changed.push(id);
+    nodes[node.id] = node;
+    origin.set(node.id, frameId);
+  };
+  for (const id in doc.frames) if (!placed.has(id)) for (const layer of subtreeIds(doc.nodes, id)) offer(doc.nodes[layer]!, id);
+  for (const { frame, nodes: layers } of records) for (const layer in layers) if (!skip(layer, frame.id)) offer(layers[layer]!, frame.id);
+
+  const frames = { ...doc.frames };
+  for (const { frame } of records) frames[frame.id] = frame;
+  hangUp(nodes, origin);
+  // Sorted, so that layers which a parent does not list yet are added in the same order everywhere.
+  const sorted = Object.fromEntries(Object.keys(nodes).sort().map((id) => [id, nodes[id]!]));
+  const whole = repairTree({ ...doc, nodes: sorted, frames });
+  // A layer that followed its parent into another artboard has moved too, although no record says so yet.
+  const carried: Record<string, LayerNode> = {};
+  for (const id in whole.frames) {
+    for (const layer of subtreeIds(whole.nodes, id)) if (origin.get(layer) !== id) carried[layer] = { ...whole.nodes[layer]!, moves: (whole.nodes[layer]!.moves ?? 0) + 1 };
   }
-  let removed = false;
-  for (const id of mine) {
-    if (record.nodes[id]) continue;
-    if (keepExtra) strays = true;
-    else {
-      delete nodes[id];
-      removed = true;
-    }
-  }
-  Object.assign(nodes, incoming);
-  const local = doc.frames[frame.id];
-  const samePlace = local && shallowEqual({ ...local, rev: 0 }, { ...frame, rev: 0 });
-  if (local && samePlace && changed.length === 0 && !removed) {
-    return { doc: local.rev >= frame.rev ? doc : { ...doc, frames: { ...doc.frames, [frame.id]: frame } }, changed: [] };
-  }
-  const rev = local ? Math.max(local.rev, frame.rev) + 1 : frame.rev;
-  const pages = doc.pages.map((page) => {
-    const has = page.frameIds.includes(frame.id);
-    if (page.id === frame.pageId) return has ? page : { ...page, frameIds: [...page.frameIds, frame.id] };
-    return has ? { ...page, frameIds: page.frameIds.filter((id) => id !== frame.id) } : page;
-  });
-  if (strays) reattach(nodes, [...Object.keys(doc.frames), frame.id], frame.id);
-  const next = { ...doc, nodes, frames: { ...doc.frames, [frame.id]: { ...frame, rev } }, pages: pages.every((page, i) => page === doc.pages[i]) ? doc.pages : pages };
-  const needsRepair = strays || !doc.pages.some((page) => page.id === frame.pageId);
-  return { doc: needsRepair ? countCarried(doc, repairTree(next), record) : next, changed: changed.length > 0 || removed ? (changed.length > 0 ? changed : [frame.id]) : [frame.id] };
+  return { ...whole, nodes: { ...whole.nodes, ...carried } };
 }
 
 /**
  * Two people can put two boxes into each other, each the other way round. Merged, the two hold one another and hang from no
- * artboard. One of them goes to the top of `frameId`, so that neither is lost.
+ * artboard. One of them goes to the top of the artboard it came from, so that neither is lost. The same holds for a layer
+ * whose parent is gone.
  */
-function reattach(nodes: Record<string, LayerNode>, roots: readonly string[], frameId: string): void {
-  const placed = new Map<string, boolean>();
-  for (const root of roots) placed.set(root, true);
+function hangUp(nodes: Record<string, LayerNode>, origin: ReadonlyMap<string, string>): void {
+  const safe = new Set<string>();
   for (const start of Object.keys(nodes).sort()) {
-    const chain: string[] = [];
+    const chain = new Set<string>();
     let id = start;
-    while (!placed.has(id) && nodes[id] && !chain.includes(id)) {
-      chain.push(id);
-      id = nodes[id]!.parentId ?? "";
+    while (!safe.has(id) && !chain.has(id) && nodes[id]) {
+      chain.add(id);
+      const parentId = nodes[id]!.parentId;
+      if (parentId === null) break;
+      if (!nodes[parentId] || chain.has(parentId)) {
+        nodes[id] = { ...nodes[id]!, parentId: origin.get(id)! };
+        break;
+      }
+      id = parentId;
     }
-    if (!placed.has(id)) {
-      const loose = nodes[id] ? id : chain.at(-1)!;
-      nodes[loose] = { ...nodes[loose]!, parentId: frameId };
-    }
-    for (const item of chain) placed.set(item, true);
+    for (const item of chain) safe.add(item);
   }
 }
 
-/** A layer that followed its parent into another artboard has moved too, although no record says so yet. */
-function countCarried(before: CanvasDoc, after: CanvasDoc, record: FrameRecord): CanvasDoc {
-  const nodes: Record<string, LayerNode> = { ...after.nodes };
-  let carried = false;
+/**
+ * Compares a document with the one that others changed. Layers and artboards that look the same keep their object. An
+ * artboard that looks different gets a `rev` above both versions, so that a number an agent read before never matches it.
+ */
+export function followRemote(before: CanvasDoc, after: CanvasDoc): { doc: CanvasDoc; changed: string[] } {
+  const homes = (doc: CanvasDoc) => new Map(Object.keys(doc.frames).flatMap((id) => subtreeIds(doc.nodes, id).map((layer) => [layer, id] as const)));
+  const was = homes(before);
+  const is = homes(after);
+  const nodes: Record<string, LayerNode> = {};
+  const changed = new Set<string>();
+  const touched = new Set<string>();
   for (const id in after.nodes) {
-    const from = before.nodes[id] ? rootIdOf(before, id) : record.nodes[id] ? record.frame.id : null;
-    const to = rootIdOf(after, id);
-    if (!from || from === to || (record.nodes[id] && to === record.frame.id)) continue;
-    nodes[id] = { ...nodes[id]!, moves: Math.max(before.nodes[id]?.moves ?? 0, record.nodes[id]?.moves ?? 0) + 1 };
-    carried = true;
+    const old = before.nodes[id];
+    if (old && sameNode(old, after.nodes[id]!)) nodes[id] = old;
+    else {
+      nodes[id] = after.nodes[id]!;
+      changed.add(id);
+      touched.add(is.get(id)!);
+    }
+    if (was.has(id) && was.get(id) !== is.get(id)) touched.add(was.get(id)!).add(is.get(id)!);
   }
-  return carried ? { ...after, nodes } : after;
+  for (const id in before.nodes) if (!nodes[id] && was.has(id)) touched.add(was.get(id)!);
+  const frames: Record<string, ArtboardFrame> = {};
+  for (const id in after.frames) {
+    const old = before.frames[id];
+    const now = after.frames[id]!;
+    const moved = !old || !shallowEqual({ ...old, rev: 0 }, { ...now, rev: 0 });
+    if (moved) changed.add(id);
+    if (!old) frames[id] = now;
+    else if (moved || touched.has(id)) frames[id] = { ...now, rev: Math.max(old.rev, now.rev) + 1 };
+    else frames[id] = old.rev >= now.rev ? old : now;
+  }
+  // An artboard from which something only disappeared is pointed out as a whole.
+  const marked = new Set([...changed].map((layer) => is.get(layer)));
+  for (const id of touched) if (frames[id] && !marked.has(id)) changed.add(id);
+  return { doc: { ...after, nodes, frames }, changed: [...changed] };
 }
 
 export function dropFrame(doc: CanvasDoc, frameId: string): CanvasDoc {

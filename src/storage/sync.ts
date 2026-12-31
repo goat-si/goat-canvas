@@ -1,10 +1,10 @@
 import { createDoc } from "../core/pages.ts";
 import { repairTree } from "../core/history.ts";
 import {
-  adoptFrame, COMMENT_PREFIX, CONFLICT_PREFIX, dropFrame, FRAME_PREFIX, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex,
+  COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex,
   serializeComment, serializeFrame, serializeIndex,
 } from "../core/records.ts";
-import { rootIdOf, sameNode, subtreeIds } from "../core/tree.ts";
+import { subtreeIds } from "../core/tree.ts";
 import type { CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "../core/types.ts";
 import { type CanvasStorage, errorCode, type StorageChange } from "./types.ts";
 
@@ -35,14 +35,28 @@ export interface LoadResult {
 interface Slot {
   rev: number;
   value: string | null;
-  /** The record object this value was written from. Another object means unsaved changes. */
+  /** The record object of the document that holds no edit of this client beyond `value`. Another object means unsaved edits. */
   ref: unknown;
-  /** Every layer in the stored value, also those that the document shows in another artboard. */
-  layers?: Readonly<Record<string, LayerNode>>;
-  /** A record the host will not take at all. Tried again only after it changes. */
-  refused?: { readonly ref: unknown; readonly why: string };
+  /** The stored artboard. It can hold layers that the document shows in another artboard. */
+  record?: FrameRecord;
+  refused?: Refusal;
   /** Values whose write had no clear answer. If one turns up in the storage, it is ours. */
   unclear?: readonly string[];
+  /** Where the local version is kept if this conflict takes more than one attempt. */
+  copyKey?: string;
+}
+
+/** Something that cannot be stored now. It is tried again as soon as one of the records it depends on has changed. */
+interface Refusal {
+  readonly why: string;
+  readonly because: readonly (readonly [key: string, record: unknown, guests: string])[];
+}
+
+/** Where each layer is shown, and what each artboard still has to keep for another one. Made once for each question. */
+interface Survey {
+  readonly doc: CanvasDoc;
+  readonly homes: ReadonlyMap<string, string>;
+  readonly guests: ReadonlyMap<string, readonly LayerNode[]>;
 }
 
 const PROBLEMS: Readonly<Record<string, string>> = {
@@ -76,14 +90,8 @@ function mergePageLists(base: readonly CanvasPage[], mine: readonly CanvasPage[]
   return merged.length > 0 ? merged : mine;
 }
 
-/** Whether an artboard looks as it is stored. Stored layers that the document shows in another artboard do not count. */
-function showsStored(doc: CanvasDoc, frameId: string, stored: Readonly<Record<string, LayerNode>>): boolean {
-  const here = new Set(subtreeIds(doc.nodes, frameId));
-  return [...here].every((id) => {
-    const node = stored[id];
-    return node && sameNode(doc.nodes[id]!, { ...node, children: node.children.filter((child) => here.has(child)) });
-  });
-}
+/** The local version of an artboard for a conflict copy: what a person sees, without guests. */
+const serializeOwn = (doc: CanvasDoc, key: string) => serializeFrame(doc, key.slice(FRAME_PREFIX.length));
 
 const byteLength = (text: string) => new TextEncoder().encode(text).length;
 
@@ -97,6 +105,8 @@ export class DocSync {
   private readonly slots = new Map<string, Slot>();
   private readonly unreadable = new Map<string, string[]>();
   private index: IndexRecord | null = null;
+  /** The pages and the name that hold no edit of this client beyond the stored index. */
+  private indexRef: Pick<CanvasDoc, "pages" | "name"> | null = null;
   private chain: Promise<void> = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private writes: number[] = [];
@@ -133,11 +143,12 @@ export class DocSync {
     }
     const base = createDoc();
     let doc: CanvasDoc = { ...base, name: this.index?.name ?? base.name, pages: this.index?.pages ?? [] };
-    const deleted = new Set(this.index?.deletedFrames ?? []);
+    const { deletedFrames = [], deletedAt = {} } = this.index ?? {};
+    const records: FrameRecord[] = [];
     for (const [key, stored] of values) {
       if (!stored || !key.startsWith(FRAME_PREFIX)) continue;
       const id = key.slice(FRAME_PREFIX.length);
-      if (deleted.has(id)) {
+      if (deletedFrames.includes(id) && deletedAt[id] === stored.rev) {
         this.slots.set(key, { rev: stored.rev, value: stored.value, ref: "deleted" });
         continue;
       }
@@ -151,10 +162,11 @@ export class DocSync {
       if (!doc.pages.some((page) => page.id === record.frame.pageId) && !this.index) {
         doc = { ...doc, pages: [...doc.pages, { id: record.frame.pageId, name: `Page ${doc.pages.length + 1}`, frameIds: [] }] };
       }
-      doc = adoptFrame(doc, record).doc;
-      this.slots.set(key, { rev: stored.rev, value: stored.value, ref: null, layers: record.nodes });
+      records.push(record);
+      this.slots.set(key, { rev: stored.rev, value: stored.value, ref: null, record });
     }
     if (doc.pages.length === 0) doc = { ...doc, pages: base.pages };
+    doc = composeFrames(doc, records);
     const comments: Record<string, CanvasComment> = {};
     for (const [key, stored] of values) {
       if (!stored || !key.startsWith(COMMENT_PREFIX)) continue;
@@ -166,9 +178,11 @@ export class DocSync {
       comments[comment.id] = comment;
       this.slots.set(key, { rev: stored.rev, value: stored.value, ref: comment });
     }
-    doc = this.inIndexOrder(repairTree({ ...doc, comments }));
-    for (const id in doc.frames) this.markClean(doc, id);
+    doc = this.inIndexOrder({ ...doc, comments });
+    for (const id in doc.frames) this.markSaved(doc, id);
+    // A damaged page list is written anew. One that is only missing is left to the client that is about to write it.
     if (storedIndex) this.slots.set(INDEX_KEY, { rev: storedIndex.rev, value: this.index ? storedIndex.value : null, ref: null });
+    this.indexRef = storedIndex && !this.index ? null : doc;
     return { doc, empty: false, problems };
   }
 
@@ -230,65 +244,82 @@ export class DocSync {
     this.schedule(RETRY_MS);
   }
 
-  /** The status once nothing is left to do now. Records that were refused stay named until they fit. */
+  /** The status once nothing is left to do now. What was refused stays named until it fits. */
   private report(): void {
-    const doc = this.host.getDoc();
-    const refused = [...this.slots].filter(([key, slot]) => slot.refused && slot.refused.ref === this.recordOf(doc, key)).map(([, slot]) => slot.refused!.why);
-    this.host.onStatus(refused.length > 0 ? { state: "error", detail: refused.join(". ") } : { state: "saved" });
+    const survey = this.survey();
+    const refused = [...this.slots.values()].filter((slot) => slot.refused && this.stillRefused(slot.refused, survey)).map((slot) => slot.refused!.why);
+    this.host.onStatus(refused.length > 0 ? { state: "error", detail: [...new Set(refused)].join(". ") } : { state: "saved" });
   }
 
-  private indexFor(doc: CanvasDoc): IndexRecord {
+  private indexFor(doc: CanvasDoc, { guests } = this.survey(doc)): IndexRecord {
     const pages: CanvasPage[] = doc.pages.map((page) => ({ ...page, frameIds: [...page.frameIds, ...(this.unreadable.get(page.id) ?? [])] }));
-    const deletedFrames = [...this.slots.keys()].filter((key) => key.startsWith(FRAME_PREFIX)).map((key) => key.slice(FRAME_PREFIX.length)).filter((id) => !doc.frames[id]);
-    return { name: doc.name, pages, deletedFrames };
+    // An artboard that keeps the only stored version of a layer is not named yet, or a reload would finish its deletion.
+    const deletedFrames = [...this.slots.keys()].filter((key) => key.startsWith(FRAME_PREFIX) && !guests.has(key)).map((key) => key.slice(FRAME_PREFIX.length)).filter((id) => !doc.frames[id]);
+    return { name: doc.name, pages, deletedFrames, deletedAt: Object.fromEntries(deletedFrames.map((id) => [id, this.slots.get(FRAME_PREFIX + id)!.rev])) };
   }
 
-  private indexNeedsSave(doc: CanvasDoc): boolean {
-    const slot = this.slots.get(INDEX_KEY);
-    if (!slot?.value) return true;
-    const stored = this.index;
-    const next = this.indexFor(doc);
-    return !stored || serializeIndex({ ...stored, deletedFrames: [] }) !== serializeIndex({ ...next, deletedFrames: [] }) || next.deletedFrames.some((id) => !stored.deletedFrames.includes(id));
+  private indexNeedsSave(survey: Survey): boolean {
+    const { doc } = survey;
+    const next = this.indexFor(doc, survey);
+    if (this.index && next.deletedFrames.some((id) => this.index!.deletedAt?.[id] !== next.deletedAt![id])) return true;
+    if (this.indexRef?.pages === doc.pages && this.indexRef.name === doc.name) return false;
+    const list = ({ name, pages }: IndexRecord) => serializeIndex({ name, pages, deletedFrames: [] });
+    return !this.index || list(this.index) !== list(next);
   }
 
-  /** Keys whose stored value is behind the document, in the order in which they must be written. */
-  private pending(): string[] {
-    const doc = this.host.getDoc();
-    const waits = (key: string, record: unknown) => {
-      const slot = this.slots.get(key);
-      if (slot?.refused && slot.refused.ref === record) return false;
-      // A stored layer that the document shows nowhere was deleted while it was stored in two artboards.
-      return slot?.ref !== record || Object.keys(slot?.layers ?? {}).some((layer) => !doc.nodes[layer]);
-    };
-    const frames = Object.keys(doc.frames).filter((id) => waits(FRAME_PREFIX + id, doc.frames[id]));
-    // A layer that moved to another artboard is written there first, so that it is never missing from both.
-    const gains = (id: string) => frames.some((other) => {
-      const layers = other !== id && this.slots.get(FRAME_PREFIX + other)?.layers;
-      return layers && subtreeIds(doc.nodes, id).some((layer) => layers[layer]);
+  private survey(doc = this.host.getDoc()): Survey {
+    const homes = new Map<string, string>();
+    for (const id in doc.frames) for (const layer of subtreeIds(doc.nodes, id)) homes.set(layer, id);
+    const guests = new Map<string, LayerNode[]>();
+    for (const [key, { record }] of this.slots) {
+      if (!record) continue;
+      for (const layer in record.nodes) {
+        const home = homes.get(layer);
+        // Stored here, shown in another artboard, and not stored there yet: until then this is the only stored version.
+        if (home && home !== record.frame.id && !this.slots.get(FRAME_PREFIX + home)?.record?.nodes[layer]) guests.set(key, [...(guests.get(key) ?? []), record.nodes[layer]!]);
+      }
+    }
+    return { doc, homes, guests };
+  }
+
+  private dependsOn(key: string, { doc, guests }: Survey): Refusal["because"][number] {
+    return [key, this.recordOf(doc, key), (guests.get(key) ?? []).map((node) => node.id).join()];
+  }
+  private stillRefused({ because }: Refusal, survey: Survey): boolean {
+    return because.every(([key, record, guests]) => {
+      const now = this.dependsOn(key, survey);
+      return now[1] === record && now[2] === guests;
     });
-    frames.sort((a, b) => Number(gains(b)) - Number(gains(a)));
-    const deletes = [...this.slots.keys()].filter((key) => key !== INDEX_KEY && !this.recordOf(doc, key));
-    // Deleting makes room, so it comes first, unless a layer of the artboard still waits to be stored elsewhere.
-    const free = deletes.filter((key) => this.guestsOf(doc, key).length === 0);
-    return [
-      ...(this.indexNeedsSave(doc) ? [INDEX_KEY] : []),
-      ...free,
-      ...frames.map((id) => FRAME_PREFIX + id),
-      ...Object.keys(doc.comments).filter((id) => waits(COMMENT_PREFIX + id, doc.comments[id])).map((id) => COMMENT_PREFIX + id),
-      ...deletes.filter((key) => !free.includes(key)),
-    ];
   }
 
-  /** Stored layers of this artboard that the document shows in another one whose stored value does not hold them yet. */
-  private guestsOf(doc: CanvasDoc, key: string): LayerNode[] {
-    const slot = this.slots.get(key);
-    if (!slot?.layers || !slot.value) return [];
-    const id = key.slice(FRAME_PREFIX.length);
-    const { layers } = slot;
-    return Object.keys(layers).filter((layer) => {
-      const home = doc.nodes[layer] ? rootIdOf(doc, layer) : null;
-      return home && home !== id && !this.slots.get(FRAME_PREFIX + home)?.layers?.[layer];
-    }).map((layer) => layers[layer]!);
+  /**
+   * Keys that hold an edit of this client which is not stored, in the order in which they must be written. What only looks
+   * different because of a merge is not written: every other client comes to the same picture from the same records.
+   */
+  private pending(survey = this.survey()): string[] {
+    const { doc, homes, guests } = survey;
+    const open = (key: string) => {
+      const refused = this.slots.get(key)?.refused;
+      return !refused || !this.stillRefused(refused, survey);
+    };
+    const edited = new Set<string>();
+    for (const id in doc.frames) {
+      const slot = this.slots.get(FRAME_PREFIX + id);
+      // A stored layer that the document shows nowhere was deleted here while it was stored in two artboards.
+      if (slot?.ref !== doc.frames[id] || Object.keys(slot?.record?.nodes ?? {}).some((layer) => !homes.has(layer))) edited.add(id);
+    }
+    const deletes = [...this.slots.keys()].filter((key) => key !== INDEX_KEY && !this.recordOf(doc, key));
+    // Before an artboard is written or deleted, the layers it would let go of need their new artboard stored.
+    const first = new Set<string>();
+    for (const key of [...deletes, ...[...edited].map((id) => FRAME_PREFIX + id)]) for (const node of guests.get(key) ?? []) first.add(homes.get(node.id)!);
+    const frames = [...first, ...[...edited].filter((id) => !first.has(id))].map((id) => FRAME_PREFIX + id);
+    const comments = Object.keys(doc.comments).map((id) => COMMENT_PREFIX + id).filter((key) => this.slots.get(key)?.ref !== this.recordOf(doc, key));
+    return [
+      ...(this.indexNeedsSave(survey) ? [INDEX_KEY] : []),
+      // Deleting makes room, so it comes first. An artboard with guests waits. Once they are stored it has none.
+      ...deletes.filter((key) => !guests.has(key)),
+      ...[...frames, ...comments].filter(open),
+    ];
   }
 
   private recordOf(doc: CanvasDoc, key: string): unknown {
@@ -297,19 +328,17 @@ export class DocSync {
     return doc.pages;
   }
 
-  private valueOf(doc: CanvasDoc, key: string): string | null {
-    if (key === INDEX_KEY) return serializeIndex(this.indexFor(doc));
-    if (key.startsWith(FRAME_PREFIX)) return serializeFrame(doc, key.slice(FRAME_PREFIX.length));
+  private valueOf(doc: CanvasDoc, key: string, survey = this.survey(doc)): string | null {
+    if (key === INDEX_KEY) return serializeIndex(this.indexFor(doc, survey));
+    if (key.startsWith(FRAME_PREFIX)) return serializeFrame(doc, key.slice(FRAME_PREFIX.length), survey.guests.get(key));
     const comment = doc.comments[key.slice(COMMENT_PREFIX.length)];
     return comment ? serializeComment(comment) : null;
   }
 
-  /** Notes that the document shows this artboard as it is stored, unless a merge has put a layer in it that is not stored there. */
-  private markClean(doc: CanvasDoc, id: string): void {
-    const key = FRAME_PREFIX + id;
-    const slot = this.slots.get(key);
-    if (!slot) return;
-    this.slots.set(key, { ...slot, ref: showsStored(doc, id, slot.layers ?? {}) ? doc.frames[id] : null });
+  /** Notes that this artboard holds no edit of this client that is not stored. */
+  private markSaved(doc: CanvasDoc, id: string): void {
+    const slot = this.slots.get(FRAME_PREFIX + id);
+    if (slot) slot.ref = doc.frames[id];
   }
 
   private waitForBudget(): number {
@@ -330,11 +359,10 @@ export class DocSync {
 
   private async save(): Promise<void> {
     const full = new Set<string>();
-    const boarded = new Set<string>();
     let problem: unknown = null;
     for (let guard = 0; guard < 2000; guard += 1) {
-      // An artboard that was stored with guests waits until their new artboard is stored too.
-      const key = this.pending().find((item) => !full.has(item) && !(boarded.has(item) && this.guestsOf(this.host.getDoc(), item).length > 0));
+      const survey = this.survey();
+      const key = this.pending(survey).find((item) => !full.has(item));
       if (!key) break;
       const delay = this.waitForBudget();
       if (delay > 0) {
@@ -343,28 +371,20 @@ export class DocSync {
         return;
       }
       this.host.onStatus({ state: "saving" });
-      const doc = this.host.getDoc();
-      const isFrame = key.startsWith(FRAME_PREFIX);
-      const guests = isFrame ? this.guestsOf(doc, key) : [];
-      const value = guests.length > 0 ? serializeFrame(doc, key.slice(FRAME_PREFIX.length), guests) : this.valueOf(doc, key);
-      // With guests on board this is not the final version, so the artboard is written once more afterwards.
-      const ref = guests.length > 0 ? null : this.recordOf(doc, key);
+      const { doc } = survey;
+      const ref = this.recordOf(doc, key);
+      const value = this.valueOf(doc, key, survey);
       const slot = this.slots.get(key) ?? { rev: 0, value: null, ref: null };
-      const refuse = () => {
-        const name = isFrame ? doc.nodes[key.slice(FRAME_PREFIX.length)]?.name ?? "An artboard" : "A comment";
-        this.slots.set(key, { ...slot, refused: { ref: this.recordOf(doc, key), why: `"${name}" ${PROBLEMS.value_too_large}` } });
-      };
       if (value !== null && byteLength(value) > this.storage.maxValueBytes) {
-        refuse();
+        this.refuse(key, survey);
         continue;
       }
       try {
-        this.settleSlot(key, value, await this.write(key, value, slot.rev), ref);
-        if (guests.length > 0) boarded.add(key);
+        this.settleSlot(key, value, await this.write(key, value, slot.rev), ref, doc);
       } catch (error) {
         const code = errorCode(error);
-        if (code === "conflict") await this.conflict(doc, key, value, ref);
-        else if (code === "value_too_large") refuse();
+        if (code === "conflict") await this.conflict(survey, key, value, ref);
+        else if (code === "value_too_large") this.refuse(key, survey);
         else {
           if (value !== null) this.slots.set(key, { ...slot, unclear: [...(slot.unclear ?? []), value].slice(-4) });
           if (!FULL.has(code)) throw error;
@@ -374,30 +394,49 @@ export class DocSync {
       }
     }
     if (problem) this.fail(problem);
-    else this.report();
+    else {
+      this.recompose();
+      this.report();
+    }
   }
 
-  private settleSlot(key: string, value: string | null, rev: number, ref: unknown): void {
+  /** Sets `key` aside until it, or one of the other records that are in the way, changes. */
+  private refuse(key: string, survey: Survey, why = this.tooLarge(survey.doc, key), others: readonly string[] = []): void {
+    const slot = this.slots.get(key) ?? { rev: 0, value: null, ref: null };
+    this.slots.set(key, { ...slot, refused: { why, because: [key, ...others].map((item) => this.dependsOn(item, survey)) } });
+  }
+  private nameOf(doc: CanvasDoc, key: string): string {
+    return key.startsWith(FRAME_PREFIX) ? doc.nodes[key.slice(FRAME_PREFIX.length)]?.name ?? "An artboard" : "A comment";
+  }
+  private tooLarge(doc: CanvasDoc, key: string): string {
+    return `"${this.nameOf(doc, key)}" ${PROBLEMS.value_too_large}`;
+  }
+
+  private settleSlot(key: string, value: string | null, rev: number, ref: unknown, doc: CanvasDoc | null): void {
     if (value === null) {
       this.slots.delete(key);
       return;
     }
-    if (key === INDEX_KEY) this.index = parseIndex(value);
-    const layers = key.startsWith(FRAME_PREFIX) ? parseFrame(value)?.nodes : undefined;
-    this.slots.set(key, { rev, value, ref, ...(layers ? { layers } : {}) });
+    if (key === INDEX_KEY) {
+      this.index = parseIndex(value);
+      if (doc) this.indexRef = doc;
+    }
+    const record = key.startsWith(FRAME_PREFIX) ? parseFrame(value) : null;
+    this.slots.set(key, { rev, value, ref, ...(record ? { record } : {}) });
   }
 
-  /** Someone else wrote `key` first. `doc` is the document that `mine` was made from. */
-  private async conflict(doc: CanvasDoc, key: string, mine: string | null, ref: unknown): Promise<void> {
+  /** Someone else wrote `key` first. `survey` is of the document that `mine` was made from. */
+  private async conflict(survey: Survey, key: string, mine: string | null, ref: unknown): Promise<void> {
+    const { doc } = survey;
     const remote = await withTimeout(this.storage.getWithRev(key));
     const theirs = remote?.value ?? null;
     if (theirs === mine) {
-      this.settleSlot(key, mine, remote?.rev ?? 0, ref);
+      this.settleSlot(key, mine, remote?.rev ?? 0, ref, doc);
       return;
     }
     if (remote && this.slots.get(key)?.unclear?.includes(remote.value)) {
       // An earlier write of ours did land. The newer version goes on top of it.
-      this.settleSlot(key, remote.value, remote.rev, null);
+      this.settleSlot(key, remote.value, remote.rev, null, null);
       return;
     }
     if (mine === null) {
@@ -414,30 +453,42 @@ export class DocSync {
     // Layers that came from another artboard go back there, because the version that held them here is set aside. What
     // else changed in that artboard is set aside with it.
     const layers = new Set(subtreeIds(doc.nodes, frameId));
-    const sources = [...this.slots].filter(([other, slot]) => other !== key && slot.value && slot.layers && slot.ref !== this.recordOf(doc, other) && Object.keys(slot.layers).some((layer) => layers.has(layer)));
-    const copies = [key, ...sources.map(([source]) => source)].map((other) => ({ other, copyKey: `${CONFLICT_PREFIX}${other}/${Date.now()}`, value: null as string | null }));
+    const sources = [...this.slots].filter(([other, slot]) => other !== key && slot.record && slot.ref !== this.recordOf(doc, other) && Object.keys(slot.record.nodes).some((layer) => layers.has(layer))).map(([other]) => other);
+    const copies = [key, ...sources].map((other) => ({ other, copyKey: this.copyKeyOf(other), value: undefined as string | null | undefined }));
     // The person may go on editing while the copies are written. Nothing is set aside before every copy is up to date.
-    for (let behind = copies; behind.length > 0; ) {
-      for (const copy of behind) {
-        const latest = this.valueOf(this.host.getDoc(), copy.other);
-        if (latest !== null) await this.write(copy.copyKey, latest, undefined);
-        copy.value = latest;
+    for (;;) {
+      const now = this.survey();
+      const latest = copies.map((copy) => ({ copy, value: serializeOwn(now.doc, copy.other) }));
+      const large = latest.filter(({ value }) => value !== null && byteLength(value) > this.storage.maxValueBytes);
+      if (large.length > 0) {
+        this.refuse(key, now, `"${this.nameOf(now.doc, key)}" was also changed somewhere else. To keep both versions, ${large.map(({ copy }) => `"${this.nameOf(now.doc, copy.other)}"`).join(" and ")} must become smaller first`, sources);
+        return;
       }
-      behind = copies.filter((copy) => this.valueOf(this.host.getDoc(), copy.other) !== copy.value);
+      const behind = latest.filter(({ copy, value }) => value !== copy.value);
+      if (behind.length === 0) break;
+      for (const { copy, value } of behind) {
+        try {
+          if (value !== null) await this.write(copy.copyKey, value, undefined);
+        } catch (error) {
+          if (errorCode(error) !== "value_too_large") throw error;
+          this.refuse(key, now, this.tooLarge(now.doc, copy.other), sources);
+          return;
+        }
+        copy.value = value;
+      }
     }
-    const names = this.host.getDoc().nodes;
-    const notices = copies.filter((copy) => copy.value !== null).map(({ other, copyKey }): ConflictNotice => {
-      const id = other.slice(FRAME_PREFIX.length);
-      return { frameId: id, name: names[id]?.name ?? "Artboard", copyKey };
-    });
-    this.take(key, theirs, remote?.rev ?? 0);
-    const taken = new Set([frameId]);
-    for (const [other, slot] of sources) {
-      this.take(other, slot.value, slot.rev, taken);
-      taken.add(other.slice(FRAME_PREFIX.length));
-    }
+    const now = this.host.getDoc();
+    const notices = copies.filter((copy) => copy.value !== null).map(({ other, copyKey }): ConflictNotice => ({ frameId: other.slice(FRAME_PREFIX.length), name: this.nameOf(now, other), copyKey }));
+    this.takeFrames([{ key, value: theirs, rev: remote?.rev ?? 0 }, ...sources.map((other) => ({ key: other, value: this.slots.get(other)!.value, rev: this.slots.get(other)!.rev }))]);
     for (const notice of notices) this.host.onConflict(notice);
     await this.pruneCopies();
+  }
+
+  private copyKeyOf(key: string): string {
+    const slot = this.slots.get(key) ?? { rev: 0, value: null, ref: null };
+    const copyKey = slot.copyKey ?? `${CONFLICT_PREFIX}${key}/${Date.now()}`;
+    this.slots.set(key, { ...slot, copyKey });
+    return copyKey;
   }
 
   /** Page names, order and comment threads merge without loss, so they need no conflict copy. */
@@ -446,10 +497,11 @@ export class DocSync {
     if (key === INDEX_KEY) {
       const theirs = remote ? parseIndex(remote) : null;
       if (theirs) {
-        const pages = mergePageLists(this.index?.pages ?? [], doc.pages, theirs.pages);
-        const name = this.index && doc.name !== this.index.name ? doc.name : theirs.name;
+        const edited = this.indexNeedsSave(this.survey(doc));
+        const pages = edited ? mergePageLists(this.index?.pages ?? [], doc.pages, theirs.pages) : theirs.pages;
+        const name = edited && this.index && doc.name !== this.index.name ? doc.name : theirs.name;
         this.index = theirs;
-        this.adoptPages({ ...doc, name, pages });
+        this.adoptPages({ ...doc, name, pages }, !edited);
       }
       this.slots.set(key, { rev, value: remote, ref: null });
       return;
@@ -492,7 +544,7 @@ export class DocSync {
     }
     const doc = this.host.getDoc();
     const local = this.recordOf(doc, key);
-    const dirty = key === INDEX_KEY ? this.indexNeedsSave(doc) : slot ? slot.ref !== local : local !== undefined;
+    const dirty = key === INDEX_KEY ? this.indexNeedsSave(this.survey(doc)) : slot ? slot.ref !== local : local !== undefined;
     if (dirty && this.storage.optimistic) {
       // Unsaved edits: the pending save meets the conflict path, which keeps both versions.
       if (this.pending().includes(key)) this.schedule(0);
@@ -511,15 +563,15 @@ export class DocSync {
     if (stored) this.mergeRecord(INDEX_KEY, stored.value, stored.rev);
   }
 
-  /** Puts a stored value into the document and marks it as saved. `taken` names artboards that the same step has just put in. */
-  private take(key: string, value: string | null, rev: number, taken: ReadonlySet<string> = new Set()): void {
+  /** Puts a stored value into the document and marks it as saved. */
+  private take(key: string, value: string | null, rev: number): void {
     const doc = this.host.getDoc();
     if (key === INDEX_KEY) {
       const index = value ? parseIndex(value) : null;
       if (!index) return;
       this.index = index;
       this.slots.set(key, { rev, value, ref: null });
-      this.adoptPages({ ...doc, name: index.name, pages: index.pages });
+      this.adoptPages({ ...doc, name: index.name, pages: index.pages }, true);
       return;
     }
     if (key.startsWith(COMMENT_PREFIX)) {
@@ -531,73 +583,79 @@ export class DocSync {
       this.host.adopt({ ...doc, comments: comment ? { ...comments, [id]: comment } : comments }, []);
       return;
     }
-    const id = key.slice(FRAME_PREFIX.length);
-    const clean = new Set([...this.cleanFrames(doc), ...taken]);
-    if (value === null) {
-      this.slots.delete(key);
-      const { doc: next, changed } = this.bringBack(doc, dropFrame(doc, id), key, clean);
-      this.host.adopt(next, changed);
-      return;
-    }
-    const record = parseFrame(value);
-    if (!record || record.frame.id !== id) {
+    this.takeFrames([{ key, value, rev }]);
+  }
+
+  /** Shows these stored artboards. Edits of this client to them must be stored or copied before. */
+  private takeFrames(entries: readonly { readonly key: string; readonly value: string | null; readonly rev: number }[]): void {
+    let doc = this.host.getDoc();
+    const taken = new Set<string>();
+    for (const { key, value, rev } of entries) {
+      const id = key.slice(FRAME_PREFIX.length);
       const slot = this.slots.get(key);
-      const why = "Another writer stored an artboard that cannot be read. Your version is kept on screen";
-      if (slot) this.slots.set(key, { ...slot, refused: { ref: doc.frames[id], why } });
-      this.host.onStatus({ state: "error", detail: why });
+      if (value === null) {
+        this.slots.delete(key);
+        doc = dropFrame(doc, id);
+        continue;
+      }
+      const record = parseFrame(value);
+      if (!record || record.frame.id !== id) {
+        const why = "Another writer stored an artboard that cannot be read. Your version is kept on screen";
+        if (slot) this.refuse(key, this.survey(), why);
+        this.host.onStatus({ state: "error", detail: why });
+        continue;
+      }
+      this.slots.set(key, { rev, value, ref: doc.frames[id] ?? null, record });
+      taken.add(id);
+    }
+    this.compose(doc, taken);
+  }
+
+  /** Builds every artboard without local edits anew from what is stored. `taken` names those that were just read. */
+  private compose(doc: CanvasDoc, taken: ReadonlySet<string>): void {
+    const before = this.host.getDoc();
+    const records = [...this.slots.values()].filter(({ ref, record }) => record && (taken.has(record.frame.id) || (doc.frames[record.frame.id] && ref === doc.frames[record.frame.id]))).map(({ record }) => record!);
+    // A layer of another artboard that the document does not show was deleted here, and that is still to be stored.
+    const next = composeFrames(doc, records, (layer, frameId) => !taken.has(frameId) && !before.nodes[layer]);
+    const { doc: followed, changed } = followRemote(before, this.inIndexOrder(next));
+    const stored = new Set([...this.slots.values()].flatMap(({ record }) => Object.keys(record?.nodes ?? {})));
+    for (const { frame } of records) {
+      // A new layer of this client can be carried here by its parent. It is stored nowhere, so this artboard has to be saved.
+      if (subtreeIds(followed.nodes, frame.id).every((layer) => stored.has(layer))) this.markSaved(followed, frame.id);
+      else this.slots.get(FRAME_PREFIX + frame.id)!.ref = null;
+    }
+    if (taken.size === 0 && changed.length === 0 && doc === before && Object.keys(followed.nodes).length === Object.keys(before.nodes).length) {
+      for (const { frame } of records) this.markSaved(before, frame.id);
       return;
     }
-    this.slots.set(key, { rev, value, ref: null, layers: record.nodes });
-    const adopted = adoptFrame(doc, record);
-    const back = this.bringBack(doc, adopted.doc, key, clean);
-    const changed = [...adopted.changed, ...back.changed];
-    let next = back.doc;
-    next = this.inIndexOrder(next);
-    this.markClean(next, id);
-    // Artboards that only gave or got a layer because of this change match their stored version as well.
-    for (const other of clean) if (next.frames[other]) this.markClean(next, other);
-    this.host.adopt(next, [...new Set(changed)]);
+    if (this.indexRef?.pages === before.pages) this.indexRef = followed;
+    this.host.adopt(followed, changed);
   }
 
   /**
-   * A layer on its way between artboards is stored in both for a while and shown in one: where its `moves` is higher. The
-   * notices can come in another order than the writes, so after each change the other stored versions are asked again.
+   * Once everything is stored, the document is what the stored records say. Where a layer is stored in two artboards, a
+   * series of merges can have led to a slightly different picture than reading all records at once.
    */
-  private bringBack(before: CanvasDoc, after: CanvasDoc, key: string, clean: ReadonlySet<string>): { doc: CanvasDoc; changed: string[] } {
-    let doc = after;
-    const changed: string[] = [];
-    for (const [other, slot] of [...this.slots]) {
-      const home = other.slice(FRAME_PREFIX.length);
-      if (other === key || !slot.value || !slot.layers || !clean.has(home) || !doc.frames[home]) continue;
-      const belongsHere = Object.values(slot.layers).some((stored) => {
-        const shown = doc.nodes[stored.id];
-        if (!shown) return before.nodes[stored.id] !== undefined;
-        const lead = (stored.moves ?? 0) - (shown.moves ?? 0);
-        const place = lead < 0 ? null : rootIdOf(doc, stored.id);
-        return place !== null && place !== home && (lead > 0 || home < place);
-      });
-      const stored = belongsHere ? parseFrame(slot.value) : null;
-      if (!stored) continue;
-      const again = adoptFrame(doc, stored, true);
-      doc = again.doc;
-      changed.push(...again.changed);
-      this.markClean(doc, home);
-    }
-    return { doc, changed };
+  private recompose(): void {
+    const { doc, homes } = this.survey();
+    const doubled = [...this.slots.values()].some(({ ref, record }) => record && ref === doc.frames[record.frame.id] && Object.keys(record.nodes).some((layer) => homes.get(layer) !== record.frame.id));
+    if (doubled && this.pending().length === 0) this.compose(doc, new Set());
   }
 
-  private cleanFrames(doc: CanvasDoc): Set<string> {
-    return new Set(Object.keys(doc.frames).filter((id) => this.slots.get(FRAME_PREFIX + id)?.ref === doc.frames[id]));
+  private cleanFrames(doc: CanvasDoc): string[] {
+    return Object.keys(doc.frames).filter((id) => this.slots.get(FRAME_PREFIX + id)?.ref === doc.frames[id]);
   }
 
   /**
    * Takes over a page list. An artboard whose page is gone moves to the first page until its own change arrives, and does
-   * not count as changed because of that. It may still come back, so the list alone never deletes it.
+   * not count as changed because of that. It may still come back, so the list alone never deletes it. `asStored` says that
+   * the list holds no edit of this client.
    */
-  private adoptPages(doc: CanvasDoc): void {
+  private adoptPages(doc: CanvasDoc, asStored: boolean): void {
     const clean = this.cleanFrames(doc);
     const next = this.inIndexOrder(repairTree(doc));
-    for (const id of clean) if (next.frames[id]) this.markClean(next, id);
+    for (const id of clean) this.markSaved(next, id);
+    if (asStored) this.indexRef = next;
     this.host.adopt(next, []);
   }
 

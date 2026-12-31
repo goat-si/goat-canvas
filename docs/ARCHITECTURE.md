@@ -72,13 +72,20 @@ another. Its rules:
 - On `Error("conflict")` the local artboard is stored under `conflict/<key>/<ts>` first. Only then the remote one is taken over
   and a notice offers to restore the copy. Page lists and comment threads merge without loss, so they need no copy.
 - A write whose answer was lost is remembered. If its value turns up in the storage, it is ours and not a conflict.
+- Merging never makes anything unsaved, only an edit on this client does. What the document shows follows from the stored
+  records alone (`composeFrames`), whatever the order in which they arrive. A client that only watches writes nothing.
 - A layer that changes its artboard counts it in `moves`. Two keys cannot be written at once, so the new artboard is stored
-  first. While both hold the layer, the higher number is its place. If two artboards swap layers, the first one stored keeps
-  the leaving layer on board until the other is stored.
+  first. While both hold the layer, it is shown where the number is higher. If the new artboard cannot be stored, the old one
+  keeps the layer on board and is not deleted either.
+- What the storage refuses is set aside with its reason, and tried again when a record it depends on changes. This also holds
+  for a conflict whose local version is too large for a copy. Everything else goes on being saved.
+- The page list names an artboard that is being deleted with its revision. If an edit brings the artboard back, its newer
+  revision protects it.
 - A notice about a change stays queued until its revision was read, also while unsaved edits stand in the way.
 - Saves are coalesced and stay below the host's budget of 30 writes a minute. Deletes come first, because they make room.
 
-`tests/storage/sync.random.test.ts` plays three people with late and lost answers against these rules.
+`tests/storage/sync.random.test.ts` plays three people and a watcher with late and lost answers, with and without a
+size limit, against these rules. `SYNC_SEEDS=2000 pnpm exec vitest run tests/storage/sync.random.test.ts` looks wider.
 
 | Environment | Adapter |
 |---|---|

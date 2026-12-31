@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyLayerPatches } from "../../src/core/patch.ts";
 import type { CanvasDoc, LayerPatchOp } from "../../src/core/types.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
-import { DocSync } from "../../src/storage/sync.ts";
+import { DocSync, type SaveStatus } from "../../src/storage/sync.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
 import { sampleDoc, treeProblems } from "../helpers.ts";
 
@@ -40,17 +40,42 @@ const content = (doc: CanvasDoc) => ({
   nodes: Object.fromEntries(Object.entries(doc.nodes).sort(([a], [b]) => (a < b ? -1 : 1))),
 });
 
-it.each(Array.from({ length: 40 }, (_, i) => i + 1))("three people, late and lost answers, no layer lost (seed %i)", async (seed) => {
+interface Client {
+  doc: CanvasDoc;
+  sync: DocSync;
+  status: SaveStatus;
+}
+/** `limit` is the largest value the storage takes, as GOAT has one. Without it everything fits. */
+interface Case {
+  readonly seed: number;
+  readonly limit: number;
+}
+
+const SEEDS = Number(process.env.SYNC_SEEDS ?? 40);
+const CASES: Case[] = Array.from({ length: SEEDS }, (_, i) => [{ seed: i + 1, limit: Number.POSITIVE_INFINITY }, { seed: i + 1, limit: 30_000 }]).flat();
+const image = (size: number) => `data:image/png;base64,${"iVBO".repeat(size / 4)}`;
+
+it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, limit $limit)", async ({ seed, limit }) => {
   const random = generator(seed * 7919);
   const cells = new MemoryCells();
   let calm = false;
+  let writes = 0;
+  const watcherWrites: string[] = [];
   // Old conflict copies are pruned on purpose, so every copy ever written counts here.
   const copies: string[] = [];
-  cells.listeners.add(({ key, op }) => op === "set" && key.startsWith("conflict/") && copies.push(cells.cells.get(key)!.value!));
-  const open = async (name: string) => {
-    const client = { doc: sampleDoc(), sync: null as unknown as DocSync };
-    client.sync = new DocSync(unreliable(memoryStorage(cells, name), random, () => calm), {
-      getDoc: () => client.doc, adopt: (doc) => void (client.doc = doc), onStatus: () => {}, onConflict: () => {},
+  cells.listeners.add(({ key, op, source }) => {
+    writes += 1;
+    if (source === "watcher") watcherWrites.push(key);
+    if (op === "set" && key.startsWith("conflict/")) copies.push(cells.cells.get(key)!.value!);
+  });
+  const limited = (storage: CanvasStorage): CanvasStorage => ({
+    ...storage, maxValueBytes: limit,
+    set: (key, value, options) => (value.length > limit ? Promise.reject(new Error("value_too_large")) : storage.set(key, value, options)),
+  });
+  const open = async (name: string): Promise<Client> => {
+    const client: Client = { doc: sampleDoc(), sync: null as unknown as DocSync, status: { state: "saved" } };
+    client.sync = new DocSync(unreliable(limited(memoryStorage(cells, name)), random, () => calm), {
+      getDoc: () => client.doc, adopt: (doc) => void (client.doc = doc), onStatus: (status) => void (client.status = status), onConflict: () => {},
     });
     const loading = client.sync.load();
     await vi.advanceTimersByTimeAsync(2000);
@@ -60,25 +85,33 @@ it.each(Array.from({ length: 40 }, (_, i) => i + 1))("three people, late and los
     await vi.advanceTimersByTimeAsync(3000);
     return client;
   };
-  const clients = [await open("one"), await open("two"), await open("three")];
+  const people = [await open("one"), await open("two"), await open("three")];
+  const watcher = await open("watcher");
   const inserted = new Set(Object.keys(sampleDoc().nodes));
   const deleted = new Set<string>();
+  const pictures = new Set<string>();
+  let edits = 0;
+  writes = 0;
   for (let i = 0; i < 60; i += 1) {
-    const client = clients[random(3)]!;
+    const client = people[random(3)]!;
     const ids = Object.keys(client.doc.nodes);
     const pick = () => ids[random(ids.length)]!;
     const id = `n${seed}-${i}`;
+    const src = image((random(3) + 1) * 8000);
     const ops: LayerPatchOp[] = [
       { op: "insert", parentId: pick(), node: { id, tag: "div" } }, { op: "move", nodeId: pick(), parentId: pick(), index: random(3) }, { op: "move", nodeId: pick(), parentId: pick() },
       { op: "rename", nodeId: pick(), name: `Name ${i}` }, { op: "insert", parentId: "page-1", node: { id, tag: "div" } }, { op: "delete", nodeId: pick() },
+      { op: "insert", parentId: pick(), node: { id, tag: "img", attrs: { src } } },
     ];
-    const op = ops[random(random(4) === 0 ? 6 : 4)]!;
+    const op = ops[random(5) === 0 ? 6 : random(random(4) === 0 ? 6 : 4)]!;
     try {
       const { doc } = applyLayerPatches(client.doc, [op]);
       if (op.op === "insert") inserted.add(id);
+      if (doc.nodes[id]?.tag === "img") pictures.add(src);
       for (const old in client.doc.nodes) if (!doc.nodes[old]) deleted.add(old);
       client.doc = doc;
       client.sync.noteChange();
+      edits += 1;
     } catch {
       continue;
     }
@@ -86,13 +119,25 @@ it.each(Array.from({ length: 40 }, (_, i) => i + 1))("three people, late and los
   }
   calm = true;
   await vi.advanceTimersByTimeAsync(120_000);
+  const settled = writes;
+  await vi.advanceTimersByTimeAsync(180_000);
+  expect(writes - settled, "writes although nobody edits").toBe(0);
+  expect(watcherWrites, "writes by the client that only watches").toEqual([]);
+  expect(settled, `writes for ${edits} edits`).toBeLessThan(edits * 6);
+
   const fresh = await open("fresh");
-  await vi.advanceTimersByTimeAsync(30_000);
-  const stored = [...copies, ...[...cells.cells.values()].map((cell) => cell.value ?? "")].join("\n");
-  const missing = [...inserted].filter((id) => !deleted.has(id) && !stored.includes(`"id":"${id}"`));
-  expect(missing, "layers in neither an artboard nor a conflict copy").toEqual([]);
-  for (const { doc } of [...clients, fresh]) {
+  const everyone = [...people, watcher, fresh];
+  // What does not fit into the storage must at least still be on the screen of the person who made it.
+  const kept = [...copies, ...[...cells.cells.values()].map((cell) => cell.value ?? ""), ...people.map(({ doc }) => JSON.stringify(Object.values(doc.nodes)))].join("\n");
+  expect([...inserted].filter((id) => !deleted.has(id) && !kept.includes(`"id":"${id}"`)), "lost layers").toEqual([]);
+  for (const { doc } of everyone) {
     expect(treeProblems(doc)).toEqual([]);
-    expect(content(doc)).toEqual(content(fresh.doc));
+    for (const node of Object.values(doc.nodes)) if (node.attrs.src) expect(pictures.has(node.attrs.src), "a picture is whole").toBe(true);
+  }
+  const refusedBy = people.filter(({ status }) => status.state === "error");
+  if (limit === Number.POSITIVE_INFINITY) expect(refusedBy).toEqual([]);
+  for (const client of everyone) {
+    if (!refusedBy.includes(client)) expect(client.status).toEqual({ state: "saved" });
+    if (refusedBy.length === 0) expect(content(client.doc)).toEqual(content(fresh.doc));
   }
 });

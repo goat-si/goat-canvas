@@ -127,7 +127,7 @@ describe("DocSync", () => {
     const cells = new MemoryCells();
     await new Client(cells, "one").open(sampleDoc());
     const index = JSON.parse(cells.cells.get("canvas/index")!.value!);
-    cells.cells.set("canvas/index", { rev: 9, value: JSON.stringify({ ...index, deletedFrames: ["side"] }) });
+    cells.cells.set("canvas/index", { rev: 9, value: JSON.stringify({ ...index, deletedFrames: ["side"], deletedAt: { side: cells.cells.get("canvas/frame/side")!.rev } }) });
     cells.cells.set("canvas/frame/hero", { rev: 5, value: "{broken" });
     const client = new Client(cells, "two");
     const { problems, doc } = await client.sync.load();
@@ -339,5 +339,126 @@ describe("DocSync", () => {
     expect(two.doc.pages).toHaveLength(1);
     expect(two.conflicts).toEqual([]);
     expect(copies(cells)).toEqual([]);
+  });
+
+  /** Storage with GOAT's shape: a size limit that the host enforces too, and a log of every write that landed. */
+  const sized = (limit: number, log: string[]) => (storage: CanvasStorage): CanvasStorage => ({
+    ...storage, maxValueBytes: limit,
+    set: async (key, value, options) => {
+      if (value.length > limit) throw new Error("value_too_large");
+      const result = await storage.set(key, value, options);
+      log.push(key.replace(/\/\d{10,}$/, "/T"));
+      return result;
+    },
+  });
+
+  it("stops writing when a layer moved into an artboard that is too large, and keeps the layer stored", async () => {
+    const cells = new MemoryCells();
+    const log: string[] = [];
+    const client = await new Client(cells, "one", sized(3100, log)).open(apply(sampleDoc(), [
+      { op: "insert", parentId: "side", node: { id: "filler", tag: "p", text: "f".repeat(2500) } }, { op: "insert", parentId: "hero", node: { id: "big", tag: "p", text: "b".repeat(400) } },
+    ]));
+    log.length = 0;
+    client.edit([{ op: "move", nodeId: "big", parentId: "side" }]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(log.length).toBeLessThanOrEqual(2);
+    expect(client.statuses.at(-1)).toMatchObject({ state: "error", detail: expect.stringContaining('"Side" is too large') });
+    expect(cells.cells.get("canvas/frame/hero")!.value).toContain('"id":"big"');
+    log.length = 0;
+    client.edit([{ op: "insert", parentId: "page-1", node: { id: "other", tag: "div" } }]);
+    await settle();
+    expect(cells.cells.get("canvas/frame/other")?.value).toBeTruthy();
+    client.edit([{ op: "delete", nodeId: "hero" }]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const again = await new Client(cells, "again").open();
+    expect(again.doc.nodes.big, "the only stored copy of the layer").toBeDefined();
+    client.edit([text("filler", "short")]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(client.statuses.at(-1)).toEqual({ state: "saved" });
+    const after = await new Client(cells, "after").open();
+    expect(after.doc.nodes.big?.parentId).toBe("side");
+    expect(after.doc.frames.hero).toBeUndefined();
+  });
+
+  it("writes no copies in a loop when a conflict cannot be set aside, and settles it once it can", async () => {
+    const cells = new MemoryCells();
+    const log: string[] = [];
+    const one = await new Client(cells, "one").open(sampleDoc());
+    const two = await new Client(cells, "two", sized(3000, log)).open();
+    two.edit([text("a", "x".repeat(4000))]);
+    await settle();
+    log.length = 0;
+    two.edit([{ op: "move", nodeId: "title", parentId: "side" }, { op: "insert", parentId: "page-1", node: { id: "later", tag: "div" } }]);
+    one.edit([{ op: "rename", nodeId: "side", name: "Theirs" }]);
+    await one.sync.flush();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(log.filter((key) => key.startsWith("conflict/"))).toEqual([]);
+    expect(cells.cells.get("canvas/frame/later")?.value).toBeTruthy();
+    expect(two.statuses.at(-1)).toMatchObject({ state: "error", detail: expect.stringContaining("too large") });
+    expect(two.statuses.at(-1)!.detail).toContain('"Side" was also changed somewhere else');
+    expect(two.doc.nodes.title!.parentId).toBe("side");
+    two.edit([text("a", "short again")]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(two.conflicts.map((notice) => notice.frameId).sort()).toEqual(["hero", "side"]);
+    expect(two.doc.nodes.side!.name).toBe("Theirs");
+    expect(two.statuses.at(-1)).toEqual({ state: "saved" });
+  });
+
+  it("uses one conflict copy although writing it had to be tried again", async () => {
+    const cells = new MemoryCells();
+    const one = await new Client(cells, "one").open(sampleDoc());
+    let failures = 3;
+    const two = await new Client(cells, "two", (storage) => ({
+      ...storage,
+      set: async (key, value, options) => {
+        const result = await storage.set(key, value, options);
+        if (key.startsWith("conflict/") && failures-- > 0) throw new Error("storage_timeout");
+        return result;
+      },
+    })).open();
+    two.edit([text("title", "Mine")]);
+    one.edit([text("title", "Theirs")]);
+    await one.sync.flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(copies(cells)).toHaveLength(1);
+    expect(two.conflicts).toHaveLength(1);
+    expect(two.doc.nodes.title!.text).toBe("Theirs");
+  });
+
+  it("never writes from a client that only watches, also while layers pass through several artboards", async () => {
+    const cells = new MemoryCells();
+    const start = apply(sampleDoc(), [{ op: "insert", parentId: "page-1", node: { id: "mid", tag: "div" } }, { op: "insert", parentId: "page-1", node: { id: "zed", tag: "div" } }]);
+    const one = await new Client(cells, "one").open(start);
+    const two = await new Client(cells, "two").open();
+    const wrote: string[] = [];
+    cells.listeners.add(({ key, source }) => source === "two" && wrote.push(key));
+    one.edit([{ op: "move", nodeId: "row", parentId: "mid" }]);
+    one.edit([{ op: "move", nodeId: "b", parentId: "zed" }]);
+    await settle();
+    one.edit([text("a", "typed next")]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(wrote).toEqual([]);
+    expect([...one.conflicts, ...two.conflicts]).toEqual([]);
+    for (const { doc } of [one, two, await new Client(cells, "three").open()]) {
+      expect(doc.nodes.b?.parentId).toBe("zed");
+      expect(doc.nodes.row?.parentId).toBe("mid");
+      expect(doc.nodes.a?.text).toBe("typed next");
+    }
+  });
+
+  it("does not finish an old deletion of an artboard that an edit has brought back", async () => {
+    const cells = new MemoryCells();
+    const one = await new Client(cells, "one").open(sampleDoc());
+    const two = await new Client(cells, "two").open();
+    one.edit([{ op: "delete", nodeId: "hero" }]);
+    two.edit([text("title", "Still needed")]);
+    await two.sync.flush();
+    await one.sync.flush();
+    one.sync.stop();
+    await settle();
+    const three = await new Client(cells, "three").open();
+    await settle();
+    expect(three.doc.nodes.title?.text).toBe("Still needed");
+    expect(cells.cells.get("canvas/frame/hero")!.value).toContain("Still needed");
   });
 });
