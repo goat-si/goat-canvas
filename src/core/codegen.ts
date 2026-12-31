@@ -1,16 +1,30 @@
-import { baselineFor, effectiveStyles, INHERITED, ROOT_STYLES } from "./baseline.ts";
+import { BASELINE_CSS, baselineFor, effectiveStyles, INHERITED, ROOT_STYLES } from "./baseline.ts";
+import { repairTree } from "./history.ts";
+import { createDoc } from "./pages.ts";
+import { parseComment, parseFrame, parseIndex, serializeComment, serializeFrame, serializeIndex } from "./records.ts";
 import { isSvgTag, isVoidTag, scopeValue } from "./sanitizer.ts";
 import { toTailwind } from "./tailwind.ts";
+import { referencesToVars, resolveStyleTokens, resolveTokenValue, sanitizeTokens, styleTokensToVars, tokensToCss, usedTokens } from "./tokens.ts";
 import { ancestorsOf, rootIdOf } from "./tree.ts";
-import type { CanvasDoc, LayerNode } from "./types.ts";
+import type { ArtboardFrame, CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 
-const INLINE = new Set("span a strong b em i u s small mark sub sup code q cite time abbr kbd br".split(" "));
+export const INLINE = new Set("span a strong b em i u s small mark sub sup code q cite time abbr kbd br".split(" "));
 const RENAMED: Readonly<Record<string, string>> = { for: "htmlFor", readonly: "readOnly", colspan: "colSpan", rowspan: "rowSpan", datetime: "dateTime", value: "defaultValue", checked: "defaultChecked" };
 const BOOLEAN = new Set(["checked", "disabled", "readonly"]);
 const NUMERIC = new Set(["colspan", "rowspan", "rows", "cols", "start"]);
 
 export const escapeText = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\u00a0/g, "&nbsp;");
 export const escapeAttr = (text: string) => escapeText(text).replace(/"/g, "&quot;");
+
+const DRAWN = /^(fill|stroke|color|opacity|stop-|flood-|font-|letter-spacing)/;
+
+/** Attributes for an export: IDs scoped to the artboard, and the tokens of a drawing as values. */
+function exportAttrs(doc: CanvasDoc, node: LayerNode, root: string): [string, string][] {
+  return Object.entries(node.attrs).flatMap(([name, value]): [string, string][] => {
+    const text = isSvgTag(node.tag) && DRAWN.test(name) ? resolveTokenValue(value, doc.tokens) : value;
+    return text === null ? [] : [[name, scopeValue(name, text, root)]];
+  });
+}
 
 function target(doc: CanvasDoc, id: string): { node: LayerNode; root: string } {
   const node = doc.nodes[id];
@@ -54,18 +68,15 @@ function needsBorderBox(styles: Readonly<Record<string, string>>): boolean {
 
 const inlineRun = (doc: CanvasDoc, node: LayerNode) => visibleChildren(doc, node).some((child) => INLINE.has(child.tag)) && !/flex|grid/.test(node.styles.display ?? "");
 
-/** One artboard or layer as HTML with inline styles. The writer escapes everything and only sees checked layers. */
-export function exportInlineHtml(doc: CanvasDoc, id: string): string {
-  const { node: top, root } = target(doc, id);
+const plainSvgPart = (node: LayerNode) => isSvgTag(node.tag) && node.tag !== "svg";
+
+/** Writes one tree as HTML. `attribute` turns the finished styles of a layer into its style or class attribute. */
+function writeHtml(doc: CanvasDoc, top: LayerNode, root: string, attribute: (node: LayerNode) => string): string {
   const write = (node: LayerNode, depth: number, compact: boolean): string => {
     const pad = compact ? "" : "  ".repeat(depth);
-    const styles = node === top ? topStyles(doc, node, ROOT_STYLES) : effectiveStyles(node);
-    const svg = isSvgTag(node.tag);
-    const all = { ...(svg && node.tag !== "svg" ? {} : baselineFor(node.tag)), ...(needsBorderBox(styles) && !svg ? { "box-sizing": "border-box" } : {}), ...joinSides(styles) };
-    const css = Object.entries(all).map(([name, value]) => `${name}: ${scopeValue(name, value, root)}`).join("; ");
-    const attrs = Object.entries(node.attrs).map(([name, value]) => (BOOLEAN.has(name) ? ` ${name}` : ` ${name}="${escapeAttr(scopeValue(name, value, root))}"`)).join("");
+    const attrs = exportAttrs(doc, node, root).map(([name, value]) => (BOOLEAN.has(name) ? ` ${name}` : ` ${name}="${escapeAttr(value)}"`)).join("");
     const extra = node.tag === "button" ? ' type="button"' : node.tag === "svg" ? ' xmlns="http://www.w3.org/2000/svg"' : "";
-    const open = `<${node.tag}${extra}${attrs}${css ? ` style="${escapeAttr(css)}"` : ""}>`;
+    const open = `<${node.tag}${extra}${attrs}${attribute(node)}>`;
     if (isVoidTag(node.tag)) return `${pad}${open}`;
     const children = visibleChildren(doc, node);
     if (children.length === 0) return `${pad}${open}${escapeText(node.text ?? "")}</${node.tag}>`;
@@ -74,6 +85,65 @@ export function exportInlineHtml(doc: CanvasDoc, id: string): string {
     return tight ? `${pad}${open}${inner}</${node.tag}>` : `${pad}${open}\n${inner}\n${pad}</${node.tag}>`;
   };
   return write(top, 0, false);
+}
+
+const declarations = (styles: Readonly<Record<string, string>>, root: string) => Object.entries(styles).map(([name, value]) => `${name}: ${scopeValue(name, value, root)}`);
+
+/** One artboard or layer as HTML with inline styles. The writer escapes everything and only sees checked layers. */
+export function exportInlineHtml(doc: CanvasDoc, id: string): string {
+  const { node: top, root } = target(doc, id);
+  return writeHtml(doc, top, root, (node) => {
+    const styles = resolveStyleTokens(node === top ? topStyles(doc, node, ROOT_STYLES) : effectiveStyles(node), doc.tokens);
+    const boxed: Record<string, string> = needsBorderBox(styles) && !isSvgTag(node.tag) ? { "box-sizing": "border-box" } : {};
+    const css = declarations({ ...(plainSvgPart(node) ? {} : baselineFor(node.tag)), ...boxed, ...joinSides(styles) }, root).join("; ");
+    return css ? ` style="${escapeAttr(css)}"` : "";
+  });
+}
+
+const className = (node: LayerNode) => {
+  const words = node.name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+  return /^[a-z]/.test(words) ? words : node.tag.toLowerCase();
+};
+
+/**
+ * One artboard or layer as a complete page: a small reset, the tokens as custom properties and one named class per look.
+ * It loads nothing from anywhere.
+ */
+export function exportStandaloneHtml(doc: CanvasDoc, id: string, options: { readonly lang?: string; readonly title?: string } = {}): string {
+  const { node: top, root } = target(doc, id);
+  const looks = new Map<string, string>();
+  const taken = new Set<string>();
+  const body = writeHtml(doc, top, root, (node) => {
+    const styles = joinSides(styleTokensToVars(node === top ? topStyles(doc, node, ROOT_STYLES) : effectiveStyles(node), doc.tokens));
+    const css = declarations(styles, root).map((line) => `  ${line};`).join("\n");
+    if (!css) return "";
+    let name = looks.get(css);
+    if (!name) {
+      const base = className(node);
+      name = base;
+      for (let i = 2; taken.has(name); i += 1) name = `${base}-${i}`;
+      taken.add(name);
+      looks.set(css, name);
+    }
+    return ` class="${name}"`;
+  });
+  const css = [BASELINE_CSS.trim(), tokensToCss(doc.tokens), ...[...looks].map(([rule, name]) => `.${name} {\n${rule}\n}`)].filter(Boolean).join("\n\n");
+  const lang = /^[A-Za-z]{2,3}(-[A-Za-z0-9]+)*$/.test(options.lang ?? "") ? options.lang : "en";
+  return `<!doctype html>
+<html lang="${lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeText(options.title ?? top.name)}</title>
+<style>
+${css}
+</style>
+</head>
+<body>
+${body}
+</body>
+</html>
+`;
 }
 
 const camel = (name: string) => name.replace(/-([a-z])/g, (_all, letter: string) => letter.toUpperCase());
@@ -95,17 +165,26 @@ export function componentName(name: string): string {
   return /^[A-Z]/.test(joined) ? joined.slice(0, 60) : `Canvas${joined.slice(0, 54) || "Layer"}`;
 }
 
-/** One artboard or layer as a React component with Tailwind classes. Tailwind's own reset gives the same base styles. */
+/**
+ * One artboard or layer as a React component with Tailwind 4 classes. Tailwind's own reset gives the same base styles.
+ * The tokens it uses are defined on its top element, so that the component also works outside this document.
+ */
 export function exportReactTailwind(doc: CanvasDoc, id: string): string {
   const { node: top, root } = target(doc, id);
+  const values: string[] = [];
+  const collect = (node: LayerNode): void => {
+    values.push(...Object.values(node === top ? topStyles(doc, node, {}) : node.styles));
+    visibleChildren(doc, node).forEach(collect);
+  };
+  collect(top);
+  const tokens = Object.fromEntries(usedTokens(values, doc.tokens).map((name) => [`--${name}`, referencesToVars(doc.tokens![name]!)]));
   const write = (node: LayerNode, depth: number, compact: boolean): string => {
     const pad = compact ? "" : "  ".repeat(depth);
-    const styles = Object.fromEntries(
-      Object.entries(node === top ? topStyles(doc, node, {}) : effectiveStyles(node)).map(([name, value]) => [name, scopeValue(name, value, root)]),
-    );
-    const classes = toTailwind(styles).join(" ");
+    const own = styleTokensToVars(node === top ? topStyles(doc, node, {}) : effectiveStyles(node), doc.tokens);
+    const styles = Object.fromEntries(Object.entries(own).map(([name, value]) => [name, scopeValue(name, value, root)]));
+    const classes = [...toTailwind(styles), ...(node === top ? toTailwind(tokens) : [])].join(" ");
     const className = classes ? (/["\\]/.test(classes) ? ` className={${JSON.stringify(classes)}}` : ` className="${classes}"`) : "";
-    const attrs = Object.entries(node.attrs).map(([name, value]) => jsxAttr(name, scopeValue(name, value, root))).join("");
+    const attrs = exportAttrs(doc, node, root).map(([name, value]) => jsxAttr(name, value)).join("");
     const open = `<${node.tag}${node.tag === "button" ? ' type="button"' : ""}${attrs}${className}`;
     const children = visibleChildren(doc, node);
     if (isVoidTag(node.tag) || (children.length === 0 && !node.text)) return `${pad}${open} />`;
@@ -115,4 +194,88 @@ export function exportReactTailwind(doc: CanvasDoc, id: string): string {
     return tight ? `${pad}${open}>${inner}</${node.tag}>` : `${pad}${open}>\n${inner}\n${pad}</${node.tag}>`;
   };
   return `export function ${componentName(top.name)}() {\n  return (\n${write(top, 2, false)}\n  );\n}\n`;
+}
+
+export const CANVAS_FILE_FORMAT = "goatcanvas";
+export const CANVAS_FILE_VERSION = 1;
+const MAX_FILE = 64 * 1024 * 1024;
+
+/** The whole document as the text of a `.goatcanvas.json` file. */
+export function exportCanvasFile(doc: CanvasDoc): string {
+  const tokens = sanitizeTokens(doc.tokens);
+  const read = (text: string | null) => JSON.parse(text!) as unknown;
+  return `${JSON.stringify({
+    format: CANVAS_FILE_FORMAT, version: CANVAS_FILE_VERSION,
+    index: read(serializeIndex({ name: doc.name, pages: doc.pages, deletedFrames: [] })),
+    ...(Object.keys(tokens).length > 0 ? { tokens } : {}),
+    frames: Object.keys(doc.frames).map((id) => read(serializeFrame(doc, id))),
+    comments: Object.values(doc.comments).map((comment) => read(serializeComment(comment))),
+  }, null, 2)}\n`;
+}
+
+export interface CanvasFileResult {
+  /** The document, or null when the file cannot be used at all. `errors` says why. */
+  readonly doc: CanvasDoc | null;
+  readonly errors: readonly string[];
+  /** Content that was left out of a usable file, one readable line each. */
+  readonly dropped: readonly string[];
+}
+
+function repeated(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  return [...new Set(ids.filter((id) => seen.size === seen.add(id).size))];
+}
+const countOf = (value: unknown) => (Array.isArray(value) ? value.length : 0);
+
+/** Reads and checks a `.goatcanvas.json` file. A file is as untrusted as pasted text, so each layer passes the sanitizer. */
+export function parseCanvasFile(text: string): CanvasFileResult {
+  const dropped: string[] = [];
+  const refuse = (...errors: string[]): CanvasFileResult => ({ doc: null, errors, dropped });
+  if (typeof text !== "string" || text.length > MAX_FILE) return refuse("The file is larger than 64 MB");
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(text.replace(/^\ufeff/, "")) as Record<string, unknown>;
+  } catch {
+    return refuse("The file is not valid JSON");
+  }
+  if (!raw || typeof raw !== "object" || raw.format !== CANVAS_FILE_FORMAT) return refuse("The file is not a GOAT Canvas document");
+  if (typeof raw.version !== "number" || raw.version < 1) return refuse("The file has no valid version");
+  if (raw.version > CANVAS_FILE_VERSION) return refuse(`The file has version ${raw.version}. This version of GOAT Canvas reads up to ${CANVAS_FILE_VERSION}`);
+  const index = parseIndex(JSON.stringify(raw.index ?? null));
+  if (!index) return refuse("The file has no readable list of pages");
+  if (!Array.isArray(raw.frames)) return refuse("The file has no list of artboards");
+
+  const frames: ArtboardFrame[] = [];
+  const nodes: LayerNode[] = [];
+  raw.frames.forEach((item: unknown, i) => {
+    const record = parseFrame(JSON.stringify(item ?? null), dropped);
+    if (!record) {
+      dropped.push(`artboard ${i + 1}: not readable`);
+      return;
+    }
+    const kept = Object.values(record.nodes);
+    const lost = countOf((item as { nodes?: unknown }).nodes) - kept.length;
+    if (lost > 0) dropped.push(`artboard "${record.nodes[record.frame.id]!.name}": ${lost} ${lost === 1 ? "layer" : "layers"} without a valid place`);
+    frames.push(record.frame);
+    nodes.push(...kept);
+  });
+  const clashes = [["page", index.pages.map((page) => page.id)], ["artboard", frames.map((frame) => frame.id)], ["layer", nodes.map((node) => node.id)]] as const;
+  const errors = clashes.flatMap(([kind, ids]) => repeated(ids).slice(0, 5).map((id) => `Two ${kind}s have the ID ${id}`));
+  if (errors.length > 0) return refuse(...errors);
+
+  const comments: Record<string, CanvasComment> = {};
+  const pageIds = new Set(index.pages.map((page) => page.id));
+  (Array.isArray(raw.comments) ? raw.comments : []).forEach((item: unknown, i) => {
+    const comment = parseComment(JSON.stringify(item ?? null));
+    if (comment && pageIds.has(comment.pageId) && !comments[comment.id]) comments[comment.id] = comment;
+    else dropped.push(`comment ${i + 1}: ${comment ? "its page is missing or its ID is in use" : "not readable"}`);
+  });
+  for (const frame of frames) if (!pageIds.has(frame.pageId)) dropped.push(`artboard ${frame.id}: its page is missing, so it moved to the first page`);
+  const pages: CanvasPage[] = index.pages.map((page) => ({ ...page }));
+  const tokens = sanitizeTokens(raw.tokens, dropped);
+  const doc = repairTree({
+    ...createDoc(index.name), pages, comments, frames: Object.fromEntries(frames.map((frame) => [frame.id, frame])), nodes: Object.fromEntries(nodes.map((node) => [node.id, node])),
+    ...(Object.keys(tokens).length > 0 ? { tokens } : {}),
+  });
+  return { doc, errors: [], dropped };
 }
