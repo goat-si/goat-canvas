@@ -1,5 +1,6 @@
 import { isImeKey } from "../interaction/ime.ts";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { setStudioLocale, useLocale, useT } from "../app/locale.ts";
 import { type Theme, writePreference } from "../app/preferences.ts";
 import type { WheelMode } from "../renderer/camera.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
@@ -13,20 +14,30 @@ const THEME_ICON = { light: "sun", dark: "moon", system: "system" } as const;
 
 function ThemeButton() {
   const { view } = useApp();
+  const t = useT();
   const theme = useEditor((state) => state.theme);
   const next = NEXT_THEME[theme];
-  return <IconButton icon={THEME_ICON[theme]} label={`Theme: ${theme}. Switch to ${next}`} tip="down" className="theme-button" data-testid="theme" onClick={() => chooseTheme(view, next)} />;
+  return <IconButton icon={THEME_ICON[theme]} label={t("Theme: {theme}. Switch to {next}", { theme, next })} tip="down" className="theme-button" data-testid="theme" onClick={() => chooseTheme(view, next)} />;
+}
+
+function LocaleButton() {
+  const locale = useLocale();
+  const t = useT();
+  const next = locale === "en" ? "ko" : "en";
+  const label = t(locale === "en" ? "Change language to Korean" : "Change language to English");
+  return <button type="button" className="locale-switch" aria-label={label} title={label} data-testid="locale-switch" onClick={() => setStudioLocale(next)}>{locale === "en" ? "한국어" : "EN"}</button>;
 }
 
 function SaveStatus() {
+  const t = useT();
   const status = useEditor((state) => state.status);
   const storage = useEditor((state) => state.storage);
-  let text = { saved: "Saved", saving: "Saving", unsaved: "Unsaved changes", error: status.detail ?? "Not saved" }[status.state];
-  let title = storage?.kind === "goat" ? "Stored in GOAT" : "Stored in this browser";
+  let text = { saved: t("Saved"), saving: t("Saving"), unsaved: t("Unsaved changes"), error: status.detail ?? t("Not saved") }[status.state];
+  let title = storage?.kind === "goat" ? t("Stored in GOAT") : t("Stored in this browser");
   if (storage?.kind === "memory") {
-    text = "Not saved";
-    title = "This window has no storage. Your work is lost when you close it";
-  } else if (storage && !storage.optimistic) title = "Stored in GOAT. This version of GOAT keeps only the last change if two windows edit the same artboard";
+    text = t("Not saved");
+    title = t("Closing this window loses the work");
+  } else if (storage && !storage.optimistic) title = t("Stored in GOAT");
   const bad = status.state === "error" || storage?.kind === "memory";
   return <span className={`save-status${bad ? " is-bad" : status.state === "saved" ? " sr-only" : ""}`} role="status" title={status.detail ?? title} data-testid="save-status" data-storage={storage?.kind}>{text}</span>;
 }
@@ -35,6 +46,7 @@ const WHEEL: readonly (readonly [WheelMode, string])[] = [["auto", "Detect mouse
 
 function ZoomControl() {
   const { editor, view } = useApp();
+  const t = useT();
   const dotGrid = useEditor((state) => state.dotGrid);
   const wheelMode = useEditor((state) => state.wheelMode);
   const [open, setOpen] = useState(false);
@@ -79,25 +91,25 @@ function ZoomControl() {
   };
   return (
     <div className="zoom" ref={root}>
-      <IconButton icon="minus" label="Zoom out" keys={mod("−")} tip="down" className="wide-only" onClick={() => view.zoomBy(0.8)} />
-      <button ref={trigger} type="button" className="zoom-value" aria-haspopup="menu" aria-expanded={open} aria-label="Zoom options" onClick={() => setOpen(!open)}><span ref={label} data-testid="zoom" /></button>
-      <IconButton icon="plus" label="Zoom in" keys={mod("+")} tip="down" className="wide-only" onClick={() => view.zoomBy(1.25)} />
+      <IconButton icon="minus" label={t("Zoom out")} keys={mod("−")} tip="down" className="wide-only" onClick={() => view.zoomBy(0.8)} />
+      <button ref={trigger} type="button" className="zoom-value" aria-haspopup="menu" aria-expanded={open} aria-label={t("Zoom options")} onClick={() => setOpen(!open)}><span ref={label} data-testid="zoom" /></button>
+      <IconButton icon="plus" label={t("Zoom in")} keys={mod("+")} tip="down" className="wide-only" onClick={() => view.zoomBy(1.25)} />
       {open && (
-        <div className="menu" role="menu" aria-label="Zoom" onKeyDown={onMenuKey}>
-          <button type="button" role="menuitem" onClick={run(() => view.fitPage(true))}>Fit all artboards<kbd>⇧1</kbd></button>
-          <button type="button" role="menuitem" onClick={run(() => view.fitSelection())}>Fit selection<kbd>⇧2</kbd></button>
+        <div className="menu" role="menu" aria-label={t("Zoom")} onKeyDown={onMenuKey}>
+          <button type="button" role="menuitem" onClick={run(() => view.fitPage(true))}>{t("Fit all artboards")}<kbd>⇧1</kbd></button>
+          <button type="button" role="menuitem" onClick={run(() => view.fitSelection())}>{t("Fit selection")}<kbd>⇧2</kbd></button>
           {[0.5, 1, 2].map((zoom) => <button key={zoom} type="button" role="menuitem" onClick={run(() => view.zoomTo(zoom))}>{zoom * 100}%</button>)}
           <hr />
           <button type="button" role="menuitemcheckbox" aria-checked={dotGrid} onClick={run(() => editor.set({ dotGrid: !dotGrid }))}>
-            Dot grid{dotGrid && <Icon name="check" />}<kbd>{mod("'")}</kbd>
+            {t("Dot grid")}{dotGrid && <Icon name="check" />}<kbd>{mod("'")}</kbd>
           </button>
           <hr />
-          <p id="wheel-label">Mouse wheel</p>
+          <p id="wheel-label">{t("Mouse wheel")}</p>
           {WHEEL.map(([mode, name]) => (
             <button key={mode} type="button" role="menuitemradio" aria-checked={wheelMode === mode} onClick={run(() => {
               editor.set({ wheelMode: mode });
               writePreference("wheel", mode);
-            })}>{name}{wheelMode === mode && <Icon name="check" />}</button>
+            })}>{t(name)}{wheelMode === mode && <Icon name="check" />}</button>
           ))}
         </div>
       )}
@@ -107,6 +119,7 @@ function ZoomControl() {
 
 export function TopBar() {
   const { editor } = useApp();
+  const t = useT();
   const leftOpen = useEditor((state) => state.leftOpen);
   const rightOpen = useEditor((state) => state.rightOpen);
   const canUndo = useEditor((state) => state.history.past.length > 0);
@@ -115,22 +128,23 @@ export function TopBar() {
   return (
     <header className="top-bar">
       <div className="top-start">
-        <IconButton icon="layers" label={leftOpen ? "Hide layers" : "Show layers"} aria-pressed={leftOpen} tip="down" onClick={() => editor.togglePanel("left")} />
+        <IconButton icon="layers" label={t(leftOpen ? "Hide layers" : "Show layers")} aria-pressed={leftOpen} tip="down" onClick={() => editor.togglePanel("left")} />
         <span className="doc-name" title={name}>{name}</span>
         <SaveStatus />
       </div>
-      <button type="button" className="command-field" aria-haspopup="dialog" aria-label="Insert or run a command" data-testid="open-palette" onClick={() => editor.set({ modal: "palette" })}>
-        <Icon name="plus" /><span className="wide-label">Insert, templates, commands</span><span className="compact-label">Insert &amp; search</span><kbd>{mod("K")}</kbd>
+        <button type="button" className="command-field" aria-haspopup="dialog" aria-label={t("Insert or run a command")} data-testid="open-palette" onClick={() => editor.set({ modal: "palette" })}>
+        <Icon name="plus" /><span className="wide-label">{t("Insert, templates, commands")}</span><span className="compact-label">{t("Insert & search")}</span><kbd>{mod("K")}</kbd>
       </button>
       <div className="top-end">
-        <button type="button" className="button present-button" aria-label="Present" aria-haspopup="dialog" title={`Present (${mod("↵")})`} onClick={() => editor.set({ modal: "present" })}>
-          <Icon name="play" /><span>Present</span>
+        <button type="button" className="button present-button" aria-label={t("Present")} aria-haspopup="dialog" title={`${t("Present")} (${mod("↵")})`} onClick={() => editor.set({ modal: "present" })}>
+          <Icon name="play" /><span>{t("Present")}</span>
         </button>
-        <IconButton icon="undo" label="Undo" keys={mod("Z")} tip="down" disabled={!canUndo} onClick={() => editor.undo()} />
-        <IconButton icon="redo" label="Redo" keys={shiftMod("Z")} tip="down" disabled={!canRedo} onClick={() => editor.redo()} />
+        <IconButton icon="undo" label={t("Undo")} keys={mod("Z")} tip="down" disabled={!canUndo} onClick={() => editor.undo()} />
+        <IconButton icon="redo" label={t("Redo")} keys={shiftMod("Z")} tip="down" disabled={!canRedo} onClick={() => editor.redo()} />
         <ZoomControl />
+        <LocaleButton />
         <ThemeButton />
-        <IconButton icon="sliders" label={rightOpen ? "Hide properties" : "Show properties"} aria-pressed={rightOpen} tip="down" onClick={() => editor.togglePanel("right")} />
+        <IconButton icon="sliders" label={t(rightOpen ? "Hide properties" : "Show properties")} aria-pressed={rightOpen} tip="down" onClick={() => editor.togglePanel("right")} />
       </div>
     </header>
   );

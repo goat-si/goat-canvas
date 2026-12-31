@@ -1,10 +1,12 @@
 import { useEffect, useRef } from "react";
+import { useT } from "../app/locale.ts";
 import { copyText } from "../interaction/clipboard.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { IconButton } from "./controls.tsx";
 
 export function Toasts() {
   const { editor } = useApp();
+  const t = useT();
   const toasts = useEditor((state) => state.toasts);
   return (
     <div className="toasts" role="status" aria-live="polite">
@@ -15,7 +17,7 @@ export function Toasts() {
             toast.action!.run();
             editor.dismiss(toast.id);
           }}>{toast.action.label}</button>}
-          <IconButton icon="close" label="Dismiss" onClick={() => editor.dismiss(toast.id)} />
+          <IconButton icon="close" label={t("Dismiss")} onClick={() => editor.dismiss(toast.id)} />
         </div>
       ))}
     </div>

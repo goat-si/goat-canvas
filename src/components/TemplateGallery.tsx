@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { readPreference, writePreference } from "../app/preferences.ts";
+import { readGalleryLocale, readGalleryOverride, setGalleryLocale, useLocale, useT } from "../app/locale.ts";
 import { createDoc } from "../core/pages.ts";
 import { applyLayerPatches } from "../core/patch.ts";
 import { type TemplateDefinition, type TemplateLocale, templateRoot, TEMPLATES } from "../core/templates.ts";
@@ -36,10 +36,10 @@ function Thumbnail({ template, locale }: { template: TemplateDefinition; locale:
 
 export function TemplateGallery() {
   const { editor, view } = useApp();
-  const [locale, setLocale] = useState<TemplateLocale>(() => {
-    const stored = readPreference("template-locale");
-    return stored === "ko" || stored === "en" ? stored : navigator.language.startsWith("ko") ? "ko" : "en";
-  });
+  const studioLocale = useLocale();
+  const t = useT();
+  const [override, setOverride] = useState<TemplateLocale | null>(() => readGalleryOverride());
+  const locale = override ?? readGalleryLocale(studioLocale);
   const close = () => editor.set({ modal: null });
   const insert = (template: TemplateDefinition) => {
     view.text.finish();
@@ -52,20 +52,20 @@ export function TemplateGallery() {
       view.viewport.focus({ preventScroll: true });
     });
   };
-  const title = locale === "ko" ? "시작 템플릿" : "Starter templates";
+  const title = locale === "ko" ? "시작 템플릿" : t("Starter templates");
   return (
     <Modal label={title} className="templates" onClose={close}>
       <header>
         <h2 lang={locale}>{title}</h2>
-        <div role="group" className="template-languages" aria-label="Template language">
+        <div role="group" className="template-languages" aria-label={t("Template language")}>
           {(["en", "ko"] as const).map((key) => (
             <button key={key} type="button" lang={key} aria-pressed={key === locale} onClick={() => {
-              setLocale(key);
-              writePreference("template-locale", key);
-            }}>{key === "en" ? "English" : "한국어"}</button>
+              setOverride(key);
+              setGalleryLocale(key);
+            }}>{key === "en" ? t("English") : "한국어"}</button>
           ))}
         </div>
-        <IconButton icon="close" label="Close" onClick={close} />
+        <IconButton icon="close" label={t("Close")} onClick={close} />
       </header>
       <div className="template-grid" lang={locale}>
         {TEMPLATES.map((template) => (

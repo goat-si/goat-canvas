@@ -1,5 +1,6 @@
 import { isImeKey } from "../interaction/ime.ts";
 import { useDeferredValue, useMemo, useState } from "react";
+import { useT } from "../app/locale.ts";
 import { importHtml, type ImportOptions } from "../core/importHtml.ts";
 import type { LayerNodeInput } from "../core/types.ts";
 import { frameOf, isLocked } from "../core/tree.ts";
@@ -27,6 +28,7 @@ export function previewImport(source: string, options: ImportOptions = {}) {
 
 export function ImportDialog() {
   const { editor, view } = useApp();
+  const t = useT();
   const doc = useEditor((state) => state.doc);
   const selected = useEditor((state) => state.selection[0] ?? null);
   const [source, setText] = useState(unfinished);
@@ -62,16 +64,16 @@ export function ImportDialog() {
     if (insertLayer(editor, view, { node: report.root, name: "Imported HTML", wide: false, width: Number(width), alone: !here })) cancel();
   };
   return (
-    <Modal label="Import HTML" className="import" onClose={close}>
-      <header><h2>Import HTML</h2><IconButton icon="close" label="Close" onClick={close} /></header>
-      <p>Paste HTML or choose a file. Inline CSS and supported Tailwind utilities become editable layers. Scripts, style sheets and external images are removed.</p>
-      <textarea data-autofocus="" className="import-code" rows={11} spellCheck={false} aria-label="HTML code" aria-describedby="import-report" placeholder={'<div class="p-6 rounded-xl">\n  <h1>Hello</h1>\n</div>'} value={source} onChange={(event) => setSource(event.target.value)} onKeyDown={(event) => {
+    <Modal label={t("Import HTML")} className="import" onClose={close}>
+      <header><h2>{t("Import HTML")}</h2><IconButton icon="close" label={t("Close")} onClick={close} /></header>
+      <p>{t("Paste HTML or choose a file. Inline CSS and supported Tailwind utilities become editable layers. Scripts, style sheets and external images are removed.")}</p>
+      <textarea data-autofocus="" className="import-code" rows={11} spellCheck={false} aria-label={t("HTML code")} aria-describedby="import-report" placeholder={'<div class="p-6 rounded-xl">\n  <h1>Hello</h1>\n</div>'} value={source} onChange={(event) => setSource(event.target.value)} onKeyDown={(event) => {
         if (isImeKey(event.nativeEvent) || event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
         event.preventDefault();
         submit();
       }} />
       <div className="import-row">
-        <label className="button file-button"><Icon name="file" />Choose file<input type="file" accept=".html,.htm,.svg,text/html,image/svg+xml" onChange={(event) => {
+        <label className="button file-button"><Icon name="file" />{t("Choose file")}<input type="file" accept=".html,.htm,.svg,text/html,image/svg+xml" onChange={(event) => {
           void load(event.target.files?.[0]);
           event.target.value = "";
         }} /></label>
@@ -85,7 +87,7 @@ export function ImportDialog() {
         <Segments label="Put it" value={place ? target : "new"} options={[{ value: "new", label: "New artboard" }, ...(place ? [{ value: "here", label: `In "${doc.nodes[place.parentId]!.name}"` }] : [])]} onChange={(value) => setTarget(value as typeof target)} />
         {(target === "new" || !place) && <Segments label="Size" value={width} options={WIDTHS} onChange={setWidth} />}
       </div>
-      <footer><button type="button" className="button" onClick={cancel}>Cancel</button><button type="button" className="button is-solid" disabled={read !== source || !report.root} onClick={submit}>Import</button></footer>
+      <footer><button type="button" className="button" onClick={cancel}>{t("Cancel")}</button><button type="button" className="button is-solid" disabled={read !== source || !report.root} onClick={submit}>{t("Import")}</button></footer>
     </Modal>
   );
 }

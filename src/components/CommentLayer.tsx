@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { useT } from "../app/locale.ts";
 import { readPreference, writePreference } from "../app/preferences.ts";
 import { type CommentAnchor, visibleComments } from "../core/comments.ts";
 import { sameList } from "../core/tree.ts";
@@ -48,6 +49,7 @@ function Pin({ comment, number }: { comment: CanvasComment; number: number }) {
 }
 
 function Composer({ label, action, onSubmit }: { label: string; action: string; onSubmit: (author: string, body: string) => void }) {
+  const t = useT();
   const [body, setBody] = useState("");
   const [name, setName] = useState(readAuthor);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -65,10 +67,10 @@ function Composer({ label, action, onSubmit }: { label: string; action: string; 
   };
   return (
     <div className="composer">
-      <textarea ref={field} rows={2} value={body} aria-label={label} placeholder={label} onChange={(event) => setBody(event.target.value)} onKeyDown={onKey} />
+      <textarea ref={field} rows={2} value={body} aria-label={t(label)} placeholder={t(label)} onChange={(event) => setBody(event.target.value)} onKeyDown={onKey} />
       <div>
-        <input value={name} aria-label="Your name" placeholder="Your name" autoComplete="off" onChange={(event) => setName(event.target.value)} onKeyDown={onKey} />
-        <button type="button" onClick={submit} className="button is-solid" disabled={!body.trim()}>{action}</button>
+      <input value={name} aria-label={t("Your name")} placeholder={t("Your name")} autoComplete="off" onChange={(event) => setName(event.target.value)} onKeyDown={onKey} />
+      <button type="button" onClick={submit} className="button is-solid" disabled={!body.trim()}>{t(action)}</button>
       </div>
     </div>
   );
@@ -88,6 +90,7 @@ export function Messages({ comment }: { comment: CanvasComment }) {
 
 function Popover() {
   const { editor, view } = useApp();
+  const t = useT();
   const open = useEditor((state) => state.openComment);
   const comment = useEditor((state) => (state.openComment?.kind === "thread" ? state.doc.comments[state.openComment.id] ?? null : null));
   const box = useRef<HTMLDivElement>(null);
@@ -109,17 +112,17 @@ function Popover() {
   if (!open || !anchor) return null;
   const close = () => editor.set({ openComment: null });
   return (
-    <div ref={box} className="popover" role="dialog" aria-label={comment ? "Comment" : "New comment"} onKeyDown={(event) => {
+    <div ref={box} className="popover" role="dialog" aria-label={t(comment ? "Comment" : "New comment")} onKeyDown={(event) => {
       if (event.key !== "Escape" || isImeKey(event.nativeEvent)) return;
       event.stopPropagation();
       close();
     }}>
       <header>
-        <h2>{comment ? "Comment" : "New comment"}</h2>
+        <h2>{t(comment ? "Comment" : "New comment")}</h2>
         {comment && <button type="button" className="button" onClick={() => {
           editor.resolve(comment.id, !comment.resolved);
           if (!comment.resolved) close();
-        }}>{comment.resolved ? "Reopen" : "Resolve"}</button>}
+        }}>{t(comment.resolved ? "Reopen" : "Resolve")}</button>}
         {comment && <IconButton icon="trash" label="Delete comment" onClick={() => editor.removeComment(comment.id)} />}
         <IconButton icon="close" label="Close" onClick={close} />
       </header>

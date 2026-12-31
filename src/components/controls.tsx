@@ -1,5 +1,6 @@
 import { isImeKey } from "../interaction/ime.ts";
 import { type ButtonHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { useT } from "../app/locale.ts";
 import { type Color, formatColor, parseColor } from "../core/color.ts";
 import { resolveTokenValue } from "../core/tokens.ts";
 import { useEditor } from "../state/useEditor.ts";
@@ -9,10 +10,12 @@ import { useScrub } from "./useScrub.ts";
 
 /** `tip` shows the label and its keys as a hint next to the button. It needs a parent that does not clip. */
 export function IconButton({ icon, label, keys, tip, className = "", ...rest }: { icon: IconName; label: string; keys?: string; tip?: "up" | "down" } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  const t = useT();
+  const translated = t(label);
   return (
-    <button type="button" className={`icon-button ${className}`} aria-label={label} title={tip ? undefined : keys ? `${label} (${keys})` : label} {...rest}>
+    <button type="button" className={`icon-button ${className}`} aria-label={translated} title={tip ? undefined : keys ? `${translated} (${keys})` : translated} {...rest}>
       <Icon name={icon} />
-      {tip && <span className={`tip is-${tip}`} aria-hidden="true">{label}{keys && <kbd>{keys}</kbd>}</span>}
+      {tip && <span className={`tip is-${tip}`} aria-hidden="true">{translated}{keys && <kbd>{keys}</kbd>}</span>}
     </button>
   );
 }
@@ -42,6 +45,8 @@ interface FieldProps {
 
 /** Keeps what is being typed until Enter or blur. A value that makes no sense stays in the field and is marked. */
 export function Field({ label, short, brief, value, placeholder, mixed = MIXED, disabled, parse = (text) => text, step, onCommit, onScrub, dragNumber }: FieldProps) {
+  const t = useT();
+  const translated = t(label);
   const [draft, setDraft] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
   const id = useId();
@@ -83,9 +88,9 @@ export function Field({ label, short, brief, value, placeholder, mixed = MIXED, 
   const canScrub = "onPointerDown" in scrub;
   return (
     <div className={`field${invalid ? " is-invalid" : ""}${canScrub ? " can-scrub" : ""}${dragNumber ? " drag-number" : ""}`}>
-      <label htmlFor={id} className={short === undefined ? "field-label" : "field-short"} title={canScrub ? `${label}. Drag to change` : label} {...(dragNumber ? {} : scrub)}>
-        <span aria-hidden={short === undefined && brief === undefined ? undefined : true}>{short ?? brief ?? label}</span>
-        {(short !== undefined || brief !== undefined) && <span className="sr-only">{label}</span>}
+      <label htmlFor={id} className={short === undefined ? "field-label" : "field-short"} title={canScrub ? `${translated}. Drag to change` : translated} {...(dragNumber ? {} : scrub)}>
+        <span aria-hidden={short === undefined && brief === undefined ? undefined : true}>{short ?? brief ?? translated}</span>
+        {(short !== undefined || brief !== undefined) && <span className="sr-only">{translated}</span>}
       </label>
       <input
         ref={input} id={id} type="text" value={shown} disabled={disabled} spellCheck={false} autoComplete="off" aria-invalid={invalid || undefined}
@@ -126,28 +131,30 @@ export interface Option {
 }
 
 export function Select({ label, value, options, other = (text) => text, onChange }: { label: string; value: string; options: readonly Option[]; other?: (value: string) => string; onChange: (value: string) => void }) {
+  const t = useT();
   const id = useId();
   const known = options.some((option) => option.value === value);
   return (
     <div className="field">
-      <label htmlFor={id} className="field-label">{label}</label>
+      <label htmlFor={id} className="field-label">{t(label)}</label>
       <select id={id} value={value} onChange={(event) => onChange(event.target.value)}>
-        {!known && <option value={value}>{value === MIXED ? MIXED : value ? other(value) : "Not set"}</option>}
-        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        {!known && <option value={value}>{value === MIXED ? t(MIXED) : value ? other(value) : t("Not set")}</option>}
+        {options.map((option) => <option key={option.value} value={option.value}>{t(option.label)}</option>)}
       </select>
     </div>
   );
 }
 
 export function Segments({ label, value, options, onChange }: { label: string; value: string; options: readonly (Option & { icon?: ReactNode })[]; onChange: (value: string) => void }) {
+  const t = useT();
   return (
     <div className="segments-row">
-      <span className="field-label" aria-hidden="true">{label}</span>
-      <div className="segments" role="group" aria-label={label}>
+      <span className="field-label" aria-hidden="true">{t(label)}</span>
+      <div className="segments" role="group" aria-label={t(label)}>
         {options.map((option) => (
-          <button key={option.value} type="button" aria-pressed={option.value === value} title={option.label} onClick={() => onChange(option.value)}>
-            {option.icon ?? option.label}
-            {option.icon ? <span className="sr-only">{option.label}</span> : null}
+          <button key={option.value} type="button" aria-pressed={option.value === value} title={t(option.label)} onClick={() => onChange(option.value)}>
+            {option.icon ?? t(option.label)}
+            {option.icon ? <span className="sr-only">{t(option.label)}</span> : null}
           </button>
         ))}
       </div>
@@ -159,6 +166,7 @@ const percent = (alpha: number) => String(Math.round(alpha * 100));
 
 /** Previews while the thumb moves and commits once when it is let go. */
 export function Slider({ label, value, disabled, onPreview, onCommit }: { label: string; value: number; disabled?: boolean; onPreview: (value: number) => void; onCommit: (value: number) => void }) {
+  const t = useT();
   const [draft, setDraft] = useState<number | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const latest = useRef(onCommit);
@@ -174,7 +182,7 @@ export function Slider({ label, value, disabled, onPreview, onCommit }: { label:
   }, []);
   const shown = draft ?? value;
   return (
-    <input ref={input} type="range" className="slider" aria-label={label} min={0} max={100} value={shown} disabled={disabled} style={{ "--at": `${shown}%` } as React.CSSProperties} onChange={(event) => {
+    <input ref={input} type="range" className="slider" aria-label={t(label)} min={0} max={100} value={shown} disabled={disabled} style={{ "--at": `${shown}%` } as React.CSSProperties} onChange={(event) => {
       setDraft(Number(event.target.value));
       onPreview(Number(event.target.value));
     }} />
@@ -185,6 +193,7 @@ type PreviewColor = (value: string | null) => void;
 
 /** Opens the system's color picker. It previews while the picker is open and commits once when it closes. */
 export function Swatch({ label, color, onPreview, onCommit }: { label: string; color: Color | null; onPreview: PreviewColor; onCommit: (value: string) => void }) {
+  const t = useT();
   const picker = useRef<HTMLInputElement>(null);
   /** The picked color. Without it React would set the input back to the stored color before the picker closes. */
   const [draft, setDraft] = useState<string | null>(null);
@@ -207,7 +216,7 @@ export function Swatch({ label, color, onPreview, onCommit }: { label: string; c
   const shown = draft === null ? color : { hex: draft, alpha };
   return (
     <span className="swatch" style={{ "--swatch": shown ? formatColor(shown) : "transparent" } as React.CSSProperties}>
-      <input ref={picker} type="color" aria-label={`${label} picker`} value={shown?.hex ?? "#000000"} onChange={(event) => {
+      <input ref={picker} type="color" aria-label={`${t(label)} picker`} value={shown?.hex ?? "#000000"} onChange={(event) => {
         setDraft(event.target.value);
         onPreview(formatColor({ hex: event.target.value, alpha }));
       }} />
@@ -244,9 +253,10 @@ export function ShortColor({ label, value, onPreview, onCommit }: { label: strin
 export function ColorField({ label, value, fallback, onPreview, onCommit }: {
   label: string; value: string; fallback?: string; onPreview: PreviewColor; onCommit: (value: string) => void;
 }) {
+  const t = useT();
   const color = useSwatchColor(value === MIXED ? undefined : value || fallback);
   return (
-    <div className="color-field" role="group" aria-label={label}>
+    <div className="color-field" role="group" aria-label={t(label)}>
       <Swatch label={label} color={color} onPreview={onPreview} onCommit={onCommit} />
       <Field
         label={`${label} value`} short="" value={value && color && !value.includes("$") ? color.hex : value} placeholder={fallback === undefined ? "None" : "Inherited"}
@@ -267,10 +277,11 @@ export function ColorField({ label, value, fallback, onPreview, onCommit }: {
 }
 
 export function Section({ title, action, children }: { title: string; action?: ReactNode; children?: ReactNode }) {
+  const t = useT();
   return (
     <section className="section">
       <header>
-        <h2>{title}</h2>
+        <h2>{t(title)}</h2>
         {action}
       </header>
       {children}
@@ -280,6 +291,7 @@ export function Section({ title, action, children }: { title: string; action?: R
 
 /** A name that turns into a field on double click or F2. */
 export function NameField({ value, label, onCommit, onDone }: { value: string; label: string; onCommit: (name: string) => void; onDone: () => void }) {
+  const t = useT();
   const input = useRef<HTMLInputElement>(null);
   const done = useRef(false);
   useEffect(() => input.current?.select(), []);
@@ -292,7 +304,7 @@ export function NameField({ value, label, onCommit, onDone }: { value: string; l
   };
   return (
     <input
-      ref={input} className="name-input" defaultValue={value} aria-label={label} spellCheck={false}
+      ref={input} className="name-input" defaultValue={value} aria-label={t(label)} spellCheck={false}
       // Another window in front takes the focus only for a while. The page still points at this field then.
       onBlur={() => document.activeElement !== input.current && finish(true)}
       onKeyDown={(event) => {

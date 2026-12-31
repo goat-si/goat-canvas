@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useT } from "../app/locale.ts";
 import type { Tool } from "../state/editor.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { ComponentMenu } from "./ComponentMenu.tsx";
@@ -12,6 +13,7 @@ const TOOLS: readonly (readonly [Tool, IconName, string, string])[] = [
 
 export function CanvasTools() {
   const { editor, view } = useApp();
+  const t = useT();
   const tool = useEditor((state) => state.tool);
   useEffect(() => {
     view.viewport.dataset.tool = tool;
@@ -19,7 +21,7 @@ export function CanvasTools() {
   return (
     <>
       <ComponentMenu />
-      <div className="tools" role="toolbar" aria-label="Tools">
+      <div className="tools" role="toolbar" aria-label={t("Tools")}>
         {TOOLS.map(([id, icon, label, key]) => (
           <IconButton key={id} icon={icon} label={label} keys={key} tip="up" aria-pressed={tool === id} onClick={() => {
             editor.set({ tool: id });

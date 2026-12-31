@@ -1,6 +1,8 @@
 import { IconButton } from "../../components/controls.tsx";
 import type { IconName } from "../../components/icons.tsx";
+import { useT } from "../../app/locale.ts";
 import type { LayerPatchOp } from "../../core/types.ts";
+import { dominantAxis, tidyShifts } from "../../core/arrange.ts";
 import { flowAxis } from "../../interaction/drop.ts";
 import { unionRects } from "../../renderer/camera.ts";
 import { alignShifts, type Axis, axisOf, type Edge, type Item, type Shift, spreadShifts } from "../../core/rects.ts";
@@ -24,6 +26,7 @@ function itemsOf({ view, nodes }: Bench): Item[] {
 
 /** Aligns and distributes artboards and free layers. A layer in a row or column aligns itself across that direction. */
 export function ArrangeBar({ bench }: { bench: Bench }) {
+  const t = useT();
   const { view, doc, nodes, editor, locked } = bench;
   const boards = nodes.every((node) => doc.frames[node.id]);
   const styleOf = (id: string) => {
@@ -33,15 +36,29 @@ export function ArrangeBar({ bench }: { bench: Bench }) {
   const free = !boards && nodes.every((node) => !doc.frames[node.id] && styleOf(node.id)?.position === "absolute");
   const parents = nodes.map((node) => (node.parentId ? view.stage.styledElementOf(node.parentId) : null));
   const axes = new Set(parents.map((parent) => (parent && getComputedStyle(parent).display.includes("flex") ? flowAxis(parent) : null)));
+  const parentId = nodes[0]?.parentId ?? null;
+  const parent = parentId ? doc.nodes[parentId] : null;
+  const parentElement = parentId ? view.stage.styledElementOf(parentId) : null;
+  const parentDisplay = String(parent?.styles.display ?? (parentElement ? getComputedStyle(parentElement).display : ""));
+  const parentDirection = String(parent?.styles["flex-direction"] ?? (parentElement ? getComputedStyle(parentElement).flexDirection : "row"));
+  const sameParent = Boolean(parentId && parent && nodes.every((node) => node.parentId === parentId));
+  const flexAxis = parentDisplay.includes("flex") ? (parentDirection.startsWith("row") ? "x" : "y") : null;
+  const fullFlexGroup = Boolean(sameParent && parent && flexAxis && nodes.length === parent.children.length && parent.children.every((id) => nodes.some((node) => node.id === id)));
   /** The direction in which a layer in the flow can choose its own place. */
   const cross: Axis | null = boards || free || axes.size !== 1 ? null : axes.has("x") ? "y" : axes.has("y") ? "x" : null;
 
   const mixed = !boards && nodes.some((node) => doc.frames[node.id]);
-  const why = locked ? "Locked" : mixed ? "Select only artboards, or only layers" : boards ? "Select two or more artboards" : "Set Place to Free, or put it in a row or column";
+  const partialFlex = !boards && !free && axes.size === 1 && Boolean(flexAxis) && !fullFlexGroup;
+  const why = locked ? "Locked" : mixed ? "Select only artboards, or only layers" : partialFlex ? "Select all items in the flex group" : boards ? "Select two or more artboards" : "Set Place to Free, or put it in a row or column";
   const canAlign = (edge: Edge) => !locked && (boards ? nodes.length > 1 : free || cross === axisOf(edge));
-  const canSpread = !locked && (boards || free) && nodes.length > 2;
+  const canSpread = (axis: Axis) => !locked && nodes.length > 2 && (boards || free || (fullFlexGroup && flexAxis === axis));
+  const canTidy = !locked && nodes.length > 1 && (boards || free || fullFlexGroup);
 
   const move = (axis: Axis, shifts: readonly Shift[], label: string) => {
+    if (fullFlexGroup && flexAxis === axis) {
+      editor.edit([{ op: "update_style", nodeId: parentId!, styles: { "justify-content": "space-between", gap: null } }], label);
+      return;
+    }
     const ops = shifts.filter((shift) => Math.round(shift.by) !== 0).map(({ id, by: distance }): LayerPatchOp => {
       const by = Math.round(distance);
       const frame = doc.frames[id];
@@ -50,6 +67,26 @@ export function ArrangeBar({ bench }: { bench: Bench }) {
       return { op: "update_style", nodeId: id, styles: axis === "x" ? { left: Math.round(now + by), right: null } : { top: Math.round(now + by), bottom: null } };
     });
     editor.edit(ops, label);
+  };
+  const tidy = () => {
+    if (fullFlexGroup) {
+      editor.edit([{ op: "update_style", nodeId: parentId!, styles: { "justify-content": "space-between", "align-items": "center", gap: null } }], "Auto tidy-up");
+      return;
+    }
+    const items = itemsOf(bench);
+    const axis = dominantAxis(items);
+    const shifts = tidyShifts(items, axis);
+    const byId = new Map(shifts.map((shift) => [shift.id, shift]));
+    const ops = shifts.flatMap(({ id, x, y }): LayerPatchOp[] => {
+      const frame = doc.frames[id];
+      if (frame) return [{ op: "update_style", nodeId: id, styles: { left: frame.x + Math.round(x), top: frame.y + Math.round(y) } }];
+      const style = styleOf(id);
+      if (!style) return [];
+      const nowX = Number.parseFloat(style.left) || 0;
+      const nowY = Number.parseFloat(style.top) || 0;
+      return [{ op: "update_style", nodeId: id, styles: { left: Math.round(nowX + x), top: Math.round(nowY + y), right: null, bottom: null } }];
+    });
+    if (byId.size > 0) editor.edit(ops, "Auto tidy-up");
   };
   const align = (edge: Edge) => {
     if (cross) return bench.set({ "align-self": SELF[edge] }, "Align");
@@ -60,12 +97,13 @@ export function ArrangeBar({ bench }: { bench: Bench }) {
     if (within) move(axisOf(edge), alignShifts(items, edge, within), "Align");
   };
   return (
-    <div className="arrange" role="toolbar" aria-label="Arrange">
+    <div className="arrange" role="toolbar" aria-label={t("Arrange")}>
       {EDGES.map(([edge, icon, label]) => (
-        <IconButton key={edge} icon={icon} label={label} disabled={!canAlign(edge)} title={canAlign(edge) ? label : `${label}. ${why}`} onClick={() => align(edge)} />
+        <IconButton key={edge} icon={icon} label={t(label)} disabled={!canAlign(edge)} title={canAlign(edge) ? t(label) : `${t(label)}. ${t(why)}`} onClick={() => align(edge)} />
       ))}
-      <IconButton icon="spreadX" label="Distribute across" disabled={!canSpread} title={canSpread ? "Distribute across" : "Distribute across. Select three or more"} onClick={() => move("x", spreadShifts(itemsOf(bench), "x"), "Distribute")} />
-      <IconButton icon="spreadY" label="Distribute down" disabled={!canSpread} title={canSpread ? "Distribute down" : "Distribute down. Select three or more"} onClick={() => move("y", spreadShifts(itemsOf(bench), "y"), "Distribute")} />
+      <IconButton icon="spreadX" label={t("Distribute across")} disabled={!canSpread("x")} title={canSpread("x") ? t("Distribute across") : `${t("Distribute across")}. ${t(nodes.length <= 2 ? "Select three or more" : why)}`} onClick={() => move("x", spreadShifts(itemsOf(bench), "x"), "Distribute")} />
+      <IconButton icon="spreadY" label={t("Distribute down")} disabled={!canSpread("y")} title={canSpread("y") ? t("Distribute down") : `${t("Distribute down")}. ${t(nodes.length <= 2 ? "Select three or more" : why)}`} onClick={() => move("y", spreadShifts(itemsOf(bench), "y"), "Distribute")} />
+      <IconButton icon="fit" label={t("Auto tidy-up")} disabled={!canTidy} title={canTidy ? t("Auto tidy-up") : `${t("Auto tidy-up")}. ${t(why)}`} onClick={tidy} />
     </div>
   );
 }

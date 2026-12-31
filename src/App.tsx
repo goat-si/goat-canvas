@@ -1,5 +1,6 @@
 import { isImeKey } from "./interaction/ime.ts";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useT } from "./app/locale.ts";
 import { ARTBOARDS } from "./components/blocks.ts";
 import { CanvasTools } from "./components/CanvasTools.tsx";
 import { IconButton } from "./components/controls.tsx";
@@ -21,6 +22,7 @@ import { type Editor, NARROW, type Phase, SHEET } from "./state/editor.ts";
 import { AppProvider, useApp, useEditor } from "./state/useEditor.ts";
 import "./styles/palette.css";
 import "./styles/prototype.css";
+import "./styles/locale.css";
 
 export function App({ editor, onRetry }: { editor: Editor; onRetry: () => void }) {
   const phase = useSyncExternalStore(editor.subscribe, () => editor.state.phase);
@@ -29,15 +31,16 @@ export function App({ editor, onRetry }: { editor: Editor; onRetry: () => void }
 }
 
 function Opening({ phase, onRetry }: { phase: Phase; onRetry: () => void }) {
+  const t = useT();
   return (
     <main className="opening" aria-busy={phase.name === "loading"}>
       {phase.name === "failed" ? (
         <div role="alert">
-          <h1>Your designs could not be read</h1>
-          <p>Nothing was changed or deleted. The storage answered: {phase.detail}</p>
-          <button type="button" className="button is-solid" onClick={onRetry}>Try again</button>
+          <h1>{t("Your designs could not be read")}</h1>
+          <p>{t("Nothing was changed or deleted. The storage answered: {detail}", { detail: phase.detail })}</p>
+          <button type="button" className="button is-solid" onClick={onRetry}>{t("Try again")}</button>
         </div>
-      ) : <p className="opening-wait">Opening your canvas</p>}
+      ) : <p className="opening-wait">{t("Opening your canvas")}</p>}
     </main>
   );
 }
@@ -85,6 +88,7 @@ function watchWidth(editor: Editor): () => void {
 }
 
 function Workspace({ editor }: { editor: Editor }) {
+  const t = useT();
   const viewport = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
@@ -104,7 +108,7 @@ function Workspace({ editor }: { editor: Editor }) {
     <div className="workspace">
       {app && <AppProvider value={app}><TopBar /><Panels /></AppProvider>}
       <main className="stage" data-canvas="">
-        <div ref={viewport} className="viewport" tabIndex={0} role="application" aria-label="Canvas. Use the layer list to reach every layer by keyboard" data-testid="viewport">
+        <div ref={viewport} className="viewport" tabIndex={0} role="application" aria-label={t("Canvas. Use the layer list to reach every layer by keyboard")} data-testid="viewport">
           <div ref={world} className="world" />
           <div ref={overlay} className="overlay" aria-hidden="true" />
         </div>
@@ -128,6 +132,7 @@ function Workspace({ editor }: { editor: Editor }) {
 
 function Minimap() {
   const { view } = useApp();
+  const t = useT();
   const [open, setOpen] = useState(false);
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -143,7 +148,7 @@ function Minimap() {
   return (
     <div className="minimap">
       <div ref={host} />
-      <IconButton icon="map" aria-expanded={open} label={open ? "Hide minimap" : "Show minimap"} onClick={() => setOpen(!open)} />
+      <IconButton icon="map" aria-expanded={open} label={t(open ? "Hide minimap" : "Show minimap")} onClick={() => setOpen(!open)} />
     </div>
   );
 }
@@ -178,6 +183,7 @@ function Panels() {
 /** The empty page, and the cursor of the chosen tool. */
 function CanvasState() {
   const { editor, view } = useApp();
+  const t = useT();
   const tool = useEditor((state) => state.tool);
   const empty = useEditor((state) => state.doc.pages.find((page) => page.id === state.pageId)?.frameIds.length === 0);
   return (
@@ -185,13 +191,13 @@ function CanvasState() {
       <span hidden data-tool={tool} />
       {empty && tool !== "frame" && (
         <div className="empty-page">
-          <h1>This page is empty</h1>
-          <p>Start with an artboard. You can also draw one with F, or paste HTML.</p>
+          <h1>{t("This page is empty")}</h1>
+          <p>{t("Start with an artboard. You can also draw one with F, or paste HTML.")}</p>
           <div>{ARTBOARDS.map((size) => <button key={size.name} type="button" className="button" title={`${size.width} × ${size.height}`} onClick={() => addArtboard(editor, view, size)}>{size.name}</button>)}</div>
           <div>
-            <button type="button" className="button" onClick={() => editor.set({ modal: "templates" })}>Starter templates</button>
-            <button type="button" className="button is-quiet" onClick={() => editor.set({ modal: "palette" })}>Insert a block</button>
-            <button type="button" className="button is-quiet" onClick={() => editor.set({ modal: "import" })}>Import HTML</button>
+            <button type="button" className="button" onClick={() => editor.set({ modal: "templates" })}>{t("Starter templates")}</button>
+            <button type="button" className="button is-quiet" onClick={() => editor.set({ modal: "palette" })}>{t("Insert a block")}</button>
+            <button type="button" className="button is-quiet" onClick={() => editor.set({ modal: "import" })}>{t("Import HTML")}</button>
           </div>
         </div>
       )}

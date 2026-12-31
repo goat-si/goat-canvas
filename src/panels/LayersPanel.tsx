@@ -1,5 +1,6 @@
 import { isImeKey } from "../interaction/ime.ts";
 import { type DragEvent, type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useT } from "../app/locale.ts";
 import { IconButton, NameField } from "../components/controls.tsx";
 import { Icon, type IconName } from "../components/icons.tsx";
 import { SheetGrip } from "../components/SheetGrip.tsx";
@@ -85,6 +86,7 @@ function rowSelection(selection: readonly string[], id: string, selected: boolea
 
 export function LayersPanel() {
   const { editor, view } = useApp();
+  const t = useT();
   const doc = useEditor((state) => state.doc);
   const pageId = useEditor((state) => state.pageId);
   const selection = useEditor((state) => state.selection);
@@ -161,17 +163,17 @@ export function LayersPanel() {
   const single = selection.length === 1 ? selection[0]! : null;
 
   return (
-    <aside className="panel is-left" aria-label="Pages and layers">
+    <aside className="panel is-left" aria-label={t("Pages and layers")}>
       <SheetGrip side="left" />
       <Pages />
       <section className="layers">
-        <header><h2>Layers</h2>{found !== null && <span className="count" role="status">{found} found</span>}</header>
-        <label className="search"><Icon name="search" /><span className="sr-only">Search layers</span><input type="search" value={query} placeholder="Search layers" onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+        <header><h2>{t("Layers")}</h2>{found !== null && <span className="count" role="status">{found} {t("found")}</span>}</header>
+        <label className="search"><Icon name="search" /><span className="sr-only">{t("Search layers")}</span><input type="search" value={query} placeholder={t("Search layers")} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
           if (isImeKey(event.nativeEvent) || event.key !== "Escape" || !query) return;
           event.preventDefault();
           setQuery("");
         }} /></label>
-        {rows.length === 0 ? <p className="empty">{query ? `No layer matches "${query}".` : "This page has no artboards yet."}</p> : <ul ref={list} className="tree" role="tree" aria-label="Layers" aria-multiselectable="true">
+        {rows.length === 0 ? <p className="empty">{query ? t("No layer matches \"{query}\".", { query }) : t("This page has no artboards yet.")}</p> : <ul ref={list} className="tree" role="tree" aria-label={t("Layers")} aria-multiselectable="true">
           {visible.map(({ index, gap }) => {
             const row = rows[index]!;
             const { node, depth } = row;

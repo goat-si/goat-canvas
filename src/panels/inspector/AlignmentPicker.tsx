@@ -1,4 +1,5 @@
 import { Select } from "../../components/controls.tsx";
+import { useT } from "../../app/locale.ts";
 import type { LayerNode } from "../../core/types.ts";
 import { isImeKey } from "../../interaction/ime.ts";
 import type { Bench } from "../useBench.ts";
@@ -29,6 +30,7 @@ function alignment(index: number, { column, flipX, flipY }: ReturnType<typeof ax
 
 export function AlignmentPicker({ bench }: { bench: Bench }) {
   const { nodes, read, put } = bench;
+  const t = useT();
   const directions = new Map(nodes.map((node) => [node, axes(node, bench)]));
   const values = (index: number, node: LayerNode) => alignment(index, directions.get(node)!);
   const checked = positions.findIndex((_, index) => nodes.every((node) => {
@@ -39,9 +41,9 @@ export function AlignmentPicker({ bench }: { bench: Bench }) {
   const select = (index: number) => bench.setEach((node) => values(index, node), "Align contents");
   return (
     <div className="auto-layout">
-      <div className="alignment-picker" role="radiogroup" aria-label="Alignment">
+      <div className="alignment-picker" role="radiogroup" aria-label={t("Alignment")}>
         {positions.map((name, i) => (
-          <button key={name} type="button" role="radio" aria-label={name} title={name} aria-checked={checked === i}
+          <button key={name} type="button" role="radio" aria-label={t(name)} title={t(name)} aria-checked={checked === i}
             tabIndex={i === Math.max(0, checked) ? 0 : -1} onClick={() => select(i)}
             onKeyDown={(event) => {
               if (isImeKey(event.nativeEvent) || event.altKey || event.metaKey || event.ctrlKey) return;

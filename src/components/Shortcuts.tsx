@@ -1,4 +1,5 @@
 import { useApp } from "../state/useEditor.ts";
+import { useT } from "../app/locale.ts";
 import { Icon } from "./icons.tsx";
 import { Modal } from "./Modal.tsx";
 import { altMod, mod, shiftMod } from "./keys.ts";
@@ -23,16 +24,17 @@ export const SHORTCUT_ROWS = [
 
 export function Shortcuts() {
   const { editor } = useApp();
+  const t = useT();
   return (
-    <Modal label="Keyboard shortcuts" className="shortcuts" onClose={() => editor.set({ modal: null })}>
+    <Modal label={t("Keyboard shortcuts")} className="shortcuts" onClose={() => editor.set({ modal: null })}>
       <header>
-        <h2>Keyboard shortcuts <span lang="ko">키보드 단축키</span></h2>
+        <h2>{t("Keyboard shortcuts")}</h2>
         <button type="button" className="icon-button" aria-label="Close shortcuts" data-autofocus="" onClick={() => editor.set({ modal: null })}><Icon name="close" /></button>
       </header>
-      <dl className="shortcut-list" tabIndex={0} aria-label="Keyboard shortcuts">
-        {SHORTCUT_ROWS.map(([keys, english, korean]) => (
+      <dl className="shortcut-list" tabIndex={0} aria-label={t("Keyboard shortcuts")}>
+        {SHORTCUT_ROWS.map(([keys, english]) => (
           <div className="shortcut-row" key={english}>
-            <dt>{english}<span lang="ko">{korean}</span></dt>
+            <dt>{t(english)}</dt>
             <dd><kbd>{keys}</kbd></dd>
           </div>
         ))}

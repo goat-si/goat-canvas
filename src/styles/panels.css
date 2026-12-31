@@ -140,7 +140,7 @@
 .inspector fieldset:disabled :is(input, select, textarea, .segments, .swatch) { opacity: 0.55; }
 
 
-.arrange { display: grid; grid-template-columns: repeat(8, 1fr); padding: 1px; border-radius: 7px; background: var(--well); box-shadow: var(--shadow-well), 0 0 0 var(--hairline-width) var(--line); }
+.arrange { display: grid; grid-template-columns: repeat(9, 1fr); padding: 1px; border-radius: 7px; background: var(--well); box-shadow: var(--shadow-well), 0 0 0 var(--hairline-width) var(--line); }
 .arrange .icon-button { width: auto; height: 26px; border-radius: 5px; }
 
 .box-ring { position: relative; display: grid; grid-template: 28px minmax(0, 1fr) 28px / 44px minmax(0, 1fr) 44px; border: var(--hairline-width) solid var(--line-strong); border-radius: 8px; background: var(--well); box-shadow: var(--shadow-well); }

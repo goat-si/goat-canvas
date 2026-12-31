@@ -1,6 +1,7 @@
 import { isImeKey } from "../interaction/ime.ts";
 import { visibleComments } from "../core/comments.ts";
 import { useState } from "react";
+import { useT } from "../app/locale.ts";
 import { Messages } from "../components/CommentLayer.tsx";
 import { SheetGrip } from "../components/SheetGrip.tsx";
 import type { RightTab } from "../state/editor.ts";
@@ -10,6 +11,7 @@ import { Inspector } from "./Inspector.tsx";
 
 function CommentsTab() {
   const { editor, view } = useApp();
+  const t = useT();
   const doc = useEditor((state) => state.doc);
   const pageId = useEditor((state) => state.pageId);
   const openId = useEditor((state) => (state.openComment?.kind === "thread" ? state.openComment.id : null));
@@ -19,11 +21,11 @@ function CommentsTab() {
   const resolved = all.filter((comment) => comment.resolved).length;
   return (
     <div className="comments-tab">
-      {resolved > 0 && <label className="check"><input type="checkbox" checked={showResolved} onChange={(event) => setShowResolved(event.target.checked)} />Show {resolved} resolved</label>}
+      {resolved > 0 && <label className="check"><input type="checkbox" checked={showResolved} onChange={(event) => setShowResolved(event.target.checked)} />{t("Show {count} resolved", { count: resolved })}</label>}
       {shown.length === 0 && (
         <div className="empty">
-          <p>{all.length > 0 ? "Every comment on this page is resolved." : "No comments on this page yet."}</p>
-          <button type="button" className="button" onClick={() => editor.set({ tool: "comment" })}>Place a comment</button>
+          <p>{all.length > 0 ? t("Every comment on this page is resolved.") : t("No comments on this page yet.")}</p>
+          <button type="button" className="button" onClick={() => editor.set({ tool: "comment" })}>{t("Place a comment")}</button>
         </div>
       )}
       <ul className="threads">
@@ -36,7 +38,7 @@ function CommentsTab() {
               <span className="thread-place">{(comment.nodeId && doc.nodes[comment.nodeId]?.name) || (comment.frameId && doc.nodes[comment.frameId]?.name) || "Canvas"}</span>
               <Messages comment={comment} />
             </button>
-            <button type="button" className="button" onClick={() => editor.resolve(comment.id, !comment.resolved)}>{comment.resolved ? "Reopen" : "Resolve"}</button>
+            <button type="button" className="button" onClick={() => editor.resolve(comment.id, !comment.resolved)}>{t(comment.resolved ? "Reopen" : "Resolve")}</button>
           </li>
         ))}
       </ul>
@@ -48,10 +50,11 @@ const TABS: readonly (readonly [RightTab, string])[] = [["design", "Design"], ["
 
 export function RightPanel() {
   const { editor } = useApp();
+  const t = useT();
   const tab = useEditor((state) => state.rightTab);
   const open = useEditor((state) => visibleComments(state.doc, state.pageId).filter((comment) => !comment.resolved).length);
   return (
-    <aside className="panel is-right" aria-label="Properties">
+    <aside className="panel is-right" aria-label={t("Properties")}>
       <SheetGrip side="right" />
       <div className="tabs" role="tablist" onKeyDown={(event) => {
         if (isImeKey(event.nativeEvent)) return;
@@ -62,7 +65,7 @@ export function RightPanel() {
         event.currentTarget.querySelector<HTMLElement>(`#tab-${next}`)?.focus();
       }}>
         {TABS.map(([id, name]) => (
-          <button key={id} type="button" role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls="right-body" tabIndex={tab === id ? 0 : -1} onClick={() => editor.set({ rightTab: id })}>{name}{id === "comments" && open > 0 && <span className="count">{open}</span>}</button>
+          <button key={id} type="button" role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls="right-body" tabIndex={tab === id ? 0 : -1} onClick={() => editor.set({ rightTab: id })}>{t(name)}{id === "comments" && open > 0 && <span className="count">{open}</span>}</button>
         ))}
       </div>
       <div className="panel-body" id="right-body" role="tabpanel" aria-labelledby={`tab-${tab}`}>{tab === "design" ? <Inspector /> : tab === "code" ? <CodePanel /> : <CommentsTab />}</div>

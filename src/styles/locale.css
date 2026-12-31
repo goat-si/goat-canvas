@@ -1,0 +1,18 @@
+.locale-switch {
+  min-width: 38px;
+  height: 28px;
+  padding: 0 7px;
+  border: var(--hairline-width) solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--raised);
+  box-shadow: var(--shadow-key);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.locale-switch:hover { border-color: var(--ink-3); color: var(--ink); }
+.locale-switch:active { box-shadow: var(--shadow-well); }
+@media (pointer: coarse), (max-width: 420px) {
+  .locale-switch { min-width: 44px; height: 44px; }
+}

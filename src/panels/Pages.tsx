@@ -1,16 +1,18 @@
 import { isImeKey } from "../interaction/ime.ts";
 import { useState } from "react";
+import { useT } from "../app/locale.ts";
 import { IconButton, NameField } from "../components/controls.tsx";
 import { useApp, useEditor } from "../state/useEditor.ts";
 
 export function Pages() {
   const { editor } = useApp();
+  const t = useT();
   const pages = useEditor((state) => state.doc.pages);
   const pageId = useEditor((state) => state.pageId);
   const [renaming, setRenaming] = useState<string | null>(null);
   return (
     <section className="pages">
-      <header><h2>Pages</h2><IconButton icon="plus" label="Add page" className="is-small" onClick={() => editor.addPage()} /></header>
+      <header><h2>{t("Pages")}</h2><IconButton icon="plus" label={t("Add page")} className="is-small" onClick={() => editor.addPage()} /></header>
       <ul>
         {pages.map((page) => (
           <li key={page.id} className={page.id === pageId ? "is-current" : ""}>
