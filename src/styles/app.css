@@ -41,6 +41,8 @@
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body, #app { height: 100%; margin: 0; }
+/* Focus and scrollIntoView may scroll a panel, but must not pan the entire workspace. */
+#app { position: relative; overflow: clip; }
 body { background: var(--shell); color: var(--ink); font: 400 clamp(12px, 0.8125rem, 16px)/1.45 var(--font); overflow: hidden; -webkit-font-smoothing: antialiased; }
 button, input, textarea, select { font: inherit; color: inherit; }
 h1, h2, h3, p, ul { margin: 0; padding: 0; }
