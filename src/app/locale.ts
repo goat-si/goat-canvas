@@ -354,6 +354,7 @@ const KO: Readonly<Record<string, string>> = {
   "Stored in GOAT": "GOAT에 저장됨",
   "Stored in this browser": "이 브라우저에 저장됨",
   "Insert, templates, commands": "삽입, 템플릿, 명령",
+  "Search": "검색",
   "Insert & search": "삽입 및 검색",
   "Send to GOAT Chat": "GOAT Chat으로 보내기",
   "Actions for the selection": "선택 항목 작업",

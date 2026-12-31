@@ -133,7 +133,7 @@ export function TopBar() {
         <SaveStatus />
       </div>
       <button type="button" className="command-field" aria-haspopup="dialog" aria-label={t("Insert or run a command")} data-testid="open-palette" onClick={() => editor.set({ modal: "palette" })}>
-        <Icon name="plus" /><span className="wide-label">{t("Insert, templates, commands")}</span><span className="compact-label">{t("Insert & search")}</span><kbd>{mod("K")}</kbd>
+        <Icon name="plus" /><span className="wide-label">{t("Insert, templates, commands")}</span><span className="compact-label">{t("Insert & search")}</span><span className="short-label">{t("Search")}</span><kbd>{mod("K")}</kbd>
       </button>
       <div className="top-end">
         <button type="button" className="button present-button" aria-label={t("Present")} aria-haspopup="dialog" title={`${t("Present")} (${mod("↵")})`} onClick={() => editor.set({ modal: "present" })}>
