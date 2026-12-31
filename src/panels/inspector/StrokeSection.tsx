@@ -9,22 +9,27 @@ const NAMES = ["top left", "top right", "bottom right", "bottom left"] as const;
 function CornerFields({ bench }: { bench: Bench }) {
   const { nodes, now, set, setEach, preview } = bench;
   const found = nodes.map((node) => readCorners(node.styles));
-  const elliptic = found.some((corners) => corners === null);
+  const custom = found.some((corners) => corners === null);
   const corner = (at: number) => (found.every((corners) => corners?.[at] === found[0]?.[at]) ? found[0]?.[at] ?? "" : MIXED);
-  const equal = !elliptic && CORNERS.every((_name, at) => corner(at) !== MIXED && corner(at) === corner(0));
-  const [each, setOpen] = useState(!elliptic && !equal && nodes.length === 1);
-  const radius = length("border-radius");
+  const equal = !custom && CORNERS.every((_name, at) => corner(at) !== MIXED && corner(at) === corner(0));
+  const [each, setOpen] = useState(!custom && !equal && nodes.length === 1);
+  const radius = (text: string) => {
+    const value = length("border-radius")(text);
+    if (!value) return value;
+    const corners = readCorners({ "border-radius": value });
+    return corners?.every((corner) => corner === value) ? value : null;
+  };
   const uniform = (value: string) => writeCorners([value, value, value, value]);
   return (
     <>
       <div className="field-with-action">
-        <Field label="Corner radius" value={equal ? shorten(corner(0)) : elliptic ? bench.read("border-radius") : MIXED} placeholder={now("border-top-left-radius")} step={1} parse={radius} onCommit={(value) => set(uniform(value), "Corner radius")} onScrub={(value) => preview(value === null ? null : uniform(value))} />
-        <IconButton icon="corners" label="Set each corner" aria-pressed={each} className="is-small" onClick={() => setOpen(!each)} />
+        <Field label="Corner radius" value={equal ? shorten(corner(0)) : custom ? bench.read("border-radius") : MIXED} placeholder={now("border-top-left-radius")} step={custom ? undefined : 1} parse={length("border-radius")} onCommit={(value) => set(uniform(value), "Corner radius")} onScrub={(value) => preview(value === null ? null : uniform(value))} />
+        <IconButton icon="corners" label="Set each corner" disabled={custom} aria-pressed={!custom && each} className="is-small" onClick={() => setOpen(!each)} />
       </div>
-      {each && (
+      {!custom && each && (
         <div className="corner-grid">
           {([0, 1, 3, 2] as const).map((at) => (
-            <Field key={at} label={`Corner ${NAMES[at]}`} short={["TL", "TR", "BR", "BL"][at]!} value={shorten(corner(at))} disabled={elliptic} placeholder={now(`border-${CORNERS[at]}-radius`)} step={1} parse={radius} onCommit={(value) => setEach((node) => changeCorner(node.styles, at, value), "Corner radius")} onScrub={(value) => preview(value === null ? null : (node) => changeCorner(node.styles, at, value))} />
+            <Field key={at} label={`Corner ${NAMES[at]}`} short={["TL", "TR", "BR", "BL"][at]!} value={shorten(corner(at))} placeholder={now(`border-${CORNERS[at]}-radius`)} step={1} parse={radius} onCommit={(value) => setEach((node) => changeCorner(node.styles, at, value), "Corner radius")} onScrub={(value) => preview(value === null ? null : (node) => changeCorner(node.styles, at, value))} />
           ))}
         </div>
       )}

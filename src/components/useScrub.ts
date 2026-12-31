@@ -1,5 +1,5 @@
 import { isImeKey } from "../interaction/ime.ts";
-import { type MouseEvent, type PointerEvent, useEffect, useRef } from "react";
+import { type MouseEvent, type PointerEvent, useLayoutEffect, useRef } from "react";
 import { addToNumber, dragAmount } from "./number.ts";
 
 const DRAG_START = 3;
@@ -8,6 +8,8 @@ interface Scrub {
   readonly step: number;
   /** The text the drag starts from. */
   readonly read: () => string;
+  /** Track handles map travel to their track width instead of a fixed pixel step. */
+  readonly fromDistance?: (start: number, distance: number) => number;
   readonly onText: (text: string) => void;
   readonly onEnd: (commit: boolean) => void;
   /** A press without a drag. */
@@ -16,10 +18,7 @@ interface Scrub {
 
 /** Sideways drag on a label or a field changes its number. Escape takes the change back. */
 export function useScrub(scrub: Scrub | null) {
-  const latest = useRef(scrub);
-  latest.current = scrub;
-  const drag = useRef<{ pointerId: number; x: number; from: string; moved: boolean; scrub: Scrub; stop: () => void } | null>(null);
-  if (drag.current && scrub) drag.current.scrub = scrub;
+  const drag = useRef<{ element: HTMLElement; pointerId: number; x: number; from: string; moved: boolean; scrub: Scrub; stop: () => void } | null>(null);
   const dragged = useRef(false);
   const end = (commit: boolean) => {
     const now = drag.current;
@@ -32,18 +31,20 @@ export function useScrub(scrub: Scrub | null) {
   };
   const finish = useRef(end);
   finish.current = end;
-  useEffect(() => () => finish.current(false), []);
-  const off = scrub === null;
-  // Locked or deselected in the middle of a drag: there is nobody left to let go of it.
-  useEffect(() => {
-    if (off) finish.current(false);
-  }, [off]);
+  useLayoutEffect(() => () => finish.current(false), []);
+  // Labels still receive pointer events when a lock disables their fieldset.
+  useLayoutEffect(() => {
+    if (!drag.current) return;
+    if (!scrub || drag.current.element.closest("fieldset:disabled")) finish.current(false);
+    else drag.current.scrub = scrub;
+  });
   if (!scrub) return {};
   const own = (event: PointerEvent) => event.pointerId === drag.current?.pointerId;
   return {
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
-      if (drag.current || event.button !== 0 || document.activeElement === event.currentTarget) return;
+      if (drag.current || event.button !== 0) return;
       const element = event.currentTarget;
+      if (element.closest("fieldset:disabled") || (element instanceof HTMLInputElement && document.activeElement === element)) return;
       const { pointerId } = event;
       if (element instanceof HTMLInputElement) event.preventDefault();
       element.setPointerCapture(pointerId);
@@ -53,11 +54,14 @@ export function useScrub(scrub: Scrub | null) {
         key.stopImmediatePropagation();
         finish.current(false);
       };
+      const cancel = () => finish.current(false);
+      addEventListener("blur", cancel);
       addEventListener("keydown", onKey, true);
       dragged.current = false;
       drag.current = {
-        pointerId, x: event.clientX, from: scrub.read(), moved: false, scrub,
+        element, pointerId, x: event.clientX, from: scrub.read(), moved: false, scrub,
         stop: () => {
+          removeEventListener("blur", cancel);
           removeEventListener("keydown", onKey, true);
           if (element.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);
         },
@@ -69,7 +73,9 @@ export function useScrub(scrub: Scrub | null) {
       const distance = event.clientX - now.x;
       if (!now.moved && Math.abs(distance) < DRAG_START) return;
       now.moved = true;
-      latest.current?.onText(addToNumber(now.from, dragAmount(distance, scrub.step, event)));
+      scrub.onText(scrub.fromDistance
+        ? String(scrub.fromDistance(Number(now.from), distance))
+        : addToNumber(now.from, dragAmount(distance, scrub.step, event)));
     },
     onPointerUp: (event: PointerEvent) => own(event) && end(true),
     onPointerCancel: (event: PointerEvent) => own(event) && end(false),

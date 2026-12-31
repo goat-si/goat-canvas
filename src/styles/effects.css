@@ -1,0 +1,51 @@
+.gradient-track {
+  padding: 5px 12px 14px;
+  border-radius: var(--radius);
+  background: var(--well);
+  box-shadow: var(--shadow-well), inset 0 0 0 0.5px var(--line);
+}
+.gradient-track .gradient-bar { position: relative; height: 18px; border-radius: 4px; }
+.gradient-handle {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  top: 100%;
+  translate: -50% -50%;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  touch-action: none;
+  cursor: ew-resize;
+}
+.gradient-handle span {
+  width: 14px;
+  height: 18px;
+  border: 2px solid var(--raised);
+  border-radius: 4px;
+  box-shadow: 0 0 0 0.5px var(--ink-3), inset 0 0 0 0.5px var(--line-strong), var(--shadow-key);
+}
+.gradient-handle:is(:hover, :focus, :active) { z-index: 1; }
+.gradient-handle:focus-visible { outline: none; }
+.gradient-handle:focus-visible span { outline: 2px solid var(--select); outline-offset: 1px; }
+.gradient-direction { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.gradient-direction > span { color: var(--ink-2); }
+.gradient-direction .field-label { flex-basis: 48px; }
+.blur-fields { display: grid; gap: 6px; }
+.blur-fields .field-label { flex-basis: 104px; }
+.inspector .effect .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.inspector .effect .grid-4 .field-short { left: 6px; }
+.inspector .effect .grid-4 input { padding-inline: 17px 5px; }
+.inspector .effect { border-bottom-width: 0.5px; }
+@media (pointer: coarse), (max-width: 420px) {
+  .gradient-track { padding: 6px 22px 22px; }
+  .gradient-track .gradient-bar { height: 22px; }
+  .gradient-handle { width: 44px; height: 44px; }
+  .gradient-handle span { width: 20px; height: 24px; }
+  .gradient-direction .button, .inspector .effect-head .button { min-height: 44px; }
+  .inspector .stop { grid-template-columns: 44px minmax(0, 1fr) 72px 44px; }
+  .inspector .effect-head { grid-template-columns: 44px minmax(0, 1fr) auto 44px; }
+  .inspector :is(.stop, .effect-head) .swatch { width: 44px; height: 44px; }
+  .inspector :is(.stop, .effect-head) .icon-button.is-small { width: 44px; }
+}

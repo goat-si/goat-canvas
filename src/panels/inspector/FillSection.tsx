@@ -1,9 +1,11 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { ColorField, Field, IconButton, MIXED, Section, Segments, ShortColor, Slider } from "../../components/controls.tsx";
 import { formatColor, parseColor } from "../../core/color.ts";
 import type { CanvasDoc } from "../../core/types.ts";
-import { formatGradient, type Gradient, parseGradient, type Stop } from "../paint.ts";
+import { formatGradient, type Gradient, parseFillGradient, reverseGradient, type Stop } from "../paint.ts";
 import type { Bench } from "../useBench.ts";
+import { GradientTrack } from "./GradientTrack.tsx";
+import "../../styles/effects.css";
 
 const PRESETS: readonly (readonly [string, Gradient])[] = [
   ["Paper", { angle: 180, stops: [{ color: "#ffffff", at: 0 }, { color: "#e9ebee", at: 100 }] }],
@@ -30,39 +32,61 @@ export function documentColors(doc: CanvasDoc): string[] {
 }
 
 function GradientEditor({ bench, gradient }: { bench: Bench; gradient: Gradient }) {
+  const [draft, setDraft] = useState<Gradient | null>(null);
+  const radial = gradient.radial !== undefined;
   const store = (next: Gradient) => bench.set({ "background-image": formatGradient(next) }, "Gradient");
-  const show = (next: Gradient | null) => bench.preview(next && { "background-image": formatGradient(next) });
+  const show = (next: Gradient | null, handle = false) => {
+    setDraft(handle ? next : null);
+    bench.preview(next && { "background-image": formatGradient(next) });
+  };
   const withStop = (at: number, change: Partial<Stop>): Gradient => ({ ...gradient, stops: gradient.stops.map((stop, i) => (i === at ? { ...stop, ...change } : stop)) });
-  const percent = (text: string) => (/^-?[\d.]+%?$/.test(text) ? String(Math.min(100, Math.max(0, Number.parseFloat(text)))) : null);
+  const percent = (text: string) => (/^-?(?:\d*\.)?\d+%?$/.test(text) ? String(Math.min(100, Math.max(0, Number.parseFloat(text)))) : null);
   const addStop = () => {
-    const [last, before] = [gradient.stops.at(-1)!, gradient.stops.at(-2)!];
-    const stops = [...gradient.stops.slice(0, -1), { color: before.color, at: Math.round((before.at + last.at) / 2) }, last];
+    const stops = [...gradient.stops];
+    let gap = 1;
+    for (let i = 2; i < stops.length; i++) {
+      if (stops[i]!.at - stops[i - 1]!.at > stops[gap]!.at - stops[gap - 1]!.at) gap = i;
+    }
+    const left = stops[gap - 1]!;
+    stops.splice(gap, 0, { color: left.color, at: Math.round((left.at + stops[gap]!.at) * 50) / 100 });
     store({ ...gradient, stops });
   };
   return (
     <>
-      <div className="gradient-bar" style={{ "--gradient": formatGradient({ ...gradient, angle: 90 }) } as React.CSSProperties} aria-hidden="true" />
-      <Field label="Angle" value={String(gradient.angle)} step={1} parse={(text) => (/^-?[\d.]+(deg|°)?$/.test(text) ? String(((Number.parseFloat(text) % 360) + 360) % 360) : null)}
-        onCommit={(text) => store({ ...gradient, angle: Number(text) })} onScrub={(text) => show(text === null ? null : { ...gradient, angle: Number(text) })} />
+      <Segments label="Shape" value={radial ? "radial" : "linear"} options={[{ value: "linear", label: "Linear" }, { value: "radial", label: "Radial" }]}
+        onChange={(kind) => {
+          if ((kind === "radial") !== radial) store({ ...gradient, radial: radial ? undefined : "circle" });
+        }} />
+      <GradientTrack stops={(draft ?? gradient).stops} tokens={bench.doc.tokens}
+        onPreview={(i, at) => show(at === null ? null : withStop(i, { at }), true)}
+        onCommit={(i, at) => { if (at !== gradient.stops[i]!.at) store(withStop(i, { at })); }} />
+      <div className="gradient-direction">
+        {radial ? <span>Center to edge</span> :
+          <Field label="Angle" value={String(gradient.angle)} step={1} parse={(text) => {
+            const value = Number.parseFloat(text);
+            return /^-?(?:\d*\.)?\d+(deg|°)?$/.test(text) && Number.isFinite(value) ? String(((value % 360) + 360) % 360) : null;
+          }} onCommit={(text) => store({ ...gradient, angle: Number(text) })} onScrub={(text) => show(text === null ? null : { ...gradient, angle: Number(text) })} />}
+        <button className="button" type="button" onClick={() => store(reverseGradient(gradient))}>Reverse</button>
+      </div>
       <ul className="stops">
         {gradient.stops.map((stop, i) => (
           <li key={i} className="stop">
             <ShortColor label={`Stop ${i + 1}`} value={stop.color} onPreview={(color) => show(color === null ? null : withStop(i, { color }))} onCommit={(color) => store(withStop(i, { color }))} />
-            <Field label={`Stop ${i + 1} place in percent`} short="%" value={String(stop.at)} step={1} parse={percent} onCommit={(text) => store(withStop(i, { at: Number(text) }))} onScrub={(text) => show(text === null ? null : withStop(i, { at: Number(text) }))} />
+            <Field label={`Stop ${i + 1} place in percent`} short="%" value={String(draft?.stops[i]?.at ?? stop.at)} step={1} parse={percent} onCommit={(text) => store(withStop(i, { at: Number(text) }))} onScrub={(text) => show(text === null ? null : withStop(i, { at: Number(text) }))} />
             <IconButton icon="close" label={`Remove stop ${i + 1}`} className="is-small" disabled={gradient.stops.length < 3} onClick={() => store({ ...gradient, stops: gradient.stops.filter((_stop, at) => at !== i) })} />
           </li>
         ))}
       </ul>
       <button type="button" className="button" onClick={addStop}>Add stop</button>
-      <Presets bench={bench} />
+      <Presets bench={bench} radial={gradient.radial} />
     </>
   );
 }
 
-function Presets({ bench }: { bench: Bench }) {
+function Presets({ bench, radial }: { bench: Bench; radial: Gradient["radial"] }) {
   return (
     <div className="swatches" role="group" aria-label="Gradient presets">
-      {PRESETS.map(([name, gradient]) => <button key={name} type="button" className="swatch-button" style={{ "--swatch-fill": formatGradient(gradient) } as React.CSSProperties} title={name} aria-label={name} onClick={() => bench.set({ "background-image": formatGradient(gradient) }, "Gradient")} />)}
+      {PRESETS.map(([name, gradient]) => <button key={name} type="button" className="swatch-button" style={{ "--swatch-fill": formatGradient({ ...gradient, radial }) } as React.CSSProperties} title={name} aria-label={name} onClick={() => bench.set({ "background-image": formatGradient({ ...gradient, radial }) }, "Gradient")} />)}
     </div>
   );
 }
@@ -70,18 +94,20 @@ function Presets({ bench }: { bench: Bench }) {
 export function FillSection({ bench }: { bench: Bench }) {
   const { read, set, put, preview, scrub, doc } = bench;
   const image = read("background-image");
-  const gradient = image === MIXED ? null : parseGradient(image);
+  const gradient = image === MIXED ? null : parseFillGradient(image);
   const mode = image === MIXED ? MIXED : gradient ? "gradient" : image && image !== "none" ? "custom" : "solid";
   const colors = useMemo(() => documentColors(doc), [doc]);
   const choose = (value: string) => {
     if (value === mode) return;
     if (value === "solid") return set({ "background-image": null }, "Fill");
-    const color = parseColor(read("background-color"));
-    const from = color && color.alpha > 0 ? formatColor(color) : "#e9ebee";
+    const fill = read("background-color");
+    const color = parseColor(fill);
+    const from = fill.startsWith("$") ? fill : color && color.alpha > 0 ? formatColor(color) : "#e9ebee";
     set({ "background-image": formatGradient({ angle: 180, stops: [{ color: from, at: 0 }, { color: from === "#ffffff" ? "#e9ebee" : "#ffffff", at: 100 }] }) }, "Gradient");
   };
   const opacity = read("opacity");
-  const percent = opacity === MIXED ? MIXED : opacity ? String(Math.round(Number(opacity) * 100)) : "";
+  const customOpacity = opacity !== MIXED && !Number.isFinite(Number(opacity));
+  const percent = opacity === MIXED || customOpacity ? opacity : opacity ? String(Math.round(Number(opacity) * 100)) : "";
   const setOpacity = (value: string) => set({ opacity: value === "" || value === "100" ? null : String(Number(value) / 100) }, "Opacity");
   return (
     <Section title="Fill">
@@ -98,9 +124,9 @@ export function FillSection({ bench }: { bench: Bench }) {
         </>
       )}
       <div className="slider-row">
-        <Field label="Opacity" value={percent} placeholder="100" step={1} parse={(text) => (text === "" ? "" : Number.isFinite(Number.parseFloat(text)) ? String(Math.min(100, Math.max(0, Number.parseFloat(text)))) : null)} onCommit={setOpacity}
+        <Field label="Opacity" disabled={customOpacity} value={percent} placeholder="100" step={1} parse={(text) => (text === "" ? "" : Number.isFinite(Number.parseFloat(text)) ? String(Math.min(100, Math.max(0, Number.parseFloat(text)))) : null)} onCommit={setOpacity}
           onScrub={(text) => preview(text === null ? null : { opacity: String(Number(text || 100) / 100) })} />
-        <Slider label="Opacity slider" value={percent === "" || percent === MIXED ? 100 : Number(percent)} onPreview={(value) => preview({ opacity: String(value / 100) })} onCommit={(value) => setOpacity(String(value))} />
+        <Slider label="Opacity slider" disabled={customOpacity} value={customOpacity || percent === "" || percent === MIXED ? 100 : Number(percent)} onPreview={(value) => preview({ opacity: String(value / 100) })} onCommit={(value) => setOpacity(String(value))} />
       </div>
     </Section>
   );

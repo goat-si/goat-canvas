@@ -1,4 +1,6 @@
+import { useLayoutEffect, useMemo } from "react";
 import { MIXED } from "../components/controls.tsx";
+import { resolveTokenValue } from "../core/tokens.ts";
 import { isLocked } from "../core/tree.ts";
 import type { ArtboardFrame, CanvasDoc, LayerNode, LayerPatchOp, StyleInput } from "../core/types.ts";
 import type { CanvasView } from "../interaction/canvasView.ts";
@@ -42,11 +44,47 @@ export const length = (property: string) => (text: string): string | null => {
 };
 export const px = (text: string) => (/^-?\d+(\.\d+)?(px)?$/.test(text) ? `${Number.parseFloat(text)}px` : null);
 
+/** One queue per selection. A commit uses the field's latest draft, never the last painted frame. */
+function previewQueue(view: CanvasView, doc: CanvasDoc, nodes: readonly LayerNode[]) {
+  let frame: number | null = null;
+  let latest: Parameters<Bench["preview"]>[0] = null;
+  let painted = false;
+  const restore = () => {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    latest = null;
+    if (!painted) return;
+    painted = false;
+    for (const node of nodes) view.stage.rendererFor(node.id)?.restore(node.id);
+    view.overlay.invalidate();
+  };
+  const paint = () => {
+    frame = null;
+    if (!latest) return;
+    painted = true;
+    for (const node of nodes) {
+      const styles = typeof latest === "function" ? latest(node) : latest;
+      const resolved = Object.fromEntries(Object.entries(styles).map(([name, value]) =>
+        [name, value === null ? null : resolveTokenValue(value, doc.tokens)]));
+      view.stage.rendererFor(node.id)?.preview(node.id, resolved);
+    }
+    view.overlay.invalidate();
+  };
+  const preview: Bench["preview"] = (styles) => {
+    if (!styles) return restore();
+    latest = styles;
+    frame ??= requestAnimationFrame(paint);
+  };
+  return { preview, restore };
+}
+
 export function useBench(): Bench | null {
   const { editor, view } = useApp();
   const doc = useEditor((state) => state.doc);
   const selection = useEditor((state) => state.selection);
-  const nodes = selection.map((id) => doc.nodes[id]).filter((node) => node !== undefined);
+  const nodes = useMemo(() => selection.map((id) => doc.nodes[id]).filter((node) => node !== undefined), [selection, doc]);
+  const { preview, restore } = useMemo(() => previewQueue(view, doc, nodes), [view, doc, nodes]);
+  useLayoutEffect(() => restore, [restore]);
   const first = nodes[0];
   if (!first) return null;
   const computed = nodes.map((node) => view.stage.styledElementOf(node.id)).filter((element) => element !== null).map((element) => getComputedStyle(element));
@@ -55,17 +93,10 @@ export function useBench(): Bench | null {
     return nodes.every((node) => (node.styles[property] ?? "") === value) ? value : MIXED;
   };
   const setEach = (styles: (node: LayerNode) => StyleInput, label: string) => {
+    restore();
     editor.edit(nodes.map((node): LayerPatchOp => ({ op: "update_style", nodeId: node.id, styles: styles(node) })), label);
   };
   const set = (styles: StyleInput, label: string) => setEach(() => styles, label);
-  const preview: Bench["preview"] = (styles) => {
-    for (const node of nodes) {
-      const renderer = view.stage.rendererFor(node.id);
-      if (styles) renderer?.preview(node.id, typeof styles === "function" ? styles(node) : styles);
-      else renderer?.restore(node.id);
-    }
-    view.overlay.invalidate();
-  };
   return {
     editor, view, doc, nodes, first, read, set, setEach, preview,
     frame: nodes.length === 1 ? doc.frames[first.id] ?? null : null,

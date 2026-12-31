@@ -1,5 +1,7 @@
 import { Field, IconButton, MIXED, Section, Select, ShortColor } from "../../components/controls.tsx";
-import { formatShadows, parseShadows, type Shadow } from "../paint.ts";
+import { parsePx } from "../../core/css.ts";
+import type { LayerNode } from "../../core/types.ts";
+import { formatShadows, parseBlur, parseShadows, type Shadow } from "../paint.ts";
 import type { Bench } from "../useBench.ts";
 
 const PRESETS = [
@@ -8,10 +10,29 @@ const PRESETS = [
 ];
 const FRESH: Shadow = { x: 0, y: 4, blur: 12, spread: 0, color: "rgba(0, 0, 0, 0.12)", inset: false };
 const PARTS = [["x", "X", "X"], ["y", "Y", "Y"], ["blur", "Blur", "B"], ["spread", "Spread", "S"]] as const;
-const number = (text: string) => (/^-?[\d.]+(px)?$/.test(text) ? String(Number.parseFloat(text)) : null);
+function number(text: string, nonnegative: boolean): string | null {
+  const value = parsePx(text);
+  return value === null || !Number.isFinite(value) || (nonnegative && value < 0) ? null : String(value);
+}
+
+function BlurField({ bench, property, label }: { bench: Bench; property: string; label: string }) {
+  const filters = new Map(bench.nodes.map((node) => [node.id, parseBlur(node.styles[property] ?? "")]));
+  const first = filters.get(bench.first.id);
+  if ([...filters.values()].some((filter) => !filter)) {
+    return <label className="field"><span className="field-label">{label}</span><input disabled value={bench.read(property)} readOnly /></label>;
+  }
+  const value = [...filters.values()].every((filter) => filter!.value === first!.value) ? first!.value : MIXED;
+  const change = (text: string) => (node: LayerNode) => ({ [property]: filters.get(node.id)!.write(text) });
+  return (
+    <Field label={label} value={value} placeholder="0" step={1}
+      parse={(text) => text === "" ? "" : number(text, true)}
+      onCommit={(text) => bench.setEach(change(text), label)}
+      onScrub={(text) => bench.preview(text === null ? null : change(text))} />
+  );
+}
 
 /** Shadows lie on top of each other, the first one highest. */
-export function ShadowSection({ bench }: { bench: Bench }) {
+function Shadows({ bench }: { bench: Bench }) {
   const { read, set, preview } = bench;
   const value = read("box-shadow");
   const shadows = value === MIXED ? null : parseShadows(value);
@@ -32,7 +53,7 @@ export function ShadowSection({ bench }: { bench: Bench }) {
             </div>
             <div className="grid-4">
               {PARTS.map(([key, label, short]) => (
-                <Field key={key} label={`Layer ${i + 1} ${label}`} short={short} value={String(shadow[key])} step={1} parse={(text) => { const next = number(text); return next !== null && key === "blur" && Number(next) < 0 ? null : next; }}
+                <Field key={key} label={`Layer ${i + 1} ${label}`} short={short} value={String(shadow[key])} step={1} parse={(text) => number(text, key === "blur")}
                   onCommit={(text) => store(changed(i, { [key]: Number(text) }))} onScrub={(text) => show(text === null ? null : changed(i, { [key]: Number(text) }))} />
               ))}
             </div>
@@ -41,5 +62,19 @@ export function ShadowSection({ bench }: { bench: Bench }) {
       </ul>
       {shadows && <button type="button" className="button" onClick={() => store([...shadows, FRESH])}>{shadows.length === 0 ? "Add a layer" : "Add another layer"}</button>}
     </Section>
+  );
+}
+
+export function ShadowSection({ bench }: { bench: Bench }) {
+  return (
+    <>
+      <Shadows bench={bench} />
+      <Section title="Blur">
+        <div className="blur-fields">
+          <BlurField bench={bench} property="filter" label="Layer blur" />
+          <BlurField bench={bench} property="backdrop-filter" label="Backdrop blur" />
+        </div>
+      </Section>
+    </>
   );
 }
