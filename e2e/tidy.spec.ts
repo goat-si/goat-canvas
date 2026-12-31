@@ -8,6 +8,7 @@ async function selectItems(page: import("@playwright/test").Page, query: string,
   await page.locator(`[data-row="${ids[0]}"]`).click();
   for (const id of ids.slice(1)) await page.locator(`[data-row="${id}"]`).click({ modifiers: ["Control"] });
   await search.fill("");
+  await page.getByTestId("viewport").focus();
   await page.keyboard.press("Shift+2");
 }
 
@@ -69,5 +70,42 @@ test("a complete flex group distributes and tidies through its parent", async ({
   await page.keyboard.press("ControlOrMeta+z");
   await arrange.getByRole("button", { name: "Auto tidy-up" }).click();
   expect(await stylesOf(page, "flex-tidy")).toMatchObject({ "justify-content": "space-between", "align-items": "center" });
-  expect(await layer(page, "flex-a")).toBeVisible();
+  await expect(layer(page, "flex-a")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+z");
+  expect((await stylesOf(page, "flex-tidy"))["align-items"]).toBeUndefined();
+  await tool(page, "patch_layers", { ops: [{ op: "toggle", nodeId: "flex-tidy", locked: true }] });
+  await expect(arrange.getByRole("button", { name: "Auto tidy-up" })).toBeDisabled();
+  await tool(page, "patch_layers", { ops: [
+    { op: "toggle", nodeId: "flex-tidy", locked: false },
+    { op: "insert", parentId: "flex-tidy", node: { id: "flex-d", tag: "div", name: "Flex D", styles: { width: 60 } } },
+  ] });
+  await expect(arrange.getByRole("button", { name: "Distribute across" })).toBeDisabled();
+  await expect(arrange.getByRole("button", { name: "Auto tidy-up" })).toHaveAttribute("title", /all items/);
+  await selectItems(page, "Flex", ["flex-a", "flex-b", "flex-c", "flex-d"]);
+  await tool(page, "patch_layers", { ops: [{ op: "update_style", nodeId: "flex-tidy", styles: { "flex-wrap": "wrap" } }] });
+  await expect(arrange.getByRole("button", { name: "Auto tidy-up" })).toBeDisabled();
+});
+
+test("tidies a column in a master without detaching the linked instance", async ({ page }) => {
+  await open(page);
+  const ids = ["item-a", "item-b", "item-c"];
+  const result = await tool(page, "patch_layers", { ops: [
+    { op: "insert", parentId: "demo-pricing", node: {
+      id: "master-stack", tag: "div", name: "Stack", styles: { display: "flex", "flex-direction": "column", height: 240, gap: 12 },
+      children: ids.map((id) => ({ id, tag: "div", name: id, styles: { height: 40, width: 70 } })),
+    } },
+    { op: "create_component", nodeId: "master-stack" },
+    { op: "instantiate_component", nodeId: "master-stack", parentId: "demo-mobile" },
+  ] });
+  const copy = result.created.find((id: string) => id !== "master-stack");
+  expect(copy).toBeTruthy();
+  await selectItems(page, "item-", ids);
+  const arrange = page.getByRole("toolbar", { name: "Arrange" });
+  await expect(arrange.getByRole("button", { name: "Distribute across" })).toBeDisabled();
+  await expect(arrange.getByRole("button", { name: "Distribute down" })).toBeEnabled();
+  await arrange.getByRole("button", { name: "Auto tidy-up" }).click();
+  await expect(layer(page, copy)).toHaveCSS("justify-content", "space-between");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(layer(page, copy)).toHaveCSS("gap", "12px");
+  expect((await tool(page, "read_layers", { id: copy })).layer.instanceOf).toBe("master-stack");
 });
