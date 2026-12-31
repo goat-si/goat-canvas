@@ -67,6 +67,8 @@ export interface CanvasDoc {
   readonly frames: Readonly<Record<string, ArtboardFrame>>;
   readonly nodes: Readonly<Record<string, LayerNode>>;
   readonly comments: Readonly<Record<string, CanvasComment>>;
+  /** Design tokens by name. A style refers to one as `$name`. */
+  readonly tokens?: Readonly<Record<string, string>>;
 }
 
 export type StyleInput = Readonly<Record<string, string | number | null>>;
