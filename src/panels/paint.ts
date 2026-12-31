@@ -7,6 +7,8 @@ export interface Stop {
 }
 export interface Gradient {
   readonly angle: number;
+  /** Absent for linear gradients. An empty shape keeps the CSS radial default. */
+  readonly radial?: "" | "circle" | "ellipse";
   readonly stops: readonly Stop[];
 }
 
@@ -26,30 +28,54 @@ function placeStops(stops: readonly { color: string; at: number | null }[]): Sto
   });
 }
 
-/** Reads one linear gradient with an angle or a side, and stops in percent. Everything else gives null and is left alone. */
+const isColor = (word: string) => /^(?:#[\da-f]{3,8}|[a-z]+|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\(.+\))$/i.test(word);
+
 export function parseGradient(value: string): Gradient | null {
-  const inside = /^linear-gradient\((.*)\)$/i.exec(value.trim())?.[1];
-  if (inside === undefined || splitTopLevel(value, ",").length !== 1) return null;
-  const parts = splitTopLevel(inside, ",");
+  return /^linear-gradient\(/i.test(value.trim()) ? parseFillGradient(value) : null;
+}
+
+/** Only edit a single gradient whose stops the 0–100% track can represent. */
+export function parseFillGradient(value: string): Gradient | null {
+  const match = /^(linear|radial)-gradient\((.*)\)$/i.exec(value.trim());
+  if (!match || splitTopLevel(value, ",").length !== 1) return null;
+  const parts = splitTopLevel(match[2]!, ",");
   const head = parts[0]?.toLowerCase().replace(/\s+/g, " ") ?? "";
-  const degrees = /^(-?[\d.]+)deg$/.exec(head)?.[1];
-  const angle = degrees !== undefined ? Number(degrees) : head.startsWith("to ") ? SIDE_ANGLES[head] : 180;
-  if (angle === undefined || !Number.isFinite(angle)) return null;
+  let angle = 180;
+  let radial: Gradient["radial"];
+  if (match[1]!.toLowerCase() === "radial") {
+    radial = head === "circle" || head === "ellipse" ? head : "";
+    if (radial) parts.shift();
+  } else if (head.startsWith("to ") || head.endsWith("deg")) {
+    const degrees = /^(-?(?:\d*\.)?\d+)deg$/.exec(head)?.[1];
+    const direction = degrees === undefined ? SIDE_ANGLES[head] : Number(degrees);
+    if (direction === undefined || !Number.isFinite(direction)) return null;
+    angle = ((direction % 360) + 360) % 360;
+    parts.shift();
+  }
   const stops: { color: string; at: number | null }[] = [];
-  for (const part of degrees !== undefined || head.startsWith("to ") ? parts.slice(1) : parts) {
-    const words = splitTopLevel(part, " ");
-    const at = words[1] === undefined ? null : /^-?[\d.]+%$/.test(words[1]) ? Number.parseFloat(words[1]) : Number.NaN;
-    if (!words[0] || words.length > 2 || Number.isNaN(at) || /^[\d.-]/.test(words[0])) return null;
-    stops.push({ color: words[0], at });
+  for (const part of parts) {
+    const [color, place, extra] = splitTopLevel(part, " ");
+    if (!color || extra || (!isColor(color) && !/^\$[a-z][\w-]*$/i.test(color))) return null;
+    if (place && !/^(?:\d*\.)?\d+%$/.test(place)) return null;
+    const at = place ? Number.parseFloat(place) : null;
+    if (at !== null && at > 100) return null;
+    stops.push({ color, at });
   }
   if (stops.length < 2) return null;
   const placed = placeStops(stops);
-  // CSS pushes a stop that lies before its neighbor forward. Sorting it instead would change the picture.
-  return placed.some((stop, i) => i > 0 && stop.at < placed[i - 1]!.at) ? null : { angle: ((angle % 360) + 360) % 360, stops: placed };
+  // Sorting descending positions would change how CSS renders the original.
+  if (placed.some((stop, i) => i > 0 && stop.at < placed[i - 1]!.at)) return null;
+  return radial === undefined ? { angle, stops: placed } : { radial, angle, stops: placed };
 }
 
-export const formatGradient = ({ angle, stops }: Gradient): string =>
-  `linear-gradient(${round(angle)}deg, ${[...stops].sort((a, b) => a.at - b.at).map((stop) => `${stop.color} ${round(stop.at)}%`).join(", ")})`;
+export function formatGradient({ angle, radial, stops }: Gradient): string {
+  const colors = [...stops].sort((a, b) => a.at - b.at).map((stop) => `${stop.color} ${stop.at}%`).join(", ");
+  return radial === undefined ? `linear-gradient(${round(angle)}deg, ${colors})` : `radial-gradient(${radial ? radial + ", " : ""}${colors})`;
+}
+
+export function reverseGradient(gradient: Gradient): Gradient {
+  return { ...gradient, stops: [...gradient.stops].reverse().map(({ color, at }) => ({ color, at: round(100 - at) })) };
+}
 
 export interface Shadow {
   readonly x: number;
@@ -68,8 +94,9 @@ export function parseShadows(value: string): Shadow[] | null {
     const words = splitTopLevel(layer, " ");
     const numbers = words.filter((word) => /^-?(\d|\.\d)/.test(word));
     const rest = words.filter((word) => !numbers.includes(word) && word.toLowerCase() !== "inset");
-    if (numbers.length < 2 || numbers.length > 4 || rest.length > 1 || numbers.some((word) => !/^-?[\d.]+px$/.test(word) && Number(word) !== 0)) return null;
+    if (numbers.length < 2 || numbers.length > 4 || rest.length > 1 || numbers.some((word) => !/^-?(?:\d*\.)?\d+px$/.test(word) && Number(word) !== 0)) return null;
     const [x = 0, y = 0, blur = 0, spread = 0] = numbers.map(Number.parseFloat);
+    if (blur < 0 || ![x, y, blur, spread].every(Number.isFinite) || (rest[0] && !isColor(rest[0]))) return null;
     shadows.push({ x, y, blur, spread, color: rest[0] ?? "currentcolor", inset: words.some((word) => word.toLowerCase() === "inset") });
   }
   return shadows;
@@ -79,19 +106,41 @@ const px = (value: number) => (value === 0 ? "0" : `${round(value)}px`);
 export const formatShadows = (shadows: readonly Shadow[]): string =>
   shadows.map(({ x, y, blur, spread, color, inset }) => [...(inset ? ["inset"] : []), px(x), px(y), px(blur), ...(spread === 0 ? [] : [px(spread)]), color].join(" ")).join(", ");
 
+/** Keep other filter functions in order. Multiple blurs cannot share a single field. */
+export function parseBlur(text: string) {
+  const parts = text.trim() === "none" ? [] : splitTopLevel(text, " ");
+  let index = parts.length;
+  let value = "";
+  for (const [i, part] of parts.entries()) {
+    if (/^(brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|opacity|saturate|sepia)\(.*\)$/i.test(part) && !/\)[a-z-]+\(/i.test(part)) continue;
+    const blur = /^blur\((?:(\d*\.?\d+)px|(0))\)$/i.exec(part);
+    if (!blur || value) return null;
+    index = i;
+    value = blur[1] ?? blur[2]!;
+  }
+  return {
+    value,
+    write(next: string): string | null {
+      const result = [...parts];
+      result.splice(index, 1, ...(Number(next) > 0 ? [`blur(${next}px)`] : []));
+      return result.join(" ") || null;
+    },
+  };
+}
+
 export const CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"] as const;
 export type Corners = readonly [string, string, string, string];
 
-/** The four corners of a layer, from the short form and the long ones. null for elliptic corners. */
+/** The four corners of a layer, from the short form and the long ones. null when expanding the shorthand could change its meaning. */
 export function readCorners(styles: Readonly<Record<string, string>>): Corners | null {
   const short = splitTopLevel(styles["border-radius"] ?? "", " ");
-  if ((styles["border-radius"] ?? "").includes("/")) return null;
+  if (short.length > 4 || (styles["border-radius"] ?? "").includes("/")) return null;
   const [a = "", b = a, c = a, d = b] = short;
   const found = [a, b, c, d].map((value, i) => styles[`border-${CORNERS[i]}-radius`] ?? value);
-  return found.some((value) => splitTopLevel(value, " ").length > 1) ? null : (found as unknown as Corners);
+  return found.some((value) => /\$|^(inherit|initial|unset|revert|revert-layer)$/i.test(value) || splitTopLevel(value, " ").length > 1) ? null : (found as unknown as Corners);
 }
 
-/** The same corners with one of them changed. Elliptic corners stay as they are. */
+/** The same corners with one of them changed. Custom radii stay as they are. */
 export function changeCorner(styles: Readonly<Record<string, string>>, at: number, value: string): Record<string, string | null> {
   const corners = readCorners(styles);
   return corners ? writeCorners(corners.map((corner, i) => (i === at ? value : corner)) as unknown as Corners) : {};
