@@ -59,6 +59,8 @@ export interface CanvasComment {
 }
 
 export interface CanvasDoc {
+  /** Who edits this document here (versions.ts). Lives in memory only. */
+  readonly author?: string;
   readonly id: string;
   readonly name: string;
   readonly pages: readonly CanvasPage[];

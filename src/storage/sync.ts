@@ -5,7 +5,7 @@ import {
   serializeComment, serializeFrame, serializeIndex,
 } from "../core/records.ts";
 import { subtreeIds } from "../core/tree.ts";
-import { knowsMore, lostEdits, newMarks } from "../core/versions.ts";
+import { createAuthor, knowsMore, lostEdits } from "../core/versions.ts";
 import type { CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "../core/types.ts";
 import { ConflictCopies, THEIRS, withTimeout } from "./conflictCopies.ts";
 import { type CanvasStorage, errorCode, type StorageChange } from "./types.ts";
@@ -108,9 +108,7 @@ export class DocSync {
   /** The newest change of each key that still has to be looked at. */
   private readonly news = new Map<string, StorageChange>();
   private readonly copies: ConflictCopies;
-  /** The document as it was last looked at, and the marks of all edits made on this client. */
-  private seen: CanvasDoc | null = null;
-  private readonly mine = new Set<string>();
+  private readonly author = createAuthor();
   private started = false;
   private stopped = false;
 
@@ -189,7 +187,7 @@ export class DocSync {
   /** Starts listening and saving. Call it once the host holds the loaded document. */
   start(): void {
     this.started = true;
-    this.seen = this.host.getDoc();
+    this.host.adopt({ ...this.host.getDoc(), author: this.author }, []);
     if (this.news.size > 0) void this.enqueue(() => this.readNews());
     if (this.pending().length === 0) this.report();
     else this.noteChange();
@@ -280,21 +278,7 @@ export class DocSync {
     return !this.index || list(this.index) !== list(next);
   }
 
-  /** Learns which edits were made here. Everything that comes from others goes through `adopt`. */
-  private track(): void {
-    const doc = this.host.getDoc();
-    if (this.seen === doc || !this.started) return;
-    for (const id in doc.nodes) if (doc.nodes[id] !== this.seen?.nodes[id]) for (const mark of newMarks(this.seen?.nodes[id], doc.nodes[id]!)) this.mine.add(mark);
-    this.seen = doc;
-  }
-  private adopt(doc: CanvasDoc, changed: readonly string[]): void {
-    this.track();
-    this.host.adopt(doc, changed);
-    this.seen = this.host.getDoc();
-  }
-
   private survey(doc = this.host.getDoc()): Survey {
-    this.track();
     const homes = new Map<string, string>();
     for (const id in doc.frames) for (const layer of subtreeIds(doc.nodes, id)) homes.set(layer, id);
     const guests = new Map<string, LayerNode[]>();
@@ -512,8 +496,8 @@ export class DocSync {
     for (;;) {
       const { doc, homes } = this.survey();
       const built = this.build(entries);
-      const lost = (node: LayerNode, whose?: (mark: string) => boolean) => built.doc.nodes[node.id] !== undefined && lostEdits(node, built.doc.nodes[node.id]!, whose).length > 0;
-      const atRisk = Object.values(doc.nodes).filter((node) => lost(node, (mark) => this.mine.has(mark))).map((node) => FRAME_PREFIX + homes.get(node.id)!);
+      const lost = (node: LayerNode, by?: string) => built.doc.nodes[node.id] !== undefined && lostEdits(node, built.doc.nodes[node.id]!, by).length > 0;
+      const atRisk = Object.values(doc.nodes).filter((node) => lost(node, this.author)).map((node) => FRAME_PREFIX + homes.get(node.id)!);
       const wanted = new Map([...new Set([...aside, ...atRisk])].map((key) => [key, serializeOwn(doc, key)] as const));
       const large = [...wanted].filter(([, value]) => value !== null && byteLength(value) > this.storage.maxValueBytes).map(([key]) => key);
       if (large.length > 0) return large;
@@ -560,7 +544,7 @@ export class DocSync {
     this.slots.set(key, { rev, value: remote, ref: null });
     if (!mine || !theirs) return;
     const messages = [...theirs.messages, ...mine.messages.filter((item) => !theirs.messages.some((other) => other.id === item.id))].sort((a, b) => a.at - b.at);
-    this.adopt({ ...doc, comments: { ...doc.comments, [mine.id]: { ...mine, resolved: mine.resolved || theirs.resolved, messages } } }, []);
+    this.host.adopt({ ...doc, comments: { ...doc.comments, [mine.id]: { ...mine, resolved: mine.resolved || theirs.resolved, messages } } }, []);
   }
 
   private async readNews(): Promise<void> {
@@ -636,7 +620,7 @@ export class DocSync {
       const { [id]: _old, ...comments } = doc.comments;
       if (comment) this.slots.set(key, { rev, value, ref: comment });
       else this.slots.delete(key);
-      this.adopt({ ...doc, comments: comment ? { ...comments, [id]: comment } : comments }, []);
+      this.host.adopt({ ...doc, comments: comment ? { ...comments, [id]: comment } : comments }, []);
       return;
     }
     this.apply(this.build([{ key, value, rev }]));
@@ -689,7 +673,7 @@ export class DocSync {
   private apply({ slots, doc, changed, problem }: Built): void {
     if (this.indexRef?.pages === this.host.getDoc().pages) this.indexRef = doc;
     this.slots = slots;
-    this.adopt(doc, changed);
+    this.host.adopt(doc, changed);
     if (problem) this.host.onStatus({ state: "error", detail: problem });
   }
 
@@ -719,7 +703,7 @@ export class DocSync {
     const next = this.inIndexOrder(repairTree(doc));
     for (const id of clean) this.markSaved(next, id);
     if (asStored) this.indexRef = next;
-    this.adopt(next, []);
+    this.host.adopt(next, []);
   }
 
   private inIndexOrder(doc: CanvasDoc): CanvasDoc {

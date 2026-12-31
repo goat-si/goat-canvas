@@ -2,7 +2,7 @@ import { mergeRecord, parsePx, sanitizeStyles } from "./css.ts";
 import { createId, isId } from "./ids.ts";
 import { type CleanNode, cleanName, isContainerTag, isVoidTag, sanitizeAttrs, sanitizeInput, takeText } from "./sanitizer.ts";
 import { changedNodes, isInside, rootIdOf, shallowEqual, subtreeIds } from "./tree.ts";
-import { noteEdits } from "./versions.ts";
+import { createAuthor, noteEdits } from "./versions.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode, LayerPatchOp, PatchResult, StyleInput } from "./types.ts";
 
 export type PatchErrorCode = "invalid_op" | "not_found" | "invalid_target" | "id_in_use";
@@ -292,12 +292,14 @@ export function settle(before: CanvasDoc, after: CanvasDoc): { doc: CanvasDoc; c
   const changedSet = new Set(changed);
   for (const id in after.nodes) nodes[id] = changedSet.has(id) ? after.nodes[id]! : before.nodes[id]!;
   if (touched.size > 1) for (const id of touched) if (after.frames[id]) for (const moved of countMoves(before, nodes, id)) changedSet.add(moved);
+  // Without a name each step counts as someone else's. That is never wrong, only less precise.
+  const author = after.author ?? createAuthor();
   for (const id of changed) {
     const old = before.nodes[id];
     const node = nodes[id];
     if (!old || !node) continue;
     const moved = old.parentId !== node.parentId && (node.moves ?? 0) <= (old.moves ?? 0);
-    nodes[id] = noteEdits(old, moved ? { ...node, moves: (old.moves ?? 0) + 1 } : node);
+    nodes[id] = noteEdits(old, moved ? { ...node, moves: (old.moves ?? 0) + 1 } : node, author);
   }
   const frames: Record<string, ArtboardFrame> = {};
   for (const id in after.frames) {

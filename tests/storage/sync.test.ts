@@ -60,7 +60,7 @@ describe("DocSync", () => {
     expect(writes.mock.calls.map(([key]) => key)).toEqual(["canvas/frame/hero"]);
     expect(one.statuses.at(-1)).toEqual({ state: "saved" });
     const again = await new Client(cells, "again").open();
-    expect(again.doc).toEqual(one.doc);
+    expect({ ...again.doc, author: undefined }).toEqual({ ...one.doc, author: undefined });
   });
 
   it("shows another client's edit, names the changed layers and ignores its own echo", async () => {
@@ -70,8 +70,8 @@ describe("DocSync", () => {
     one.edit([text("a", "Remote")]);
     await settle();
     expect(two.doc.nodes.a!.text).toBe("Remote");
-    expect(two.adopted).toEqual([["a"]]);
-    expect(one.adopted).toEqual([]);
+    expect(two.adopted.flat()).toEqual(["a"]);
+    expect(one.adopted.flat()).toEqual([]);
     expect(two.doc.nodes.b).toEqual(one.doc.nodes.b);
     expect(copies(cells)).toEqual([]);
   });
@@ -585,8 +585,8 @@ describe("DocSync", () => {
   });
 
   it.each([["mine", 200, 1], ["theirs", 1, 200]])("goes on saving when a deletion meets a change that cannot be stored yet, if %s is shown", async (_shown, mine, theirs) => {
-    // The mark of an edit decides between two that were made at once.
-    let mark = mine;
+    // The author decides between two edits that were made at once.
+    let mark = theirs;
     vi.spyOn(crypto, "getRandomValues").mockImplementation((array) => {
       (array as unknown as Uint8Array).fill(mark);
       return array;
@@ -594,14 +594,13 @@ describe("DocSync", () => {
     const cells = new MemoryCells();
     const log: string[] = [];
     const one = await new Client(cells, "one").open(sampleDoc());
+    mark = mine;
     const two = await new Client(cells, "two", sized(3000, log)).open();
     // Two has a text in `a` that is too large to be stored, or copied, anywhere.
     two.edit([text("a", "x".repeat(4000))]);
     two.edit([{ op: "delete", nodeId: "side" }, { op: "insert", parentId: "page-1", node: { id: "later", tag: "div" } }]);
-    mark = theirs;
     one.edit([{ op: "move", nodeId: "row", parentId: "side" }, text("a", "Theirs")]);
     await one.sync.flush();
-    mark = mine;
     await vi.advanceTimersByTimeAsync(30_000);
     expect(cells.cells.get("canvas/frame/later")?.value).toBeTruthy();
     expect(two.statuses.at(-1)).toMatchObject({ state: "error", detail: expect.stringMatching(/smaller|too large/) });
@@ -612,5 +611,28 @@ describe("DocSync", () => {
     const fresh = await new Client(cells, "fresh").open();
     expect(two.doc.nodes.a!.text).toBe(fresh.doc.nodes.a!.text);
     expect([fresh.doc.nodes.a!.text, ...copies(cells).map(([, cell]) => cell.value)].join()).toContain("short");
+  });
+
+  it("does not take many quick edits by someone who saw mine for a conflict, and still keeps mine if they did not", async () => {
+    for (const saw of [true, false]) {
+      const cells = new MemoryCells();
+      const one = await new Client(cells, "one").open(sampleDoc());
+      const two = await new Client(cells, "two").open();
+      const change = async (client: Client, times: number, name: string) => {
+        for (let i = 0; i < times; i += 1) {
+          client.edit([{ op: "update_style", nodeId: "a", styles: { left: `${name === "one" ? 100 : i}px` } }]);
+          if (i % 10 === 9) await settle();
+        }
+      };
+      await change(one, 1, "one");
+      if (saw) await settle();
+      // `row` moves too, so that the two versions of `a` meet in a merge and not in a conflict of one artboard.
+      two.edit([move]);
+      await change(two, 25, "two");
+      for (let i = 0; i < 6; i += 1) await settle();
+      expect(one.doc.nodes.a!.styles.left, `saw: ${saw}`).toBe(two.doc.nodes.a!.styles.left);
+      expect(one.conflicts.length, `saw: ${saw}`).toBe(saw ? 0 : 1);
+      if (!saw) expect(copies(cells).some(([, cell]) => cell.value!.includes("100px"))).toBe(true);
+    }
   });
 });

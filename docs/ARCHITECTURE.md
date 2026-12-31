@@ -75,8 +75,8 @@ another. Its rules:
 - Merging never makes anything unsaved, only an edit on this client does. What the document shows follows from the stored
   records alone (`composeFrames`), whatever the order in which they arrive. A client that only watches writes nothing.
   Only an artboard that receives a layer from one with local edits has to be stored as well.
-- A layer's place and its content are two questions. Each field notes in `edits` how often it was edited and the marks of the
-  last edits (`core/versions.ts`). Where two stored versions meet, each field comes from the one that edited it more often, so
+- A layer's place and its content are two questions. Each field notes in `edits` how often it was edited and up to which
+  edit each author is included (`core/versions.ts`). Where two stored versions meet, each field comes from the one that edited it more often, so
   text typed into a group survives when someone else moves the group.
 - Before a new picture replaces something on screen, a client looks for edits of its own that the new version was made without.
   It keeps them in a conflict copy first and tells the person. So whoever has made an edit also looks after it.

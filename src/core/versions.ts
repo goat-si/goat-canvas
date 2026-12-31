@@ -2,10 +2,11 @@ import { createId } from "./ids.ts";
 import type { LayerNode } from "./types.ts";
 
 /**
- * A layer notes the edits of each of its fields in `edits`, under names such as `text` or `styles.color`: how many there were
- * and the marks of the last few, newest first, as in `3.k2f9.x81b.p0q3`. When two stored versions of a layer meet, each field
- * comes from the version that edited it more often. Everyone who has read the same two versions gets the same layer, whatever
- * came first. The marks tell whether one version was made with knowledge of the other.
+ * A layer notes the edits of each of its fields in `edits`, under names such as `text` or `styles.color`: how many there were,
+ * and up to which one each author is included, the last author first, as in `7.k2f9-7.x81b-3`. When two stored versions of a
+ * layer meet, each field comes from the version that edited it more often. Everyone who has read the same two versions gets
+ * the same layer, whatever came first. The authors tell whether one version was made with knowledge of the other: it was, if
+ * it includes the other's author up to that edit.
  */
 type FieldValue = string | boolean | readonly string[] | undefined;
 
@@ -28,37 +29,42 @@ function write(node: LayerNode, field: string, value: FieldValue): LayerNode {
   return (group ? { ...node, [group]: target } : target) as unknown as LayerNode;
 }
 
-const MARKS = 6;
+/** Authors that a field remembers. One tab is one author, so this is far more than who edits a field at the same time. */
+const AUTHORS = 8;
 interface Version {
   readonly count: number;
-  readonly marks: readonly string[];
+  readonly authors: readonly { readonly name: string; readonly upTo: number }[];
 }
-const NONE: Version = { count: 0, marks: [] };
+const NONE: Version = { count: 0, authors: [] };
 function version(node: LayerNode, field: string): Version {
   const text = node.edits && Object.hasOwn(node.edits, field) ? node.edits[field]! : null;
   if (text === null) return NONE;
-  const [count, ...marks] = text.split(".");
-  return { count: Number(count), marks };
+  const [count, ...authors] = text.split(".");
+  return { count: Number(count), authors: authors.map((item) => ({ name: item.slice(0, item.indexOf("-")), upTo: Number(item.slice(item.indexOf("-") + 1)) })) };
 }
-const note = (after: Version, mark: string) => [after.count + 1, mark, ...after.marks].slice(0, MARKS + 1).join(".");
+const text = ({ count, authors }: Version) => [count, ...authors.slice(0, AUTHORS).map(({ name, upTo }) => `${name}-${upTo}`)].join(".");
+const editedBy = ({ count, authors }: Version, name: string) => text({ count: count + 1, authors: [{ name, upTo: count + 1 }, ...authors.filter((author) => author.name !== name)] });
 
-/** Whether version `a` of a field is shown rather than `b`. Equal counts are decided by the mark, so that all agree. */
-const newer = (a: Version, b: Version) => a.count > b.count || (a.count === b.count && (a.marks[0] ?? "") > (b.marks[0] ?? ""));
+/** Whether version `a` of a field is shown rather than `b`. Equal counts are decided by the author, so that all agree. */
+const newer = (a: Version, b: Version) => a.count > b.count || (a.count === b.count && (a.authors[0]?.name ?? "") > (b.authors[0]?.name ?? ""));
 
 function changedFields(a: LayerNode, b: LayerNode): string[] {
   const keys = (group: "styles" | "attrs") => (a[group] === b[group] ? [] : [...new Set([...Object.keys(a[group]), ...Object.keys(b[group])])].map((key) => `${group}.${key}`));
   return [...PLAIN, "hidden", "locked", ...keys("styles"), ...keys("attrs")].filter((field) => !same(read(a, field), read(b, field)));
 }
 
+/** A name for whoever edits from here on. */
+export const createAuthor = () => createId("").slice(0, 8);
+
 /** `after` with a note for every field that differs from `before`. */
-export function noteEdits(before: LayerNode, after: LayerNode): LayerNode {
+export function noteEdits(before: LayerNode, after: LayerNode, author: string): LayerNode {
   const changed = new Set(changedFields(before, after));
   if (changed.size === 0 && before.edits === after.edits) return after;
   const edits: Record<string, string> = {};
   for (const field of new Set([...Object.keys(before.edits ?? {}), ...Object.keys(after.edits ?? {}), ...changed])) {
     const [a, b] = [version(before, field), version(after, field)];
     const last = newer(b, a) ? b : a;
-    edits[field] = changed.has(field) ? note(last, createId("").slice(0, 6)) : [last.count, ...last.marks].join(".");
+    edits[field] = changed.has(field) ? editedBy(last, author) : text(last);
   }
   return Object.keys(edits).length > 0 ? { ...after, edits } : after;
 }
@@ -75,21 +81,16 @@ export function mergeVersions(node: LayerNode, other: LayerNode): LayerNode {
 }
 
 /**
- * Fields of `node` whose last edit `next` was made without, and which look different there. `whose` narrows them down by the
- * mark of that edit.
+ * Fields of `node` whose last edit `next` was made without, and which look different there. `by` narrows them down to one author.
  */
-export function lostEdits(node: LayerNode, next: LayerNode, whose: (mark: string) => boolean = () => true): string[] {
+export function lostEdits(node: LayerNode, next: LayerNode, by?: string): string[] {
   if (node === next || !node.edits) return [];
   return Object.keys(node.edits).filter((field) => {
-    const mark = version(node, field).marks[0];
-    return field !== "children" && mark !== undefined && whose(mark) && !version(next, field).marks.includes(mark) && !same(read(node, field), read(next, field));
+    const last = version(node, field).authors[0];
+    if (field === "children" || !last || (by !== undefined && last.name !== by)) return false;
+    const included = version(next, field).authors.some(({ name, upTo }) => name === last.name && upTo >= last.upTo);
+    return !included && !same(read(node, field), read(next, field));
   });
-}
-
-/** The marks of the edits that `after` has and `before` has not. */
-export function newMarks(before: LayerNode | undefined, after: LayerNode): string[] {
-  if (!after.edits || before?.edits === after.edits) return [];
-  return Object.keys(after.edits).filter((field) => before?.edits?.[field] !== after.edits![field]).map((field) => version(after, field).marks[0]).filter((mark) => mark !== undefined);
 }
 
 /**
@@ -97,21 +98,21 @@ export function newMarks(before: LayerNode | undefined, after: LayerNode): strin
  * first layer inside. Its ID follows from the box, so that it is the same everywhere.
  */
 export function splitText(node: LayerNode, taken: (id: string) => LayerNode | undefined): { node: LayerNode; child: LayerNode | null } {
-  const { text, ...rest } = node;
-  const bare: LayerNode = { ...rest, edits: { ...node.edits, text: note(version(node, "text"), "split") } };
-  if (!text?.trim()) return { node: bare, child: null };
+  const { text: typed, ...rest } = node;
+  const bare: LayerNode = { ...rest, edits: { ...node.edits, text: editedBy(version(node, "text"), "split") } };
+  if (!typed?.trim()) return { node: bare, child: null };
   let id = `${node.id.slice(0, 56)}-text`;
   for (let i = 2; taken(id); i += 1) {
-    if (taken(id)!.text === text) return { node: bare, child: null };
+    if (taken(id)!.text === typed) return { node: bare, child: null };
     id = `${node.id.slice(0, 56)}-text${i}`;
   }
-  const child: LayerNode = { id, tag: "span", name: text.trim().replace(/\s+/g, " ").slice(0, 32), parentId: node.id, children: [], styles: {}, attrs: {}, text };
+  const child: LayerNode = { id, tag: "span", name: typed.trim().replace(/\s+/g, " ").slice(0, 32), parentId: node.id, children: [], styles: {}, attrs: {}, text: typed };
   return { node: { ...bare, children: [id, ...node.children] }, child };
 }
 
 export function parseEdits(raw: unknown): { edits?: Record<string, string> } {
   if (typeof raw !== "object" || raw === null) return {};
-  const edits = Object.entries(raw).filter((item): item is [string, string] => /^(name|text|children|hidden|locked|(styles|attrs)\.[\w-]{1,60})$/.test(item[0]) && typeof item[1] === "string" && /^[1-9]\d{0,8}(\.[a-z0-9]{1,12}){1,6}$/.test(item[1]));
+  const edits = Object.entries(raw).filter((item): item is [string, string] => /^(name|text|children|hidden|locked|(styles|attrs)\.[\w-]{1,60})$/.test(item[0]) && typeof item[1] === "string" && /^[1-9]\d{0,8}(\.[a-z0-9]{1,12}-[1-9]\d{0,8}){1,8}$/.test(item[1]));
   return edits.length > 0 ? { edits: Object.fromEntries(edits) } : {};
 }
 
