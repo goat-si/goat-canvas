@@ -7,7 +7,10 @@ import type { CanvasStorage } from "../../src/storage/types.ts";
 import { sampleDoc, treeProblems } from "../helpers.ts";
 
 beforeEach(() => void vi.useFakeTimers());
-afterEach(() => void vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 function generator(seed: number) {
   let state = seed;
@@ -58,6 +61,13 @@ const image = (size: number) => `data:image/png;base64,${"iVBO".repeat(size / 4)
 
 it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, limit $limit)", async ({ seed, limit }) => {
   const random = generator(seed * 7919);
+  // IDs and edit marks come from here too, so that a seed always gives the same run.
+  const bytes = generator(seed * 104_729);
+  vi.spyOn(crypto, "getRandomValues").mockImplementation((array) => {
+    const view = array as unknown as Uint8Array;
+    for (let i = 0; i < view.length; i += 1) view[i] = bytes(256);
+    return array;
+  });
   const cells = new MemoryCells();
   let calm = false;
   let writes = 0;
@@ -91,6 +101,8 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   const inserted = new Set(Object.keys(sampleDoc().nodes));
   const deleted = new Set<string>();
   const pictures = new Set<string>();
+  /** Everything that was typed or set and not replaced by someone who saw it. */
+  const words = new Map<string, string>();
   let edits = 0;
   writes = 0;
   for (let i = 0; i < 60; i += 1) {
@@ -104,11 +116,18 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
       { op: "rename", nodeId: pick(), name: `Name ${i}` }, { op: "insert", parentId: "page-1", node: { id, tag: "div" } }, { op: "delete", nodeId: pick() },
       { op: "insert", parentId: pick(), node: { id, tag: "img", attrs: { src } } },
     ];
-    const op = ops[random(5) === 0 ? 6 : random(random(4) === 0 ? 6 : 4)]!;
+    const target = pick();
+    const typed: LayerPatchOp = random(2) === 0 ? { op: "update_text", nodeId: target, text: `typed-${i}.` } : { op: "update_attrs", nodeId: target, attrs: { title: `typed-${i}.` } };
+    const op = random(3) === 0 ? typed : ops[random(5) === 0 ? 6 : random(random(4) === 0 ? 6 : 4)]!;
     try {
       const { doc } = applyLayerPatches(client.doc, [op]);
       if (op.op === "insert") inserted.add(id);
       if (doc.nodes[id]?.tag === "img") pictures.add(src);
+      const wordsIn = ({ nodes }: CanvasDoc) => new Set(Object.values(nodes).flatMap(({ text = "", attrs }) => [text, attrs.title ?? ""]));
+      const now = wordsIn(doc);
+      // Seen by this person and gone after the edit: replaced or deleted on purpose.
+      for (const word of wordsIn(client.doc)) if (!now.has(word)) words.delete(word);
+      if (op === typed) words.set(`typed-${i}.`, target);
       for (const old in client.doc.nodes) if (!doc.nodes[old]) deleted.add(old);
       client.doc = doc;
       client.sync.noteChange();
@@ -131,6 +150,10 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   // What does not fit into the storage must at least still be on the screen of the person who made it.
   const kept = [...copies, ...[...cells.cells.values()].map((cell) => cell.value ?? ""), ...people.map(({ doc }) => JSON.stringify(Object.values(doc.nodes)))].join("\n");
   expect([...inserted].filter((id) => !deleted.has(id) && !kept.includes(`"id":"${id}"`)), "lost layers").toEqual([]);
+  for (const { status } of everyone) expect(["saved", "error"], "nobody is left waiting").toContain(status.state);
+  // A stale stored copy does not count: what a fresh client shows, a conflict copy, or the screen of its author if it is refused.
+  const visible = [...copies, JSON.stringify(Object.values(fresh.doc.nodes)), ...people.filter(({ status }) => status.state === "error").map(({ doc }) => JSON.stringify(Object.values(doc.nodes)))].join("\n");
+  expect([...words].filter(([word]) => !visible.includes(word)), "lost words").toEqual([]);
   for (const { doc } of everyone) {
     expect(treeProblems(doc)).toEqual([]);
     for (const node of Object.values(doc.nodes)) if (node.attrs.src) expect(pictures.has(node.attrs.src), "a picture is whole").toBe(true);

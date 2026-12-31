@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -53,4 +53,11 @@ describe("the lock of a document file", () => {
     expect(await withLock(path, async () => "in")).toBe("in");
     expect(await readdir(folder)).toEqual([]);
   });
+
+  it("replaces a folder that an older version left as its lock, and never waits without an end", async () => {
+    await mkdir(`${path}.lock`);
+    await utimes(`${path}.lock`, LONG_AGO, LONG_AGO);
+    expect(await withLock(path, async () => "in")).toBe("in");
+    expect(await readdir(folder)).toEqual([]);
+  }, 8000);
 });

@@ -62,7 +62,9 @@ const isDead = (file: string) => stat(file).then(({ mtimeMs }) => Date.now() - m
  * once more, and moves away exactly the one it saw.
  */
 async function clearDead(lock: string, token: string): Promise<void> {
-  const seen = await read(lock);
+  // Older versions made a folder as their lock. It has no owner to read, and counts as one without a name.
+  const look = () => stat(lock).then((found) => (found.isDirectory() ? "" : read(lock)), () => null);
+  const seen = await look();
   if (seen === null) return;
   const claim = `${lock}.claim-dead`;
   if (!(await make(claim, token))) {
@@ -70,10 +72,10 @@ async function clearDead(lock: string, token: string): Promise<void> {
     return;
   }
   try {
-    if ((await read(lock)) !== seen || !(await isDead(lock))) return;
+    if ((await look()) !== seen || !(await isDead(lock))) return;
     const away = `${lock}.${token}`;
     await rename(lock, away);
-    await rm(away, { force: true });
+    await rm(away, { force: true, recursive: true });
   } finally {
     if ((await read(claim)) === token) await rm(claim, { force: true });
   }
@@ -88,7 +90,7 @@ export async function withLock<T>(path: string, work: (held: () => Promise<void>
   const token = randomUUID();
   for (const start = Date.now(); !(await make(lock, token)); ) {
     if (await isDead(lock)) await clearDead(lock, token);
-    else if (Date.now() - start > LOCK_WAIT_MS) throw new Error("the document is in use by another server");
+    if (Date.now() - start > LOCK_WAIT_MS) throw new Error("the document is in use by another server");
     await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 20));
   }
   try {

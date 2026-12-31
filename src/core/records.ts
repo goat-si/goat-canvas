@@ -5,6 +5,7 @@ import { repairTree } from "./history.ts";
 import { MAX_FRAME, MAX_LAYERS, MIN_FRAME } from "./patch.ts";
 import { cleanName, cleanText, isAllowedTag, isContainerTag, isSvgTag, isVoidTag, sanitizeAttrs } from "./sanitizer.ts";
 import { sameNode, shallowEqual, subtreeIds } from "./tree.ts";
+import { mergeVersions, parseEdits, sameEdits, splitText } from "./versions.ts";
 import type { ArtboardFrame, CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 
 export const INDEX_KEY = "canvas/index";
@@ -76,6 +77,7 @@ export function parseFrame(text: string, dropped: string[] = []): FrameRecord | 
       ...(item.hidden === true ? { hidden: true } : {}),
       ...(item.locked === true ? { locked: true } : {}),
       ...(typeof item.moves === "number" && item.moves > 0 ? { moves: Math.trunc(number(item.moves, 0)) } : {}),
+      ...parseEdits(item.edits),
     };
   }
   if (!nodes[id]) return null;
@@ -126,13 +128,14 @@ export function parseComment(text: string): CanvasComment | null {
  * Puts stored artboards into the document in place of the ones it shows. The other artboards stay as they are.
  *
  * Two artboards can hold the same layer, because a move between them is two writes. The layer is shown where its `moves` is
- * higher, and with equal numbers in the artboard with the smaller ID. The result depends only on what is put in and never on
- * the order, so everyone who has read the same records sees the same document without writing anything.
+ * higher, and with equal numbers in the artboard with the smaller ID. What it contains comes from all versions, each field
+ * from the one that edited it more often. The result depends only on what is put in and never on the order, so everyone who
+ * has read the same records sees the same document without writing anything.
  *
  * `spares` are stored layers of artboards that are not replaced. They count like the others, so that a layer is not lost when
  * the artboard that showed it lets go of it.
  *
- * `mixed` names the replaced artboards that now show a layer from one that was not replaced, so no record holds them as shown.
+ * `mixed` names the replaced artboards that now show something from one that was not replaced, so no record holds them as shown.
  */
 export function composeFrames(
   doc: CanvasDoc, records: readonly FrameRecord[], skip: (layer: string, frameId: string) => boolean = () => false,
@@ -142,7 +145,9 @@ export function composeFrames(
   const nodes: Record<string, LayerNode> = {};
   const origin = new Map<string, string>();
   const shown = new Set<string>();
+  const versions = new Map<string, { readonly node: LayerNode; readonly local: boolean }[]>();
   const offer = (node: LayerNode, frameId: string, asShown = false) => {
+    versions.set(node.id, [...(versions.get(node.id) ?? []), { node, local: asShown }]);
     const rival = nodes[node.id];
     if (rival && node.id !== frameId) {
       const lead = (node.moves ?? 0) - (rival.moves ?? 0);
@@ -157,21 +162,37 @@ export function composeFrames(
   for (const id in doc.frames) if (!placed.has(id)) for (const layer of subtreeIds(doc.nodes, id)) offer(doc.nodes[layer]!, id, true);
   for (const { frame, nodes: layers } of records) for (const layer in layers) if (!skip(layer, frame.id)) offer(layers[layer]!, frame.id);
   for (const { node, frameId } of spares) offer(node, frameId);
+  for (const [id, all] of versions) {
+    if (all.length < 2) continue;
+    // What is stored first, so that a local version only counts where it knows more.
+    const stored = all.filter((item) => !item.local).reduce((node, item) => mergeVersions(node, item.node), nodes[id]!);
+    nodes[id] = all.filter((item) => item.local).reduce((node, item) => mergeVersions(node, item.node), stored);
+    if (nodes[id] !== stored) shown.add(id);
+  }
 
   const frames = { ...doc.frames };
   for (const { frame } of records) frames[frame.id] = frame;
   hangUp(nodes, origin);
   // Sorted, so that layers which a parent does not list yet are added in the same order everywhere.
   const sorted = Object.fromEntries(Object.keys(nodes).sort().map((id) => [id, nodes[id]!]));
-  const whole = repairTree({ ...doc, nodes: sorted, frames });
+  const repaired = repairTree({ ...doc, nodes: sorted, frames });
+  const whole = { ...repaired, nodes: { ...repaired.nodes } };
+  for (const id of Object.keys(whole.nodes)) {
+    if (whole.nodes[id]!.text === undefined || whole.nodes[id]!.children.length === 0) continue;
+    const { node, child } = splitText(whole.nodes[id]!, (wanted) => whole.nodes[wanted]);
+    whole.nodes[id] = node;
+    if (!child) continue;
+    whole.nodes[child.id] = child;
+    origin.set(child.id, origin.get(id)!);
+    if (shown.has(id)) shown.add(child.id);
+  }
   // A layer that followed its parent into another artboard has moved too, although no record says so yet.
   const carried: Record<string, LayerNode> = {};
   const mixed = new Set<string>();
   for (const id in whole.frames) {
     for (const layer of subtreeIds(whole.nodes, id)) {
-      if (origin.get(layer) === id) continue;
-      carried[layer] = { ...whole.nodes[layer]!, moves: (whole.nodes[layer]!.moves ?? 0) + 1 };
       if (shown.has(layer) && placed.has(id)) mixed.add(id);
+      if (origin.get(layer) !== id) carried[layer] = { ...whole.nodes[layer]!, moves: (whole.nodes[layer]!.moves ?? 0) + 1 };
     }
   }
   return { doc: { ...whole, nodes: { ...whole.nodes, ...carried } }, mixed };
@@ -214,7 +235,7 @@ export function followRemote(before: CanvasDoc, after: CanvasDoc): { doc: Canvas
   const touched = new Set<string>();
   for (const id in after.nodes) {
     const old = before.nodes[id];
-    if (old && sameNode(old, after.nodes[id]!)) nodes[id] = old;
+    if (old && sameNode(old, after.nodes[id]!)) nodes[id] = sameEdits(old, after.nodes[id]!) ? old : after.nodes[id]!;
     else {
       nodes[id] = after.nodes[id]!;
       changed.add(id);

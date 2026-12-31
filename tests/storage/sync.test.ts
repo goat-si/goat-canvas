@@ -505,4 +505,101 @@ describe("DocSync", () => {
     expect(two.doc.frames.side).toBeDefined();
     expect(cells.cells.get("canvas/frame/side")!.value).not.toBeNull();
   });
+
+  const move = { op: "move", nodeId: "row", parentId: "side" } as const;
+  const everywhere = async (cells: MemoryCells, clients: Client[]) => [...clients, await new Client(cells, "fresh").open()].map(({ doc }) => doc);
+
+  it("keeps text typed into a layer while someone else moves its group to another artboard", async () => {
+    // Typed before the move is known, and either not stored yet or stored just before the move is.
+    for (const typedFirst of [true, false]) {
+      const cells = new MemoryCells();
+      const one = await new Client(cells, "one").open(sampleDoc());
+      const two = await new Client(cells, "two").open();
+      one.edit([text("a", "Typed by one")]);
+      two.edit([move, { op: "update_style", nodeId: "a", styles: { color: "#ff0000" } }]);
+      await (typedFirst ? one : two).sync.flush();
+      await (typedFirst ? two : one).sync.flush();
+      for (let i = 0; i < 6; i += 1) await settle();
+      // Later edits of the old artboard must not take away what is only stored there.
+      one.edit([text("title", "Next")]);
+      two.edit([{ op: "rename", nodeId: "side", name: "Later" }]);
+      for (let i = 0; i < 6; i += 1) await settle();
+      for (const doc of await everywhere(cells, [one, two])) {
+        expect(doc.nodes.row!.parentId, `typed first: ${typedFirst}`).toBe("side");
+        expect(doc.nodes.a, `typed first: ${typedFirst}`).toMatchObject({ text: "Typed by one", styles: { color: "#ff0000" } });
+      }
+    }
+  });
+
+  it("keeps both versions when two people change the same text while its group moves", async () => {
+    for (const oneFirst of [true, false]) {
+      const cells = new MemoryCells();
+      const one = await new Client(cells, "one").open(sampleDoc());
+      const two = await new Client(cells, "two").open();
+      one.edit([text("a", "From one")]);
+      two.edit([move, text("a", "From two")]);
+      await (oneFirst ? one : two).sync.flush();
+      await (oneFirst ? two : one).sync.flush();
+      for (let i = 0; i < 6; i += 1) await settle();
+      const docs = await everywhere(cells, [one, two]);
+      const shown = docs[0]!.nodes.a!.text!;
+      expect(["From one", "From two"]).toContain(shown);
+      for (const doc of docs) expect(doc.nodes.a!.text).toBe(shown);
+      const other = shown === "From one" ? "From two" : "From one";
+      expect(copies(cells).some(([, cell]) => cell.value!.includes(other)), `${other} is in a conflict copy`).toBe(true);
+      expect(one.conflicts.length + two.conflicts.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("does not read in a loop while a save has to wait", async () => {
+    for (const blocked of ["budget", "rate_limited"]) {
+      const cells = new MemoryCells();
+      let reads = 0;
+      let tries = 0;
+      let refuse = false;
+      const one = await new Client(cells, "one", (storage) => ({
+        ...storage, writesPerMinute: blocked === "budget" ? 8 : 24,
+        getWithRev: (key) => ((reads += 1), storage.getWithRev(key)),
+        set: (key, value, options) => ((tries += 1), refuse ? Promise.reject(new Error("rate_limited")) : storage.set(key, value, options)),
+      })).open(sampleDoc());
+      for (let i = 0; i < 8; i += 1) {
+        one.edit([text("title", `Edit ${i}`)]);
+        await settle();
+      }
+      refuse = blocked === "rate_limited";
+      one.edit([text("title", "Mine")]);
+      const agent = memoryStorage(cells, "agent");
+      await agent.set("canvas/frame/hero", (await agent.getWithRev("canvas/frame/hero"))!.value.replace("First", "Remote"));
+      reads = 0;
+      tries = 0;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(reads, blocked).toBeLessThan(15);
+      expect(tries, blocked).toBeLessThan(8);
+      refuse = false;
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(one.statuses.at(-1), blocked).toEqual({ state: "saved" });
+    }
+  });
+
+  it("goes on saving when a deletion meets a change that cannot be shown yet", async () => {
+    const cells = new MemoryCells();
+    const log: string[] = [];
+    const one = await new Client(cells, "one").open(sampleDoc());
+    const two = await new Client(cells, "two", sized(3000, log)).open();
+    // Two has a text in `a` that is too large to be stored, or copied, anywhere.
+    two.edit([text("a", "x".repeat(4000))]);
+    one.edit([{ op: "move", nodeId: "row", parentId: "side" }, text("a", "Theirs")]);
+    await one.sync.flush();
+    two.edit([{ op: "delete", nodeId: "side" }, { op: "insert", parentId: "page-1", node: { id: "later", tag: "div" } }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(cells.cells.get("canvas/frame/later")?.value).toBeTruthy();
+    expect(two.statuses.at(-1)).toMatchObject({ state: "error", detail: expect.stringContaining("smaller") });
+    expect(two.doc.nodes.a!.text).toHaveLength(4000);
+    two.edit([text("a", "short")]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(two.statuses.at(-1)).toEqual({ state: "saved" });
+    const fresh = await new Client(cells, "fresh").open();
+    expect(two.doc.nodes.a!.text).toBe(fresh.doc.nodes.a!.text);
+    expect([fresh.doc.nodes.a!.text, ...copies(cells).map(([, cell]) => cell.value)].join()).toContain("short");
+  });
 });
