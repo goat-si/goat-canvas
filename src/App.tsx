@@ -1,17 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ARTBOARDS } from "./components/blocks.ts";
 import { CanvasTools } from "./components/CanvasTools.tsx";
+import { CommandPalette } from "./components/CommandPalette.tsx";
 import { CommentLayer } from "./components/CommentLayer.tsx";
+import { ImportDialog } from "./components/ImportDialog.tsx";
+import { addArtboard } from "./components/insert.ts";
 import { ConflictBar, Dialog, Toasts } from "./components/Notices.tsx";
 import { SelectionBar } from "./components/SelectionBar.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { CanvasView } from "./interaction/canvasView.ts";
 import { listenToKeyboard } from "./interaction/keyboard.ts";
-import { addPreset, PRESETS } from "./interaction/presets.ts";
 import { LayersPanel } from "./panels/LayersPanel.tsx";
 import { RightPanel } from "./panels/RightPanel.tsx";
-import type { Editor, Phase } from "./state/editor.ts";
+import { type Editor, NARROW, type Phase, SHEET } from "./state/editor.ts";
 import { AppProvider, useApp, useEditor } from "./state/useEditor.ts";
-import { useSyncExternalStore } from "react";
+import "./styles/palette.css";
 
 export function App({ editor, onRetry }: { editor: Editor; onRetry: () => void }) {
   const phase = useSyncExternalStore(editor.subscribe, () => editor.state.phase);
@@ -33,6 +36,46 @@ function Opening({ phase, onRetry }: { phase: Phase; onRetry: () => void }) {
   );
 }
 
+/** Lets a field store what was typed. React tells a field that goes away nothing. */
+function finishTyping(): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !active.closest(".panel")) return false;
+  active.blur();
+  return true;
+}
+
+/** Keys that work everywhere in the app, also while a field has the focus. They run before the canvas sees them. */
+function listenToAppKeys(view: CanvasView): () => void {
+  const { editor } = view;
+  const onKey = (event: KeyboardEvent) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.isComposing || editor.state.dialog) return;
+    const { modal } = editor.state;
+    if (event.key.toLowerCase() === "k") {
+      if (modal === "import") return;
+      view.text.finish();
+      editor.set({ modal: modal === "palette" ? null : "palette" });
+    } else if (event.code === "Backslash" && !modal) {
+      if (finishTyping()) view.viewport.focus({ preventScroll: true });
+      editor.togglePanels();
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  addEventListener("keydown", onKey, true);
+  return () => removeEventListener("keydown", onKey, true);
+}
+
+/** Follows the width of the window or the dock. */
+function watchWidth(editor: Editor): () => void {
+  const narrow = matchMedia(`(max-width: ${NARROW - 1}px)`);
+  const onChange = () => {
+    finishTyping();
+    editor.fitPanels(narrow.matches);
+  };
+  narrow.addEventListener("change", onChange);
+  return () => narrow.removeEventListener("change", onChange);
+}
+
 function Workspace({ editor }: { editor: Editor }) {
   const viewport = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
@@ -40,10 +83,10 @@ function Workspace({ editor }: { editor: Editor }) {
   const [view, setView] = useState<CanvasView | null>(null);
   useEffect(() => {
     const next = new CanvasView(editor, viewport.current!, world.current!, overlay.current!);
-    const stopKeys = listenToKeyboard(next);
+    const stops = [listenToAppKeys(next), listenToKeyboard(next), watchWidth(editor)];
     setView(next);
     return () => {
-      stopKeys();
+      for (const stop of stops) stop();
       next.destroy();
       setView(null);
     };
@@ -69,13 +112,27 @@ function Workspace({ editor }: { editor: Editor }) {
           </AppProvider>
         )}
       </main>
+      {app && <AppProvider value={app}><OpenModal /></AppProvider>}
     </div>
   );
 }
 
+function OpenModal() {
+  const modal = useEditor((state) => state.modal);
+  return modal === "palette" ? <CommandPalette /> : modal === "import" ? <ImportDialog /> : null;
+}
+
 function Panels() {
+  const { editor, view } = useApp();
   const leftOpen = useEditor((state) => state.leftOpen);
   const rightOpen = useEditor((state) => state.rightOpen);
+  // In a dock the sheet takes half of the height, and what is being edited must not end up behind it.
+  useEffect(() => {
+    const [selected] = editor.state.selection;
+    if (!selected || innerWidth > SHEET || (!leftOpen && !rightOpen)) return;
+    const frame = requestAnimationFrame(() => view.reveal(selected));
+    return () => cancelAnimationFrame(frame);
+  }, [editor, view, leftOpen, rightOpen]);
   return (
     <>
       {leftOpen && <LayersPanel />}
@@ -96,7 +153,11 @@ function CanvasState() {
         <div className="empty-page">
           <h1>This page is empty</h1>
           <p>Start with an artboard. You can also draw one with F, or paste HTML.</p>
-          <div>{PRESETS.map((preset) => <button key={preset.name} type="button" className="button" onClick={() => addPreset(editor, view, preset)}>{preset.name}</button>)}</div>
+          <div>{ARTBOARDS.map((size) => <button key={size.name} type="button" className="button" title={`${size.width} × ${size.height}`} onClick={() => addArtboard(editor, view, size)}>{size.name}</button>)}</div>
+          <div>
+            <button type="button" className="button is-quiet" onClick={() => editor.set({ modal: "palette" })}>Insert a block</button>
+            <button type="button" className="button is-quiet" onClick={() => editor.set({ modal: "import" })}>Import HTML</button>
+          </div>
         </div>
       )}
     </>

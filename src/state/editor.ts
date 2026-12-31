@@ -1,3 +1,4 @@
+import { readTheme, type Theme } from "../app/preferences.ts";
 import { addComment, type CommentAnchor, deleteComment, replyToComment, resolveComment } from "../core/comments.ts";
 import { diffDocs, EMPTY_HISTORY, type History, record, step } from "../core/history.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../core/pages.ts";
@@ -11,7 +12,19 @@ import type { ConflictNotice, SaveStatus } from "../storage/sync.ts";
 import { toInput } from "./layerInput.ts";
 
 export type Tool = "select" | "hand" | "frame" | "box" | "text" | "comment";
-export type RightTab = "design" | "comments";
+export type RightTab = "design" | "code" | "comments";
+export type Modal = "palette" | "import";
+export type PanelSide = "left" | "right";
+/** Under this width the panels take turns, because two of them would leave no canvas. */
+export const NARROW = 860;
+/** Up to this width a panel is a sheet under the canvas. The style sheets use the same number. */
+export const SHEET = 520;
+
+/** The newest change that did not come from this window. */
+export interface OutsideChange {
+  readonly source: "agent" | "remote";
+  readonly ids: readonly string[];
+}
 export interface Toast {
   readonly id: number;
   readonly text: string;
@@ -47,7 +60,10 @@ export interface EditorState {
   readonly leftOpen: boolean;
   readonly rightOpen: boolean;
   readonly wheelMode: WheelMode;
+  readonly theme: Theme;
   readonly dialog: TextDialog | null;
+  readonly modal: Modal | null;
+  readonly outside: OutsideChange | null;
 }
 
 export type ChangeSource = "person" | "agent" | "remote";
@@ -62,12 +78,17 @@ export class Editor {
   readCopy: (key: string) => Promise<string | null> = async () => null;
   private readonly listeners = new Set<() => void>();
   private toastId = 0;
+  /** The panels of a wide window, for when a narrow one gets wide again. */
+  private wide = { leftOpen: true, rightOpen: true };
+  /** The panels that Cmd+\ closed. */
+  private cleared: { readonly leftOpen: boolean; readonly rightOpen: boolean } | null = null;
 
   constructor(doc: CanvasDoc = createDoc()) {
     const wide = typeof innerWidth === "number" ? innerWidth : 1440;
     this.state = {
       phase: { name: "loading" }, doc, pageId: doc.pages[0]!.id, selection: [], editingId: null, tool: "select", history: EMPTY_HISTORY, status: { state: "saved" }, storage: null,
-      conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= 860, wheelMode: "auto", dialog: null,
+      conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= NARROW, wheelMode: "auto",
+      theme: typeof document === "undefined" ? "system" : readTheme(), dialog: null, modal: null, outside: null,
     };
   }
 
@@ -107,7 +128,9 @@ export class Editor {
 
   adopt(doc: CanvasDoc, changed: readonly string[]): void {
     this.setDoc(doc, "remote");
-    if (changed.length > 0) this.onPulse(changed);
+    if (changed.length === 0) return;
+    this.onPulse(changed);
+    this.set({ outside: { source: "remote", ids: changed } });
   }
 
   /** One batch, one undo step. Throws PatchError like the engine does. */
@@ -116,7 +139,11 @@ export class Editor {
     const result = applyLayerPatches(doc, ops);
     if (result.doc !== doc) {
       this.setDoc(result.doc, source, { history: record(history, diffDocs(doc, result.doc, label)), ...(select ? { selection: select(result) } : {}) });
-      if (source === "agent") this.onPulse(result.changed.length > 0 ? result.changed : result.frames);
+      if (source === "agent") {
+        const ids = result.changed.length > 0 ? result.changed : result.frames;
+        this.onPulse(ids);
+        this.set({ outside: { source, ids } });
+      }
     }
     return result;
   }
@@ -164,6 +191,43 @@ export class Editor {
     this.set({ selection: ids });
   }
 
+  togglePanel(side: PanelSide): void {
+    const { leftOpen, rightOpen } = this.state;
+    const alone = innerWidth < NARROW;
+    this.cleared = null;
+    if (side === "left") this.set({ leftOpen: !leftOpen, ...(alone ? { rightOpen: false } : {}) });
+    else this.set({ rightOpen: !rightOpen, ...(alone ? { leftOpen: false } : {}) });
+  }
+  /** Clears the view for the canvas, and brings the same panels back. */
+  togglePanels(): void {
+    const { leftOpen, rightOpen } = this.state;
+    if (leftOpen || rightOpen) {
+      this.cleared = { leftOpen, rightOpen };
+      this.set({ leftOpen: false, rightOpen: false });
+      return;
+    }
+    const { leftOpen: left, rightOpen: right } = this.cleared ?? { leftOpen: true, rightOpen: true };
+    this.cleared = null;
+    this.set({ leftOpen: left && !(right && innerWidth < NARROW), rightOpen: right });
+  }
+  /** A dock that gets narrow shows the canvas first. When it is wide again, the panels return. */
+  fitPanels(narrow: boolean): void {
+    const { leftOpen, rightOpen } = this.state;
+    if (narrow) {
+      // Panels that Cmd+\ has cleared away are still the ones to return.
+      this.wide = this.cleared ?? { leftOpen, rightOpen };
+      this.cleared = null;
+      this.set({ leftOpen: false, rightOpen: false });
+      return;
+    }
+    this.cleared = null;
+    this.set(this.wide);
+  }
+  openRight(rightTab: RightTab): void {
+    this.cleared = null;
+    this.set({ rightTab, rightOpen: true, ...(innerWidth < NARROW ? { leftOpen: false } : {}) });
+  }
+
   openPage(pageId: string): void {
     if (pageId !== this.state.pageId) this.set({ pageId, selection: [], editingId: null, openComment: null });
   }
@@ -174,10 +238,23 @@ export class Editor {
   }
   addPage(): void {
     const { doc, pageId } = addPage(this.state.doc);
-    this.changePages(doc, "Add page", { pageId, selection: [] });
+    this.changePages(doc, "Add page", { pageId, selection: [], openComment: null });
   }
   renamePage(pageId: string, name: string): void {
     this.changePages(renamePage(this.state.doc, pageId, name), "Rename page");
+  }
+  /** Copies a page with its artboards and opens the copy, which stands right after the original. */
+  duplicatePage(pageId: string): void {
+    const source = this.state.doc.pages.find((page) => page.id === pageId);
+    if (!source) return;
+    const added = addPage(this.state.doc, `${source.name} copy`);
+    const copied = applyLayerPatches(added.doc, source.frameIds.map((nodeId) => ({ op: "duplicate", nodeId, parentId: added.pageId }) as const));
+    // On another page the artboards need no " copy" in their names.
+    const named = applyLayerPatches(copied.doc, copied.created.map((nodeId, i) => ({ op: "rename", nodeId, name: added.doc.nodes[source.frameIds[i]!]!.name }) as const)).doc;
+    const page = named.pages.find((item) => item.id === added.pageId)!;
+    const pages = named.pages.filter((item) => item !== page);
+    pages.splice(pages.findIndex((item) => item.id === pageId) + 1, 0, page);
+    this.changePages({ ...named, pages }, "Duplicate page", { pageId: page.id, selection: [], openComment: null });
   }
   deletePage(pageId: string): void {
     this.changePages(deletePage(this.state.doc, pageId), "Delete page");
@@ -214,7 +291,7 @@ export class Editor {
   }
 
   addConflict(notice: ConflictNotice): void {
-    this.set({ conflicts: [...this.state.conflicts.filter((item) => item.frameId !== notice.frameId), notice] });
+    this.set({ conflicts: [...this.state.conflicts.filter((item) => item.copyKey !== notice.copyKey), notice] });
   }
   dropConflict(copyKey: string): void {
     this.set({ conflicts: this.state.conflicts.filter((item) => item.copyKey !== copyKey) });
@@ -228,9 +305,14 @@ export class Editor {
       if (!kept) throw new Error("The copy could not be read");
       const from: CanvasDoc = { ...createDoc(), nodes: kept.nodes, frames: { [kept.frame.id]: kept.frame } };
       const now = this.state.doc.frames[notice.frameId];
-      const place = { left: (now ?? kept.frame).x, top: (now ? now.y + now.height : kept.frame.y) + 80 };
-      const input = toInput(from, kept.frame.id, { ...place, name: `${notice.name} (your version)` });
       const pageId = this.state.doc.pages.some((page) => page.id === kept.frame.pageId) ? kept.frame.pageId : this.state.pageId;
+      const { width, height } = kept.frame;
+      const left = (now ?? kept.frame).x;
+      let top = (now ? now.y + now.height : kept.frame.y) + 80;
+      // Below whatever is there already, for example another copy of the same artboard.
+      const others = Object.values(this.state.doc.frames).filter((frame) => frame.pageId === pageId && frame.x < left + width && left < frame.x + frame.width).sort((a, b) => a.y - b.y);
+      for (const frame of others) if (frame.y < top + height && top < frame.y + frame.height) top = frame.y + frame.height + 80;
+      const input = toInput(from, kept.frame.id, { left, top, name: `${notice.name} (your version)` });
       if (this.edit([{ op: "insert", parentId: pageId, node: input }], "Restore your version", (result) => result.created)) this.dropConflict(notice.copyKey);
     } catch (error) {
       this.toast("Your version could not be restored", { detail: error instanceof Error ? error.message : undefined, tone: "error" });

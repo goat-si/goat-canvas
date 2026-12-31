@@ -19,9 +19,7 @@
 .ov-marquee { background: var(--select-soft); box-shadow: inset 0 0 0 1px var(--select); }
 .ov-drop { background: var(--select); border-radius: 1px; }
 .ov-drop-parent { box-shadow: inset 0 0 0 1px var(--select); background: var(--select-soft); }
-.ov-size { padding: 1px 6px; border-radius: 4px; background: var(--select); color: #fff; font-size: 12px; font-weight: 500; line-height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-:root[data-theme="dark"] .ov-size { color: #0b0b0d; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme]) .ov-size { color: #0b0b0d; } }
+.ov-size { padding: 1px 6px; border-radius: 4px; background: var(--select); color: var(--on-select); font-size: 12px; font-weight: 500; line-height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .ov-handle { position: absolute; pointer-events: auto; width: 18px; height: 18px; margin: -9px; }
 .ov-handle::after { content: ""; position: absolute; inset: 5px; background: #fff; box-shadow: 0 0 0 1px var(--select); border-radius: 1.5px; }
@@ -52,11 +50,12 @@
 .ov-pulse span { position: absolute; left: -2px; bottom: 100%; margin-bottom: 6px; padding: 1px 6px; border-radius: 4px; background: var(--agent); color: var(--panel); font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
 @keyframes pulse { 0% { opacity: 0; } 12% { opacity: 1; } 60% { opacity: 1; } 100% { opacity: 0; } }
 
-.tools { position: absolute; left: 50%; bottom: 20px; z-index: 12; display: flex; gap: 2px; padding: 4px; border-radius: 11px; background: var(--raised); box-shadow: var(--shadow-pop); translate: -50% 0; }
+.tools { position: absolute; left: 50%; bottom: 12px; z-index: 12; display: flex; gap: 2px; padding: 4px; border-radius: 11px; background: var(--raised); box-shadow: var(--shadow-pop); translate: -50% 0; }
 .tools .icon-button { width: 36px; height: 34px; border-radius: 7px; }
 .tools .icon-button[aria-pressed="true"] { background: var(--solid); color: var(--on-solid); }
+.tools, .selection-bar { max-width: calc(100% - 12px); }
 
-.selection-bar { position: absolute; left: 50%; bottom: 72px; z-index: 11; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 9px; background: var(--raised); box-shadow: var(--shadow-pop); translate: -50% 0; }
+.selection-bar { position: absolute; left: 50%; bottom: 62px; z-index: 11; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 9px; background: var(--raised); box-shadow: var(--shadow-pop); translate: -50% 0; }
 .selection-bar .button { margin-right: 2px; }
 
 .comment-layer { position: absolute; inset: 0; z-index: 9; pointer-events: none; overflow: hidden; }
@@ -86,13 +85,13 @@
 
 .conflict-bar { position: absolute; top: 12px; left: 50%; z-index: 13; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 24px); padding: 8px 8px 8px 14px; border-radius: 10px; background: var(--raised); box-shadow: var(--shadow-pop); translate: -50% 0; }
 .conflict-bar p { flex: 1 1 280px; }
-.empty-page { position: absolute; inset: 0; display: grid; place-content: center; gap: 6px; text-align: center; pointer-events: none; color: var(--ink-2); }
-.empty-page div { display: flex; justify-content: center; gap: 8px; margin-top: 10px; }
+.empty-page { position: absolute; inset: 0; display: grid; place-content: center; gap: 6px; padding: 0 24px; text-align: center; text-wrap: balance; pointer-events: none; color: var(--ink-2); }
+.empty-page div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
 .empty-page .button { pointer-events: auto; }
 .empty-page h1 { font-size: 18px; color: var(--ink); }
 
 .dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; border: 0; border-radius: 12px; background: var(--raised); color: var(--ink); box-shadow: var(--shadow-pop); }
-.dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+.dialog::backdrop { background: light-dark(rgb(18 20 24 / 0.28), rgb(0 0 0 / 0.5)); }
 .dialog > header { display: flex; align-items: center; justify-content: space-between; padding: 10px 10px 0 16px; }
 .dialog h2 { font-size: 15px; }
 .dialog > p { padding: 0 16px 12px; color: var(--ink-2); }
@@ -100,10 +99,21 @@
 .dialog img { display: block; max-width: calc(100% - 32px); max-height: 60vh; margin: 0 auto 16px; box-shadow: 0 0 0 0.5px var(--line-strong); }
 .dialog footer { display: flex; justify-content: flex-end; padding: 0 16px 16px; }
 
+/* The canvas shares a narrow window with a sheet, so its bars move closer to the edge. */
+@media (max-width: 520px) {
+  .tools { bottom: 10px; }
+  .selection-bar { bottom: 58px; }
+  .toasts { right: 10px; bottom: 104px; width: calc(100% - 20px); }
+  .conflict-bar { top: 8px; }
+}
 @media (pointer: coarse) {
   .tools .icon-button { width: 44px; height: 44px; }
-  .selection-bar { bottom: 82px; }
+  .selection-bar { bottom: 72px; }
   .toasts { bottom: 146px; }
   .ov-handle { width: 32px; height: 32px; margin: -16px; }
   .ov-handle::after { inset: 12px; }
+}
+@media (pointer: coarse) and (max-width: 520px) {
+  .selection-bar { bottom: 68px; }
+  .toasts { bottom: 122px; }
 }

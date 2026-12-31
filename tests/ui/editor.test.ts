@@ -1,0 +1,140 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Editor } from "../../src/state/editor.ts";
+import { serializeFrame } from "../../src/core/records.ts";
+import { innermost } from "../../src/panels/changedLayers.ts";
+import { sampleDoc, treeProblems } from "../helpers.ts";
+
+const at = (width: number) => vi.stubGlobal("innerWidth", width);
+afterEach(() => vi.unstubAllGlobals());
+
+describe("pages", () => {
+  it("duplicates a page right after the original, with the same names, as one undo step", () => {
+    const editor = new Editor(sampleDoc());
+    editor.addPage();
+    const steps = editor.state.history.past.length;
+    editor.duplicatePage("page-1");
+    const { doc, pageId } = editor.state;
+    expect(doc.pages.map((page) => page.name)).toEqual(["Page 1", "Page 1 copy", "Page 2"]);
+    const copy = doc.pages[1]!;
+    expect(pageId).toBe(copy.id);
+    expect(copy.frameIds.map((id) => doc.nodes[id]!.name)).toEqual(["Hero", "Side"]);
+    expect(copy.frameIds).not.toContain("hero");
+    expect(copy.frameIds.map((id) => [doc.frames[id]!.x, doc.frames[id]!.width])).toEqual(["hero", "side"].map((id) => [doc.frames[id]!.x, doc.frames[id]!.width]));
+    expect(treeProblems(doc)).toEqual([]);
+    expect(editor.state.history.past.length).toBe(steps + 1);
+    editor.undo();
+    expect(editor.state.doc.pages.map((page) => page.name)).toEqual(["Page 1", "Page 2"]);
+    expect(Object.keys(editor.state.doc.frames).sort()).toEqual(["hero", "side"]);
+  });
+});
+
+describe("panels", () => {
+  const open = (editor: Editor) => [editor.state.leftOpen, editor.state.rightOpen];
+
+  it("clears both and brings the same ones back", () => {
+    at(1440);
+    const editor = new Editor(sampleDoc());
+    editor.togglePanel("left");
+    editor.togglePanels();
+    expect(open(editor)).toEqual([false, false]);
+    editor.togglePanels();
+    expect(open(editor)).toEqual([false, true]);
+  });
+  it("opens one at a time in a narrow window", () => {
+    at(440);
+    const editor = new Editor(sampleDoc());
+    expect(open(editor)).toEqual([false, false]);
+    editor.togglePanel("left");
+    editor.togglePanel("right");
+    expect(open(editor)).toEqual([false, true]);
+    editor.togglePanels();
+    editor.togglePanels();
+    expect(open(editor).filter(Boolean)).toHaveLength(1);
+  });
+  it("shows the canvas when the dock gets narrow, and restores the panels when it is wide again", () => {
+    at(1440);
+    const editor = new Editor(sampleDoc());
+    at(440);
+    editor.fitPanels(true);
+    expect(open(editor)).toEqual([false, false]);
+    at(1440);
+    editor.fitPanels(false);
+    expect(open(editor)).toEqual([true, true]);
+  });
+  it("never gets stuck without panels, whatever hid them", () => {
+    at(1440);
+    const editor = new Editor(sampleDoc());
+    const resize = (width: number) => {
+      at(width);
+      editor.fitPanels(width < 860);
+    };
+    editor.togglePanels();
+    resize(440);
+    resize(1440);
+    expect(open(editor)).toEqual([true, true]);
+    editor.togglePanels();
+    editor.togglePanels();
+    expect(open(editor)).toEqual([true, true]);
+    resize(440);
+    editor.togglePanel("left");
+    editor.togglePanels();
+    editor.togglePanels();
+    expect(open(editor)).toEqual([true, false]);
+    editor.togglePanels();
+    resize(900);
+    expect(open(editor)).toEqual([true, true]);
+  });
+  it("keeps every copy of an artboard that was changed twice elsewhere", () => {
+    const editor = new Editor(sampleDoc());
+    for (const copyKey of ["one", "two", "two"]) editor.addConflict({ frameId: "hero", name: "Hero", copyKey });
+    expect(editor.state.conflicts.map((notice) => notice.copyKey)).toEqual(["one", "two"]);
+  });
+  it("puts restored copies below each other", async () => {
+    const editor = new Editor(sampleDoc());
+    editor.readCopy = async () => serializeFrame(sampleDoc(), "hero");
+    for (const copyKey of ["one", "two"]) await editor.restoreConflict({ frameId: "hero", name: "Hero", copyKey });
+    const { doc } = editor.state;
+    expect(doc.pages[0]!.frameIds.map((id) => doc.frames[id]!.y)).toEqual([0, 0, 680, 1360]);
+  });
+  it("forgets the cleared panels once another one is opened", () => {
+    at(1440);
+    const editor = new Editor(sampleDoc());
+    editor.togglePanels();
+    editor.openRight("code");
+    at(440);
+    editor.fitPanels(true);
+    at(1440);
+    editor.fitPanels(false);
+    expect(open(editor)).toEqual([false, true]);
+  });
+  it("leaves panels closed that a person closed one by one", () => {
+    at(1440);
+    const editor = new Editor(sampleDoc());
+    editor.togglePanel("left");
+    editor.togglePanel("right");
+    at(440);
+    editor.fitPanels(true);
+    at(1440);
+    editor.fitPanels(false);
+    expect(open(editor)).toEqual([false, false]);
+    editor.togglePanels();
+    expect(open(editor)).toEqual([true, true]);
+  });
+});
+
+describe("changes from outside", () => {
+  it("remembers what an agent changed, and nothing for a person", () => {
+    const editor = new Editor(sampleDoc());
+    editor.edit([{ op: "rename", nodeId: "a", name: "Mine" }], "Rename");
+    expect(editor.state.outside).toBeNull();
+    editor.patch([{ op: "update_text", nodeId: "title", text: "Hi" }], "Agent", "agent");
+    expect(editor.state.outside).toEqual({ source: "agent", ids: ["title"] });
+  });
+  it("points at the new layer and not at the box around it", () => {
+    const editor = new Editor(sampleDoc());
+    const { created } = editor.patch([{ op: "insert", parentId: "row", node: { tag: "div", name: "New" } }], "Agent", "agent");
+    expect(editor.state.outside!.ids).toContain("row");
+    expect(innermost(editor.state.doc, editor.state.outside!.ids)).toEqual(created);
+    expect(innermost(editor.state.doc, ["gone", "hero"])).toEqual(["hero"]);
+  });
+});
