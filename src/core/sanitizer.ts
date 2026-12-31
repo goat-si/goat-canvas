@@ -98,16 +98,19 @@ export function sanitizeAttrs(tag: string, input: AttrInput | undefined, dropped
       drop("not a text value");
       continue;
     }
-    const value = raw === true ? "" : svg ? oneLine(String(raw)) : cleanText(String(raw));
+    const given = raw === true ? "" : String(raw);
     if (name === "src") {
-      if (tag !== "img" || !RASTER_DATA_URL.test(value.trim())) drop(`only an embedded image is allowed, not ${show(value)}`);
-      else clean.src = value.trim();
+      // An image is data, not text. It is taken whole or not at all, because a cut image still looks valid.
+      const image = given.trim();
+      if (tag !== "img" || !RASTER_DATA_URL.test(image)) drop(`only an embedded image is allowed, not ${show(given)}`);
+      else clean.src = image;
       continue;
     }
-    if (value.length > MAX_ATTR && name !== "d") {
+    if (given.length > MAX_ATTR && name !== "d") {
       drop("too long");
       continue;
     }
+    const value = svg ? oneLine(given) : cleanText(given);
     if (name === "href") {
       const href = svg ? (/^#[\w-]+$/.test(value.trim()) ? value.trim() : null) : tag === "a" ? safeHref(value) : null;
       if (href === null) drop(`unsafe link ${show(value)}`);
@@ -177,7 +180,8 @@ function cleanTree(input: LayerTreeInput, dropped: string[], budget: Budget, dep
   const attrStyle = typeof input.attrs?.style === "string" ? parseDeclarations(input.attrs.style) : undefined;
   const styles = mergeRecord(mergeRecord({}, sanitizeStyles(attrStyle, dropped, where)), sanitizeStyles(input.styles, dropped, where));
   const attrs = mergeRecord({}, sanitizeAttrs(tag, input.attrs, dropped, where));
-  let text = typeof input.text === "string" || typeof input.text === "number" ? cleanText(String(input.text)) : undefined;
+  const given = typeof input.text === "string" || typeof input.text === "number" ? String(input.text) : undefined;
+  let text = given === undefined ? undefined : takeText(given, dropped, where);
   const children: CleanNode[] = [];
   const leaf = !isContainerTag(tag) && !isSvgTag(tag);
   if (Array.isArray(input.children) && input.children.length > 0 && leaf) {
@@ -205,6 +209,12 @@ function cleanTree(input: LayerTreeInput, dropped: string[], budget: Budget, dep
     ...(input.hidden === true ? { hidden: true } : {}),
     ...(input.locked === true ? { locked: true } : {}),
   };
+}
+
+/** Text for a layer. What is over the limit is cut and named. */
+export function takeText(text: string, dropped: string[], where: string): string {
+  if (text.length > MAX_TEXT) dropped.push(`text of ${where}: cut to ${MAX_TEXT} characters`);
+  return cleanText(text);
 }
 
 /** Text that every reader accepts: no control characters, no half characters. */

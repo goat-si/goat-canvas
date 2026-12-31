@@ -1,7 +1,8 @@
 import { mergeRecord, parsePx, sanitizeStyles } from "./css.ts";
 import { createId, isId } from "./ids.ts";
-import { type CleanNode, cleanName, cleanText, isContainerTag, isVoidTag, sanitizeAttrs, sanitizeInput } from "./sanitizer.ts";
+import { type CleanNode, cleanName, isContainerTag, isVoidTag, sanitizeAttrs, sanitizeInput, takeText } from "./sanitizer.ts";
 import { changedNodes, isInside, rootIdOf, shallowEqual, subtreeIds } from "./tree.ts";
+import { createAuthor, noteEdits } from "./versions.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode, LayerPatchOp, PatchResult, StyleInput } from "./types.ts";
 
 export type PatchErrorCode = "invalid_op" | "not_found" | "invalid_target" | "id_in_use";
@@ -184,7 +185,7 @@ function applyOp(context: Context, op: LayerPatchOp): void {
       if (node.children.length > 0) fail(context, "invalid_target", `"${node.name}" holds layers. Change the text of a layer inside it`);
       if (isVoidTag(node.tag) || node.tag === "svg") fail(context, "invalid_target", `<${node.tag}> has no text`);
       const autoNamed = node.text !== undefined && node.name === cleanName(node.text).slice(0, 32);
-      const text = cleanText(op.text);
+      const text = takeText(op.text, context.dropped, `"${node.name}"`);
       draft.nodes[node.id] = { ...node, text, ...(autoNamed && text.trim() ? { name: cleanName(text).slice(0, 32) } : {}) };
       return;
     }
@@ -291,6 +292,15 @@ export function settle(before: CanvasDoc, after: CanvasDoc): { doc: CanvasDoc; c
   const changedSet = new Set(changed);
   for (const id in after.nodes) nodes[id] = changedSet.has(id) ? after.nodes[id]! : before.nodes[id]!;
   if (touched.size > 1) for (const id of touched) if (after.frames[id]) for (const moved of countMoves(before, nodes, id)) changedSet.add(moved);
+  // Without a name each step counts as someone else's. That is never wrong, only less precise.
+  const author = after.author ?? createAuthor();
+  for (const id of changed) {
+    const old = before.nodes[id];
+    const node = nodes[id];
+    if (!old || !node) continue;
+    const moved = old.parentId !== node.parentId && (node.moves ?? 0) <= (old.moves ?? 0);
+    nodes[id] = noteEdits(old, moved ? { ...node, moves: (old.moves ?? 0) + 1 } : node, author);
+  }
   const frames: Record<string, ArtboardFrame> = {};
   for (const id in after.frames) {
     const a = before.frames[id];
@@ -341,7 +351,9 @@ export function applyLayerPatches(
   });
   const { doc: next, changed, frames } = settle(doc, live(context.draft));
   for (const id of frames) {
-    if (subtreeIds(next.nodes, id).length > MAX_LAYERS) throw new PatchError("invalid_target", ops.length - 1, `"${next.nodes[id]!.name}" would hold more than ${MAX_LAYERS} layers`);
+    const count = subtreeIds(next.nodes, id).length;
+    // A merge or an older document can be over the limit. It can still be edited and emptied, only not filled.
+    if (count > MAX_LAYERS && count > subtreeIds(doc.nodes, id).length) throw new PatchError("invalid_target", ops.length - 1, `"${next.nodes[id]!.name}" would hold more than ${MAX_LAYERS} layers`);
   }
   const pagesChanged = context.draft.pages.some((page, i) => page !== doc.pages[i]);
   const nothing = changed.length === 0 && frames.length === 0 && !pagesChanged && next.nodes === doc.nodes && next.frames === doc.frames;

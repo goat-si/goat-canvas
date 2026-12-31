@@ -13,8 +13,10 @@ export interface LayerNode {
   readonly text?: string;
   readonly hidden?: boolean;
   readonly locked?: boolean;
-  /** How often the layer changed its artboard. If two stored artboards both hold it, the higher number is the newer place. */
+  /** How often the layer changed its parent. If two stored artboards both hold it, the higher number is the newer place. */
   readonly moves?: number;
+  /** The version of each field that was edited (versions.ts). */
+  readonly edits?: Readonly<Record<string, string>>;
 }
 
 export interface ArtboardFrame {
@@ -57,6 +59,8 @@ export interface CanvasComment {
 }
 
 export interface CanvasDoc {
+  /** Who edits this document here (versions.ts). Lives in memory only. */
+  readonly author?: string;
   readonly id: string;
   readonly name: string;
   readonly pages: readonly CanvasPage[];

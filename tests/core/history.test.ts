@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { diffDocs, EMPTY_HISTORY, type History, record, step } from "../../src/core/history.ts";
 import { applyLayerPatches } from "../../src/core/patch.ts";
-import type { CanvasDoc, LayerPatchOp } from "../../src/core/types.ts";
+import type { CanvasDoc, LayerNode, LayerPatchOp } from "../../src/core/types.ts";
 import { apply, sampleDoc, treeProblems } from "../helpers.ts";
 
 const edit = (doc: CanvasDoc, history: History, ops: LayerPatchOp[]) => {
   const next = apply(doc, ops);
   return { doc: next, history: record(history, diffDocs(doc, next, "Edit")) };
 };
-const content = (doc: CanvasDoc) => ({ nodes: doc.nodes, pages: doc.pages, frames: Object.values(doc.frames).map((frame) => ({ ...frame, rev: 0 })) });
+/** Without the counters of moves and edits, which go on rising when a step is taken back. */
+const plain = ({ moves: _moves, edits: _edits, ...node }: LayerNode) => node;
+const content = (doc: CanvasDoc) => ({ nodes: Object.fromEntries(Object.entries(doc.nodes).map(([id, node]) => [id, plain(node)])), pages: doc.pages, frames: Object.values(doc.frames).map((frame) => ({ ...frame, rev: 0 })) });
 
 describe("undo and redo", () => {
   it("takes a whole batch back in one step, repeats it, and never reuses a rev", () => {

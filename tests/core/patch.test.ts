@@ -106,4 +106,15 @@ describe("applyLayerPatches", () => {
     const many = { op: "insert", parentId: "side", node: { tag: "div", children: Array.from({ length: 3000 }, () => ({ tag: "p" })) } } as const;
     expect(() => applyLayerPatches(doc, [many, many])).toThrow(/5000 layers/);
   });
+
+  it("lets an artboard that is over the limit be edited and emptied, but not filled", () => {
+    const doc = sampleDoc();
+    const extra = Object.fromEntries(Array.from({ length: 6000 }, (_, i) => [`x${i}`, { id: `x${i}`, tag: "p", name: "X", parentId: "side", children: [], styles: {}, attrs: {} }]));
+    const full = { ...doc, nodes: { ...doc.nodes, ...extra, side: { ...doc.nodes.side!, children: Object.keys(extra) } } };
+    expect(apply(full, [{ op: "rename", nodeId: "side", name: "Full" }]).nodes.side!.name).toBe("Full");
+    expect(apply(full, [{ op: "delete", nodeId: "x1" }]).nodes.x1).toBeUndefined();
+    expect(apply(full, [{ op: "delete", nodeId: "x1" }, { op: "insert", parentId: "side", node: { tag: "p", text: "swap" } }]).nodes.x1).toBeUndefined();
+    expect(() => apply(full, [{ op: "insert", parentId: "side", node: { tag: "p", text: "more" } }])).toThrow(/5000 layers/);
+    expect(() => apply(full, [{ op: "move", nodeId: "a", parentId: "side" }])).toThrow(/5000 layers/);
+  });
 });

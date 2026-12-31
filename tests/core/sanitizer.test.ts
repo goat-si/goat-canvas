@@ -3,6 +3,7 @@ import { exportInlineHtml, exportReactTailwind } from "../../src/core/codegen.ts
 import { rejectCssValue, sanitizeStyles } from "../../src/core/css.ts";
 import { applyLayerPatches } from "../../src/core/patch.ts";
 import { type CleanNode, sanitizeAttrs, sanitizeInput, scopeValue } from "../../src/core/sanitizer.ts";
+import { parseFrame, serializeFrame } from "../../src/core/records.ts";
 import { sampleDoc } from "../helpers.ts";
 
 const PIXEL = "data:image/png;base64,iVBORw0KGgo=";
@@ -94,5 +95,25 @@ describe("sanitizer", () => {
     const start = performance.now();
     clean("<style></style>".repeat(120_000));
     expect(performance.now() - start).toBeLessThan(2000);
+  });
+
+  it("keeps a large embedded image whole, on insert, on update and when a stored artboard is read again", () => {
+    const image = (size: number) => `data:image/png;base64,${"iVBOR".repeat(size / 5)}`;
+    const first = applyLayerPatches(sampleDoc(), [{ op: "insert", parentId: "row", node: { id: "pic", tag: "img", attrs: { src: image(60_000) } } }]);
+    expect(first.doc.nodes.pic!.attrs.src).toBe(image(60_000));
+    const { doc, dropped } = applyLayerPatches(first.doc, [{ op: "update_attrs", nodeId: "pic", attrs: { src: image(180_000) } }]);
+    expect(doc.nodes.pic!.attrs.src).toBe(image(180_000));
+    expect([...first.dropped, ...dropped]).toEqual([]);
+    expect(parseFrame(serializeFrame(doc, "hero")!)!.nodes.pic!.attrs.src).toBe(image(180_000));
+  });
+
+  it("says so when text or an attribute is too long, and never cuts one in silence", () => {
+    const { doc, dropped } = applyLayerPatches(sampleDoc(), [
+      { op: "insert", parentId: "row", node: { id: "long", tag: "p", text: "t".repeat(30_000), attrs: { title: "x".repeat(30_000), "data-ok": "y" } } },
+      { op: "update_text", nodeId: "title", text: "u".repeat(30_000) },
+    ]);
+    expect(doc.nodes.long!.attrs).toEqual({ "data-ok": "y" });
+    expect(dropped.filter((line) => line.includes("title")).join()).toContain("too long");
+    expect(dropped.filter((line) => /^text .*20000/.test(line))).toHaveLength(2);
   });
 });
