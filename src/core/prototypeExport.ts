@@ -113,7 +113,7 @@ function slide(doc: CanvasDoc, id: string, destinations: Map<string, number>, to
   return { width, height, name: cleanName(root.name), layers };
 }
 
-export function exportPrototypeHtml(doc: CanvasDoc, pageId: string): string {
+export function exportPrototypeHtml(doc: CanvasDoc, pageId: string, locale: "en" | "ko" = "en"): string {
   const ids = presentationOrder(doc, pageId);
   if (!ids.length) throw new Error("No visible artboards on this page");
   const tokens = sanitizeTokens(doc.tokens);
@@ -122,22 +122,23 @@ export function exportPrototypeHtml(doc: CanvasDoc, pageId: string): string {
   // JSON is the only authored content in the file. No '<' can reach the HTML raw-text parser.
   const data = JSON.stringify(slides).replaceAll("<", "\\u003c");
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
+  const ko = locale === "ko";
   return `<!doctype html>
-<html lang="en">
+<html lang="${ko ? "ko" : "en"}">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Interactive prototype</title>
+<title>${ko ? "인터랙티브 프로토타입" : "Interactive prototype"}</title>
 <style nonce="${nonce}">${PLAYER_CSS}</style>
 </head>
 <body>
 <header class="bar">
   <strong id="name" aria-live="polite"></strong>
   <span id="count"></span>
-  <button id="hints" aria-pressed="false" aria-keyshortcuts="H" title="Hotspot hints (H)">Hints</button>
-  <button id="prev" aria-label="Previous artboard" aria-keyshortcuts="ArrowLeft">←</button>
-  <button id="next" aria-label="Next artboard" aria-keyshortcuts="ArrowRight">→</button>
+  <button id="hints" aria-pressed="false" aria-keyshortcuts="H" title="${ko ? "링크 표시" : "Hotspot hints"} (H)">${ko ? "링크 표시" : "Hints"}</button>
+  <button id="prev" aria-label="${ko ? "이전 아트보드" : "Previous artboard"}" aria-keyshortcuts="ArrowLeft">←</button>
+  <button id="next" aria-label="${ko ? "다음 아트보드" : "Next artboard"}" aria-keyshortcuts="ArrowRight">→</button>
 </header>
 <main id="stage" tabindex="-1"></main>
 <script type="application/json" id="slides">${data}</script>

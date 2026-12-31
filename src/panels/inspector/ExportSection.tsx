@@ -11,7 +11,8 @@ export function ExportSection({ id }: { id: string }) {
   const exportPrototype = () => {
     const { doc, pageId } = editor.state;
     try {
-      saveFile(editor, { name: "prototype.html", type: "text/html", text: exportPrototypeHtml(doc, pageId) });
+      const locale = document.documentElement.lang === "ko" ? "ko" : "en";
+      saveFile(editor, { name: "prototype.html", type: "text/html", text: exportPrototypeHtml(doc, pageId, locale) });
     } catch (error) {
       editor.toast("Could not export prototype", { tone: "error", detail: error instanceof Error ? error.message : undefined });
     }

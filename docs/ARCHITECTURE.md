@@ -80,6 +80,13 @@ Agents, pasted HTML and stored records are all untrusted. `core/html.ts` tokenis
 
 SVG IDs and their references are prefixed per artboard when a tree is rendered or exported.
 
+The offline prototype follows a stricter resource policy than ordinary HTML. `core/prototypeExport.ts`
+walks visible layers in page order, checks tags, attributes and styles, resolves tokens and permits
+only scoped SVG references and embedded raster resources. Link destinations become page-local indexes.
+The file stores artwork in a JSON block with angle brackets escaped at the HTML boundary.
+`core/prototypePlayer.ts` creates inert artwork and positions separate buttons over its links.
+The content security policy permits the fixed player and stylesheet by nonce.
+
 ## Storage
 
 One key per record, so two people on two artboards never collide:

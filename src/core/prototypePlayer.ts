@@ -10,6 +10,7 @@ body{display:grid;grid-template-rows:auto minmax(0,1fr);height:100dvh;background
 .bar button{min-width:36px;height:32px;padding:0 10px;box-shadow:inset 0 0 0 1px #d4d6d9;border-radius:6px;cursor:pointer}
 .bar button:hover,.bar button[aria-pressed=true]{background:#e4e6e9}
 .bar button:disabled{opacity:.45;cursor:default}
+.bar:lang(ko){font-weight:600;word-break:keep-all}
 .bar button:focus-visible,.hotspot:focus-visible{outline:2px solid #2465ce;outline-offset:1px}
 #stage{position:relative;overflow:clip;outline:none}
 .board{position:absolute;top:50%;left:50%;translate:-50% -50%;overflow:clip;background:white;box-shadow:0 3px 18px #12141820}
@@ -18,6 +19,13 @@ body{display:grid;grid-template-rows:auto minmax(0,1fr);height:100dvh;background
 .hotspot{position:absolute;background:transparent;cursor:pointer;border-radius:3px}
 .hotspot:hover,.hotspot:focus-visible,.show-hints .hotspot{box-shadow:inset 0 0 0 2px #2465ce;background:#2465ce26;outline-offset:-2px}
 @media(max-width:520px),(pointer:coarse){.bar button{min-width:44px;height:44px}}
+@media(prefers-color-scheme:dark){
+  body{background:#0b0b0d;color:#f1f2f5}
+  .bar{background:#101013;border-color:#363940}
+  #count{color:#bcc2cf}
+  .bar button{box-shadow:inset 0 0 0 1px #434750}
+  .bar button:hover,.bar button[aria-pressed=true]{background:#23262d}
+}
 @media(prefers-reduced-motion:no-preference){
   .board[data-transition=fade]{animation:fade 220ms ease-out}
   .board[data-transition=slide]{animation:slide 260ms cubic-bezier(.2,0,0,1)}
@@ -85,7 +93,7 @@ function show(index, transition = "instant") {
     if (!Number.isInteger(to) || !slides[to] || to === current) continue;
     const button = document.createElement("button");
     button.className = "hotspot";
-    button.setAttribute("aria-label", "Go to " + slides[to].name);
+    button.setAttribute("aria-label", document.documentElement.lang === "ko" ? slides[to].name + " 열기" : "Go to " + slides[to].name);
     button.addEventListener("click", () => show(to, layer.transition));
     links.push({ element, button });
   }

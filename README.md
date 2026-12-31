@@ -109,6 +109,17 @@ and Tailwind or HTML. SVG represents supported shapes and text. For exact browse
 
 React + Tailwind exports share one function per referenced master. HTML exports contain the visible layers.
 
+### Edit fills and effects
+
+Choose **Gradient** under **Fill**, then **Linear** or **Radial**. Drag a stop on the strip or focus it
+and use the arrow keys. **Add stop** splits the widest interval. **Reverse** mirrors all the stops.
+For a linear gradient, enter the angle in degrees.
+
+Under **Stroke and corners**, use **Set each corner** to edit the four radii independently. Stack inner
+and outer shadows under **Shadow**. **Layer blur** softens the selection and **Backdrop blur** softens
+what shows through it. Drag a numeric label for a live preview. Release to commit one change or press
+Escape to cancel.
+
 ### Adjust layout and try a prototype
 
 Select a flex container and drag a spacing grip to edit padding or the gap. Zoom in if the grips would
@@ -117,8 +128,15 @@ Pick a position in the 3 × 3 grid to align the contents.
 
 Select a layer, choose an artboard under **Prototype → Link to**, then choose **Instant**, **Fade** or
 **Slide**. **No destination** removes the link. **Present** starts on the selected artboard or the first
-one on the page. Click a blank area to reveal links. Left and right step through artboards, and Escape
-returns to editing. Press **?** for shortcuts in English and Korean.
+visible one on the page. Choose **Fit** or **100%** to inspect the design at its actual size. Click a blank
+area to flash the links or press **H** to keep them visible. Left and right step through artboards, and
+Escape returns to editing. Press **?** for shortcuts in English and Korean.
+
+To share a walkthrough, select a layer and choose **Export Interactive Prototype (.html)** under **Export**.
+Open `prototype.html` in a browser, even offline. The file starts at the first visible artboard on the
+current page. It includes that page's other visible artboards, local links, transitions, arrow navigation
+and link hints. Links to other pages and external websites stay out of the file. A sandboxed host may
+offer the HTML as selectable text to save yourself.
 
 ## Storage Sync & Conflict Recovery
 
@@ -164,6 +182,7 @@ mcp-server/     Standalone Node.js stdio MCP server reusing src/core + src/mcp d
 | `Space + drag` / Middle drag | Pan canvas |
 | `Cmd/Ctrl + Alt + K` | Create component |
 | `Cmd/Ctrl + Enter` | Present |
+| `H` in Present | Show or hide link hints |
 | `?` | English and Korean keyboard shortcuts |
 | `Cmd/Ctrl + Shift + Enter` | Attach selection chip to GOAT Chat (or copy summary standalone) |
 

@@ -152,6 +152,32 @@ test("downloaded HTML keeps artwork inert and follows only visible links on the 
   });
 });
 
+test("the Korean prototype keeps authored names, theme colors and effects when viewed offline", async ({ browser }, info) => {
+  const doc = apply({ ...sampleDoc(), tokens: { "color-ink": "#114433" } }, [
+    { op: "update_style", nodeId: "title", styles: {
+      color: "$color-ink", "background-image": "radial-gradient(circle, white 0%, #ccffdd 60%, white 100%)",
+      "border-radius": "5px 9px 12px 0", "box-shadow": "0 4px 10px #0001, 0 1px 3px #0002", "backdrop-filter": "blur(3px)",
+    } },
+    { op: "set_link", nodeId: "title", linkToArtboardId: "side" },
+  ]);
+  const file = info.outputPath("ko.html");
+  await writeFile(file, exportPrototypeHtml(doc, "page-1", "ko"));
+  await openOffline(browser, file, async offline => {
+    await offline.emulateMedia({ colorScheme: "dark" });
+    await expect(offline.locator("html")).toHaveAttribute("lang", "ko");
+    await expect(offline.getByRole("button", { name: "링크 표시" })).toHaveCSS("font-weight", "600");
+    await expect(offline.locator("#name")).toHaveText("Hero");
+    const title = offline.locator(".art h1");
+    await expect(title).toHaveCSS("color", "rgb(17, 68, 51)");
+    await expect(title).toHaveCSS("background-image", /radial-gradient.*60%/);
+    await expect(title).toHaveCSS("border-top-right-radius", "9px");
+    await expect(title).toHaveCSS("backdrop-filter", "blur(3px)");
+    await expect(title).toHaveCSS("box-shadow", /4px 10px.*1px 3px/);
+    await offline.getByRole("button", { name: "Side 열기" }).click();
+    await expect(offline.locator("#name")).toHaveText("Side");
+  });
+});
+
 test("a stale sync destination and invisible sources create no offline controls or requests", async ({ browser }, info) => {
   const doc = apply(sampleDoc(), [{ op: "insert", parentId: "hero", node: {
     tag: "svg", attrs: { width: 100, height: 100 }, children: [
