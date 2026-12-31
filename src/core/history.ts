@@ -4,6 +4,7 @@ import { applyOverrides, changedFields, withOverrides } from "./versions.ts";
 import { sameList, sameNode, shallowEqual, subtreeIds } from "./tree.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 import type { TokenMap } from "./tokens.ts";
+import { tokenUsage } from "./tokenStudio.ts";
 
 type Pair<T> = readonly [before: T | undefined, after: T | undefined];
 
@@ -170,7 +171,18 @@ export function replay(doc: CanvasDoc, entry: HistoryEntry, direction: "back" | 
   let tokens = doc.tokens;
   if (entry.tokens) {
     const [to, from] = order(entry.tokens);
+    const retiring = Object.keys(from ?? {}).filter((key) => !Object.hasOwn(to ?? {}, key));
+    const restoring = Object.keys(to ?? {}).filter((key) => !Object.hasOwn(from ?? {}, key));
+    if (retiring.length && restoring.length && [...retiring, ...restoring].some((name) => tokens?.[name] !== from?.[name])) {
+      return { doc: null, reason: "a token in the rename changed elsewhere" };
+    }
     tokens = doc.tokens === from ? to : mergeTokens(to, from, doc.tokens);
+    if (retiring.length) {
+      const used = tokenUsage(nodes, { ...from, ...tokens });
+      if (retiring.some((key) => !Object.hasOwn(tokens ?? {}, key) && used.has(key))) {
+        return { doc: null, reason: "another edit still needs the token" };
+      }
+    }
   }
   const repaired = repairTree({ ...doc, nodes, frames, pages, tokens });
   const removed = new Set([...entry.nodes].filter(([, pair]) => order(pair)[0] === undefined).map(([id]) => id));

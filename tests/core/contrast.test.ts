@@ -16,3 +16,16 @@ describe("token contrast", () => {
     expect(contrastForNode(withGradient, "title").certainty).toBe("unknown");
   });
 });
+
+it("inherits text color and composites transparent ancestors before rating contrast", () => {
+  const doc = sampleDoc();
+  const nodes = {
+    ...doc.nodes,
+    hero: { ...doc.nodes.hero!, styles: { color: "#fff", "background-color": "#000" } },
+    row: { ...doc.nodes.row!, styles: { "background-color": "rgba(255, 255, 255, .5)" } },
+    a: { ...doc.nodes.a!, styles: { "background-color": "transparent" } },
+  };
+  expect(contrastForNode({ ...doc, nodes }, "a")).toMatchObject({ normalAA: false, largeAA: true, normalAAA: false });
+  const image = { ...nodes.hero, styles: { ...nodes.hero.styles, "background-image": "linear-gradient(black, white)" } };
+  expect(contrastForNode({ ...doc, nodes: { ...nodes, hero: image } }, "a").certainty).toEqual("unknown");
+});

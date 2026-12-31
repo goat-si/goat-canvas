@@ -14,9 +14,6 @@ export const MAX_TOKENS = 1000;
 /** How many tokens may refer to one another in a row. */
 const MAX_CHAIN = 100;
 
-/** A token map is deliberately a flat v1 record. Studio namespaces are encoded in names. */
-export const TOKEN_VERSION = 1 as const;
-
 export function checkTokenLimit(input: unknown): void {
   if (input && typeof input === "object" && Object.keys(input).length > MAX_TOKENS) {
     throw new Error("This document contains more than 1,000 design tokens");
@@ -43,7 +40,7 @@ export function replaceVars(value: string, read: (name: string, fallback: string
   }
 }
 
-const replaceReferences = (value: string, read: (name: string) => string) => value.replace(REFERENCE, (whole, name?: string) => (name === undefined ? whole : read(name)));
+export const replaceReferences = (value: string, read: (name: string) => string) => value.replace(REFERENCE, (whole, name?: string) => (name === undefined ? whole : read(name)));
 
 /** `$name` as CSS writes it. */
 export const referencesToVars = (value: string) => replaceReferences(value, (name) => `var(--${name})`);
@@ -119,10 +116,12 @@ export const resolveTokenValue = (value: string, tokens: TokenMap = NONE): strin
 
 const DRAWN = /^(fill|stroke|color|opacity|stop-|flood-|font-|letter-spacing)/;
 
+export const tokenAttribute = (name: string) => DRAWN.test(name);
+
 export function resolveSvgAttrs(attrs: StyleMap, tokens?: TokenMap): StyleMap {
   if (!Object.values(attrs).some((value) => value.includes("$"))) return attrs;
   return Object.fromEntries(Object.entries(attrs).flatMap(([name, value]) => {
-    const text = DRAWN.test(name) ? resolveTokenValue(value, tokens) : value;
+    const text = tokenAttribute(name) ? resolveTokenValue(value, tokens) : value;
     return text === null ? [] : [[name, text]];
   }));
 }

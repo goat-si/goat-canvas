@@ -1,13 +1,12 @@
 import { parseColor } from "./color.ts";
-import { resolveTokenValue, sanitizeTokens, type TokenMap } from "./tokens.ts";
-import type { LayerNode } from "./types.ts";
+import { checkTokenLimit, replaceReferences, resolveTokenValue, sanitizeTokens, tokenAttribute, type TokenMap } from "./tokens.ts";
+import type { LayerNode, StyleMap } from "./types.ts";
 
 export const TOKEN_KINDS = ["Color", "Spacing", "Radius", "Font"] as const;
 export type TokenKind = typeof TOKEN_KINDS[number];
 
 const PREFIX: Readonly<Record<TokenKind, string>> = { Color: "color-", Spacing: "spacing-", Radius: "radius-", Font: "font-" };
 const NAME = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
-const REFERENCE = /\$([A-Za-z][A-Za-z0-9-]*)\b/g;
 const LENGTH = /^(?:-?(?:\d+\.?\d*|\.\d+)(?:px|rem|em|ch|ex|vw|vh|vmin|vmax|%|pt|pc|in|cm|mm)?|0)$/i;
 
 export interface StudioToken {
@@ -50,7 +49,9 @@ export function displayName(name: string, kind = kindOfToken(name, "")): string 
 function cleanStorageName(name: string, kind: TokenKind): string {
   const clean = name.trim().replace(/^\$|^--/, "");
   if (!NAME.test(clean)) throw new Error("Use a name starting with a letter and containing only letters, numbers, or hyphens");
-  return namespaceFor(kind, clean);
+  const full = namespaceFor(kind, clean);
+  if (!NAME.test(full) || !displayName(full, kind)) throw new Error("Use a shorter token name with a nonempty suffix");
+  return full;
 }
 
 function canonicalValue(value: string): string {
@@ -60,7 +61,12 @@ function canonicalValue(value: string): string {
 }
 
 function references(value: string): string[] {
-  return [...value.matchAll(REFERENCE)].map((match) => match[1]!).filter(Boolean);
+  const names: string[] = [];
+  replaceReferences(value, (name) => {
+    names.push(name);
+    return "$" + name;
+  });
+  return names;
 }
 
 export function validateTokenMap(tokens: TokenMap): string | null {
@@ -78,24 +84,23 @@ export function listStudioTokens(tokens: TokenMap | undefined, used: ReadonlySet
     storageName,
     name: displayName(storageName),
     value,
-    kind: kindOfToken(storageName, value),
+    kind: kindOfToken(storageName, resolveTokenValue(value, tokens) ?? value),
     used: used.has(storageName),
   })).sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name) || a.storageName.localeCompare(b.storageName));
 }
 
 export function tokenUsage(nodes: Readonly<Record<string, LayerNode>>, tokens: TokenMap | undefined): ReadonlySet<string> {
   const used = new Set<string>();
+  if (!tokens || !Object.keys(tokens).length) return used;
   const visit = (value: string) => {
-    for (const name of references(value)) {
-      if (used.has(name) || !tokens || !Object.hasOwn(tokens, name)) continue;
-      used.add(name);
-      visit(tokens[name]!);
-    }
+    if (!value.includes("$")) return;
+    for (const name of references(value)) if (Object.hasOwn(tokens, name)) used.add(name);
   };
   for (const node of Object.values(nodes)) {
-    for (const value of [...Object.values(node.styles), ...Object.values(node.attrs)]) visit(value);
+    for (const value of Object.values(node.styles)) visit(value);
+    for (const [key, value] of Object.entries(node.attrs)) if (tokenAttribute(key)) visit(value);
   }
-  for (const value of Object.values(tokens ?? {})) visit(value);
+  for (const value of Object.values(tokens)) visit(value);
   return used;
 }
 
@@ -104,6 +109,7 @@ export function createToken(tokens: TokenMap | undefined, draft: TokenDraft): To
   const current = tokens ?? {};
   if (Object.hasOwn(current, storageName)) throw new Error(`A ${draft.kind.toLowerCase()} token named “${displayName(storageName, draft.kind)}” already exists`);
   const next = { ...current, [storageName]: canonicalValue(draft.value) };
+  checkTokenLimit(next);
   const problem = validateTokenMap(next);
   if (problem) throw new Error(problem);
   return next;
@@ -117,11 +123,15 @@ export function updateToken(tokens: TokenMap, storageName: string, draft: Pick<T
   return next;
 }
 
-function replaceReference(value: string, from: string, to: string): string {
-  const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return value
-    .replace(new RegExp(`\\$${escaped}(?![A-Za-z0-9-])`, "g"), `$${to}`)
-    .replace(new RegExp(`var\\(\\s*--${escaped}\\s*\\)`, "g"), `var(--${to})`);
+function rewrite(map: StyleMap, replace: (value: string) => string, attrs = false): StyleMap {
+  let changed: Record<string, string> | undefined;
+  for (const [key, value] of Object.entries(map)) {
+    if (!value.includes("$") || (attrs && !tokenAttribute(key))) continue;
+    const next = replace(value);
+    if (next === value) continue;
+    (changed ??= { ...map })[key] = next;
+  }
+  return changed ?? map;
 }
 
 /** Renames the token and every exact alias in styles, attributes, and other token values. */
@@ -129,14 +139,16 @@ export function renameToken(tokens: TokenMap, nodes: Readonly<Record<string, Lay
   if (!Object.hasOwn(tokens, from)) throw new Error("That token no longer exists");
   const to = cleanStorageName(draft.name, draft.kind);
   if (to !== from && Object.hasOwn(tokens, to)) throw new Error(`A token named “${displayName(to, draft.kind)}” already exists`);
+  if (from === to) return { tokens, nodes };
+  const replace = (value: string) => replaceReferences(value, (name) => "$" + (name === from ? to : name));
   const next: Record<string, string> = {};
-  for (const [name, value] of Object.entries(tokens)) next[name === from ? to : name] = replaceReference(value, from, to);
+  for (const [name, value] of Object.entries(tokens)) next[name === from ? to : name] = replace(value);
   const problem = validateTokenMap(next);
   if (problem) throw new Error(problem);
   const changed: Record<string, LayerNode> = {};
   for (const [id, node] of Object.entries(nodes)) {
-    const styles = Object.fromEntries(Object.entries(node.styles).map(([key, value]) => [key, replaceReference(value, from, to)]));
-    const attrs = Object.fromEntries(Object.entries(node.attrs).map(([key, value]) => [key, replaceReference(value, from, to)]));
+    const styles = rewrite(node.styles, replace);
+    const attrs = rewrite(node.attrs, replace, true);
     changed[id] = styles === node.styles && attrs === node.attrs ? node : { ...node, styles, attrs };
   }
   return { tokens: next, nodes: changed };
@@ -147,5 +159,5 @@ export function deleteToken(tokens: TokenMap, nodes: Readonly<Record<string, Lay
   if (tokenUsage(nodes, tokens).has(storageName)) throw new Error("This token is in use. Remove its bindings before deleting it");
   const next = { ...tokens };
   delete next[storageName];
-  return Object.keys(next).length > 0 ? next : {};
+  return next;
 }

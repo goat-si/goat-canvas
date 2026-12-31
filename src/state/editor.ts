@@ -3,11 +3,11 @@ import { readTheme, type Theme } from "../app/preferences.ts";
 import { addComment, type CommentAnchor, deleteComment, replyToComment, resolveComment } from "../core/comments.ts";
 import { diffDocs, EMPTY_HISTORY, type History, record, step } from "../core/history.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../core/pages.ts";
-import { applyLayerPatches, PatchError } from "../core/patch.ts";
+import { applyLayerPatches, PatchError, settle } from "../core/patch.ts";
 import { dismissConflictCopy, listConflictCopies, restoreConflictCopy } from "../storage/conflicts.ts";
 import { withTimeout } from "../storage/conflictCopies.ts";
-import { drawingRoot, isLocked, rootIdOf } from "../core/tree.ts";
-import { sanitizeTokens, type TokenMap } from "../core/tokens.ts";
+import { drawingRoot, isLocked, rootIdOf, shallowEqual } from "../core/tree.ts";
+import { checkTokenLimit, sanitizeTokens, type TokenMap } from "../core/tokens.ts";
 import type { CanvasDoc, LayerNode, LayerPatchOp, PatchResult } from "../core/types.ts";
 import type { WheelMode } from "../renderer/camera.ts";
 import type { CanvasStorage } from "../storage/types.ts";
@@ -172,10 +172,15 @@ export class Editor {
       this.toast("Tokens changed elsewhere", { detail: "Review the current values before saving this edit", tone: "error" });
       return false;
     }
-    const clean = sanitizeTokens(tokens);
+    checkTokenLimit(tokens);
+    const dropped: string[] = [];
+    const clean = sanitizeTokens(tokens, dropped);
+    if (dropped.length) throw new Error(dropped[0]);
     const nextTokens = Object.keys(clean).length > 0 ? clean : undefined;
-    if (nextTokens === this.state.doc.tokens && nodes === this.state.doc.nodes) return true;
-    const next = { ...this.state.doc, nodes, ...(nextTokens ? { tokens: nextTokens } : { tokens: undefined }) };
+    const { doc } = this.state;
+    if (shallowEqual(clean, doc.tokens ?? {}) && nodes === doc.nodes) return true;
+    const edited = { ...doc, nodes, tokens: nextTokens };
+    const next = nodes === doc.nodes ? edited : settle(doc, edited).doc;
     this.setDoc(next, "person", { history: record(this.state.history, diffDocs(this.state.doc, next, label)) });
     return true;
   }

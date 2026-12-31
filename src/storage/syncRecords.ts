@@ -1,7 +1,7 @@
 import { createDoc } from "../core/pages.ts";
 import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex } from "../core/records.ts";
 import { subtreeIds } from "../core/tree.ts";
-import { type TokenMap, usedTokens } from "../core/tokens.ts";
+import { tokenAttribute, type TokenMap, usedTokens } from "../core/tokens.ts";
 import type { CanvasComment, CanvasDoc, LayerNode } from "../core/types.ts";
 import { knowsMore } from "../core/versions.ts";
 import { withTimeout } from "./conflictCopies.ts";
@@ -45,7 +45,7 @@ export interface Survey {
 }
 
 export const nodeTokens = (node: LayerNode, tokens?: TokenMap) =>
-  usedTokens([...Object.values(node.styles), ...Object.values(node.attrs)], tokens);
+  usedTokens([...Object.values(node.styles), ...Object.entries(node.attrs).filter(([key]) => tokenAttribute(key)).map(([, value]) => value)], tokens);
 
 /** A rename spans the index and one or more artboards. Keep the old names readable
  * until the last stored artboard that still uses them has been replaced. */

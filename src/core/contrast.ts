@@ -1,6 +1,7 @@
 import { parseColor } from "./color.ts";
 import { resolveStyleTokens } from "./tokens.ts";
-import type { CanvasDoc, LayerNode } from "./types.ts";
+import { ancestorsOf } from "./tree.ts";
+import type { CanvasDoc } from "./types.ts";
 
 export type ContrastCertainty = "certain" | "unknown";
 export interface ContrastResult {
@@ -15,7 +16,7 @@ export interface ContrastResult {
 
 const channel = (value: number) => {
   const normalized = value / 255;
-  return normalized <= 0.03928 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+  return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
 };
 
 export function relativeLuminance(hex: string): number | null {
@@ -55,15 +56,28 @@ export function contrast(foreground: string | undefined, background: string | un
   };
 }
 
-const parentOf = (doc: CanvasDoc, node: LayerNode): LayerNode | null => node.parentId ? doc.nodes[node.parentId] ?? null : null;
-
-export function contrastForNode(doc: CanvasDoc, nodeId: string): ContrastResult {
+/** Start at the outer surface so translucent fills composite over their actual backdrop.
+ * An opaque inner layer can make a more distant image irrelevant. */
+export function contrastForNode(doc: CanvasDoc, nodeId: string, rendered?: (id: string) => CSSStyleDeclaration | undefined): ContrastResult {
   const node = doc.nodes[nodeId];
   if (!node || node.tag === "img") return contrast(undefined, undefined);
-  const styles = resolveStyleTokens(node.styles, doc.tokens);
-  const parent = parentOf(doc, node);
-  const parentStyles = parent ? resolveStyleTokens(parent.styles, doc.tokens) : {};
-  const foreground = styles.color ?? styles["-webkit-text-fill-color"];
-  const background = styles["background-image"] && styles["background-image"] !== "none" ? styles["background-image"] : styles["background-color"] ?? parentStyles["background-image"] ?? parentStyles["background-color"] ?? "#ffffff";
+  let foreground = "#000";
+  let background: string | undefined = "#fff";
+  for (const layer of [...ancestorsOf(doc, nodeId).reverse(), node]) {
+    const computed = rendered?.(layer.id);
+    const styles = resolveStyleTokens(layer.styles, doc.tokens);
+    const read = (key: string) => computed?.getPropertyValue(key) || styles[key];
+    if (Number(read("opacity") ?? 1) !== 1 || (read("mix-blend-mode") ?? "normal") !== "normal" ||
+        (read("filter") ?? "none") !== "none" || (read("backdrop-filter") ?? "none") !== "none") {
+      return { ...contrast(undefined, undefined), reason: "Effects need a rendered sample" };
+    }
+    foreground = read("-webkit-text-fill-color") ?? read("color") ?? foreground;
+    const fill = read("background-color");
+    if ((read("background-image") ?? "none") !== "none") background = undefined;
+    else if (fill) {
+      if (parseColor(fill)?.alpha === 1) background = fill;
+      else background = background ? composite(fill, background) ?? undefined : undefined;
+    }
+  }
   return contrast(foreground, background);
 }

@@ -35,3 +35,16 @@ describe("token studio", () => {
     expect(clean).toEqual({});
   });
 });
+
+it("preserves literal text and attributes and changes only the referenced records", () => {
+  const { nodes } = sampleDoc();
+  const before = { ...nodes, title: { ...nodes.title!, attrs: { title: "$brand", "data-label": "$brand" }, styles: {
+    "font-family": '"$brand", sans-serif', color: "$brand", "background-image": "linear-gradient($brand-more, $brand)",
+  } } };
+  const after = renameToken({ brand: "#ffffff", "brand-more": "#ccc", "font-mono": '"$brand"' }, before, "brand", { name: "ink", kind: "Color" });
+  expect(after.nodes?.title?.attrs).toEqual(before.title.attrs);
+  expect(after.nodes?.title?.styles).toEqual({ ...before.title.styles, color: "$color-ink", "background-image": "linear-gradient($brand-more, $color-ink)" });
+  expect(after.nodes?.row).toBe(nodes.row);
+  expect(after.tokens?.["font-mono"]).toBe('"$brand"');
+  expect(validateTokenMap({ "font-mono": '"$missing"' })).toBeNull();
+});
