@@ -27,7 +27,7 @@ function SaveStatus() {
     title = "This window has no storage. Your work is lost when you close it";
   } else if (storage && !storage.optimistic) title = "Stored in GOAT. This version of GOAT keeps only the last change if two windows edit the same artboard";
   const bad = status.state === "error" || storage?.kind === "memory";
-  return <span className={`save-status${bad ? " is-bad" : ""}`} role="status" title={status.detail ?? title} data-testid="save-status" data-storage={storage?.kind}>{text}</span>;
+  return <span className={`save-status${bad ? " is-bad" : status.state === "saved" ? " sr-only" : ""}`} role="status" title={status.detail ?? title} data-testid="save-status" data-storage={storage?.kind}>{text}</span>;
 }
 
 const WHEEL: readonly (readonly [WheelMode, string])[] = [["auto", "Detect mouse or trackpad"], ["zoom", "Always zoom"], ["pan", "Always scroll"]];

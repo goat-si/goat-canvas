@@ -17,7 +17,7 @@ export function SelectionBar() {
   const title = typeof window.goat?.composer?.attachChip === "function" ? `Adds the selection to your message (${mod("↵")})` : `Copies a reference to paste into a chat (${mod("↵")})`;
   return (
     <div className="selection-bar" role="toolbar" aria-label="Actions for the selection" data-testid="selection-bar">
-      <button type="button" className="button is-solid" title={title} onClick={() => void sendToChat(editor)}><Icon name="send" />Send to GOAT Chat</button>
+      <button type="button" className="button is-solid" aria-label="Send to GOAT Chat" title={title} onClick={() => void sendToChat(editor)}><Icon name="send" /><span>Send to GOAT Chat</span></button>
       {single && <IconButton icon="comment" label="Comment on this layer" tip="up" onClick={() => editor.set({ openComment: { kind: "draft", anchor: { pageId: editor.state.pageId, nodeId: single, u: 1, v: 0 } } })} />}
       {single && <IconButton icon="code" label="Copy React and Tailwind" tip="up" onClick={() => void copyCode(editor, single, "react")} />}
       <IconButton icon="copy" label="Duplicate" keys={mod("D")} tip="up" onClick={() => duplicateSelection(view)} />

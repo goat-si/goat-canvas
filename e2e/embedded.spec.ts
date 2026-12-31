@@ -132,6 +132,7 @@ test("sends the selected layer to the chat as a chip", async ({ page }) => {
 test("says that nothing is saved without a bridge, and offers copies by hand", async ({ page }) => {
   const app = await embed(page, "");
   await expect(app.getByTestId("save-status")).toHaveText("Not saved");
+  await expect(app.getByTestId("save-status")).toBeVisible();
   await app.locator("[data-layer-id]", { hasText: /^Choose Team$/ }).click();
   await app.getByRole("button", { name: "Save PNG" }).click();
   await expect(app.getByRole("dialog").getByRole("img")).toBeVisible();

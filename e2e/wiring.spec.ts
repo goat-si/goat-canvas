@@ -1,4 +1,4 @@
-import { expect, find, layer, open, saved, test, tool } from "./support.ts";
+import { box, expect, find, layer, open, saved, test, tool } from "./support.ts";
 
 for (const input of ["inline", "inspector"]) {
   for (const change of ["edit", "delete"]) {
@@ -9,6 +9,11 @@ for (const input of ["inline", "inspector"]) {
       if (input === "inline") await target.dblclick();
       else await target.click({ modifiers: ["ControlOrMeta"] });
       const field = input === "inline" ? target : page.getByRole("textbox", { name: "Text content" });
+      if (input === "inspector" && change === "edit") {
+        await field.fill("Canceled draft");
+        await field.press("Escape");
+        await expect(target).toHaveText("Choose Team");
+      }
       await field.fill("Local draft");
       const op = change === "edit" ? { op: "update_text", nodeId: id, text: "Remote text" } : { op: "delete", nodeId: id };
       await tool(page, "patch_layers", { ops: [op] });
@@ -43,7 +48,7 @@ test("imports the previewed Tailwind layers and resets a removed corner without 
   await page.getByRole("button", { name: "Show minimap" }).click();
   await expect(page.locator("[data-minimap-frame]")).toHaveCount(3);
   await page.keyboard.press("ControlOrMeta+k");
-  await page.getByRole("combobox").fill("Import HTML");
+  await page.getByRole("combobox", { name: "Search blocks, artboards and actions" }).fill("Import HTML");
   await page.getByRole("option", { name: /Import HTML/ }).click();
   await page.getByLabel("HTML code").fill('<p class="p-4 rounded-lg md:p-6 unknown" style="color: #165abc">Studio import</p>');
   await expect(page.locator(".import-removed")).toContainText("class unknown");
@@ -59,4 +64,35 @@ test("imports the previewed Tailwind layers and resets a removed corner without 
   }
   await page.getByRole("tab", { name: "Code" }).click();
   await expect(page.getByTestId("code")).toContainText("Studio import");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 440, height: 820 });
+  await page.getByRole("button", { name: "Show properties" }).click();
+  await expect(page.getByTestId("code")).toBeVisible();
+  await page.keyboard.press("Shift+2");
+  const map = await page.getByTestId("canvas-minimap").boundingBox();
+  const toggle = page.getByRole("button", { name: "Hide minimap" });
+  await expect(toggle.locator("svg")).toBeInViewport({ ratio: 1 });
+  const selection = await box(page.locator(".ov-outline").first());
+  expect(selection.y).toBeGreaterThan(map!.y + map!.height);
+  expect(selection.y + selection.height).toBeLessThan((await page.getByTestId("selection-bar").boundingBox())!.y);
+});
+
+test.describe("narrow touch dock", () => {
+  test.use({ viewport: { width: 390, height: 820 }, hasTouch: true, deviceScaleFactor: 2 });
+  test("keeps save feedback accessible and honors both motion preferences", async ({ page }) => {
+    await open(page);
+    await expect(page.getByRole("status").filter({ hasText: /^Saved$/ })).toHaveCount(1);
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--hairline-width").trim())).toMatch(/^0?\.5px$/);
+    for (const source of ["os", "app"]) {
+      await page.emulateMedia({ reducedMotion: source === "os" ? "reduce" : "no-preference" });
+      await page.evaluate((useApp) => { document.documentElement.dataset.reducedMotion = String(useApp); }, source === "app");
+      await page.keyboard.press("ControlOrMeta+0");
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      expect(await page.getByTestId("zoom").textContent()).toBe("100%");
+      await page.keyboard.press("Shift+1");
+      await page.keyboard.press("ControlOrMeta+k");
+      await expect(page.getByRole("dialog")).toHaveCSS("animation-name", "none");
+      await page.keyboard.press("Escape");
+    }
+  });
 });

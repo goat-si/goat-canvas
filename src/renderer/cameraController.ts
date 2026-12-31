@@ -1,13 +1,15 @@
 import { type Camera, fitCamera, type Insets, panBy, type Point, type Rect, zoomAt } from "./camera.ts";
 
 const prefersReducedMotion = (): boolean =>
-  typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  (typeof document !== "undefined" && document.documentElement.dataset.reducedMotion === "true") ||
+  (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches);
 
 const sameCamera = (a: Camera, b: Camera): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
 
 /** Holds the camera outside React and writes it to the world element, at most once a frame. */
 export class CameraController {
   camera: Camera = { x: 0, y: 0, z: 1 };
+  drawn: Camera = this.camera;
   private readonly world: HTMLElement;
   private readonly listeners = new Set<(camera: Camera) => void>();
   private frame = 0;
@@ -97,7 +99,8 @@ export class CameraController {
 
   private write(): void {
     this.frame = 0;
-    const { x, y, z } = this.camera;
+    this.drawn = this.camera;
+    const { x, y, z } = this.drawn;
     // A moving layer is cheap but keeps its old pixels, so the hint goes away as soon as the camera rests.
     this.world.style.willChange = "transform";
     clearTimeout(this.settle);

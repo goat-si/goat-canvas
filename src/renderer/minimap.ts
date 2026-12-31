@@ -168,7 +168,7 @@ export class MinimapController {
     svg.setAttribute("viewBox", `0 0 ${this.width} ${this.height}`);
     svg.setAttribute("role", "application");
     svg.setAttribute("aria-label", "Canvas minimap. Click or drag to pan.");
-    svg.style.cssText = `display:block;width:${this.width}px;height:${this.height}px;border-radius:8px;background:var(--raised,#ffffff);box-shadow:var(--shadow-pop,0 0 0 0.5px rgb(18 20 24 / 0.18),0 4px 12px rgb(18 20 24 / 0.12));touch-action:none;user-select:none;cursor:grab`;
+    svg.style.cssText = "display:block;border-radius:8px;background:var(--raised);box-shadow:var(--shadow-pop);touch-action:none;user-select:none;cursor:grab";
 
     this.framesGroup = document.createElementNS(SVG_NS, "g");
     this.framesGroup.setAttribute("data-minimap-frames", "");
@@ -176,8 +176,8 @@ export class MinimapController {
     this.viewportRect = document.createElementNS(SVG_NS, "rect");
     this.viewportRect.setAttribute("data-testid", "minimap-viewport");
     this.viewportRect.setAttribute("rx", "2");
-    this.viewportRect.setAttribute("fill", "var(--select-soft, rgb(20 99 230 / 0.14))");
-    this.viewportRect.setAttribute("stroke", "var(--select, #1463e6)");
+    this.viewportRect.setAttribute("fill", "var(--select-soft)");
+    this.viewportRect.setAttribute("stroke", "var(--select)");
     this.viewportRect.setAttribute("stroke-width", "1.25");
 
     svg.append(this.framesGroup, this.viewportRect);
@@ -221,8 +221,8 @@ export class MinimapController {
       el.setAttribute("y", frame.rect.y.toFixed(2));
       el.setAttribute("width", frame.rect.width.toFixed(2));
       el.setAttribute("height", frame.rect.height.toFixed(2));
-      el.setAttribute("fill", frame.selected ? "var(--select-soft, rgb(20 99 230 / 0.2))" : "var(--well, #ebecef)");
-      el.setAttribute("stroke", frame.selected ? "var(--select, #1463e6)" : "var(--line-strong, rgb(18 20 24 / 0.28))");
+      el.setAttribute("fill", frame.selected ? "var(--select-soft)" : "var(--well)");
+      el.setAttribute("stroke", frame.selected ? "var(--select)" : "var(--line-strong)");
       el.setAttribute("stroke-width", frame.selected ? "1.25" : "0.75");
     }
     for (const [id, el] of this.frameEls) {

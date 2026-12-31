@@ -10,7 +10,7 @@ export type Side = "top" | "right" | "bottom" | "left";
 const SIDES: readonly Side[] = ["top", "right", "bottom", "left"];
 const PULSE_MS = 1800;
 const GUIDE_COLOR = "var(--danger, #f24822)";
-const BADGE_STYLE = "position:absolute;top:0;left:0;padding:1px 4px;border-radius:3px;background:var(--danger,#f24822);color:#fff;font:600 10px/14px var(--font,system-ui,sans-serif);font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none;z-index:4";
+const BADGE_STYLE = "position:absolute;top:0;left:0;padding:1px 4px;border-radius:3px;background:var(--danger,#f24822);color:var(--on-solid);font:600 12px/16px var(--font,system-ui,sans-serif);font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none;z-index:4";
 
 export function containsPoint(rect: Rect, point: Point): boolean {
   return point.x >= rect.x && point.x <= rect.x + rect.width && point.y >= rect.y && point.y <= rect.y + rect.height;

@@ -49,7 +49,7 @@ export function SyncStatus() {
           <IconButton icon="close" label="Dismiss change notice" className="is-small" onClick={() => editor.set({ outside: null })} />
         </p>
       )}
-      <p className={`sync-place${bad ? " is-bad" : ""}${status.state === "saved" && !bad ? " is-live" : ""}`}><strong>{place}</strong><span>{state}</span></p>
+      <p className={`sync-place${bad ? " is-bad" : ""}${status.state === "saved" && !bad ? " is-live" : ""}`}><strong>{place}</strong><span className={status.state === "saved" && !bad ? "sr-only" : undefined}>{state}</span></p>
     </footer>
   );
 }

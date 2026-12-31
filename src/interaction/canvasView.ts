@@ -7,6 +7,7 @@ import { MinimapController, type MinimapFrameItem } from "../renderer/minimap.ts
 import { Stage } from "../renderer/stage.ts";
 import type { Editor } from "../state/editor.ts";
 import { Overlay } from "./overlay.ts";
+import { screenRectToCanvas } from "./snapGuides.ts";
 import { PointerEngine } from "./pointerEngine.ts";
 import { canEditText, TextEditor } from "./textEdit.ts";
 
@@ -169,9 +170,12 @@ export class CanvasView {
 
   /** Brings the selected layers, or everything, into view. */
   fitSelection(ids: readonly string[] = this.editor.state.selection): void {
-    const rects = ids.map((id) => this.overlay.rectOf(id)).filter((rect) => rect !== null);
-    const { x, y, z } = this.camera.camera;
-    const bounds = unionRects(rects.map((rect) => ({ x: (rect.x - x) / z, y: (rect.y - y) / z, width: rect.width / z, height: rect.height / z })));
+    const bounds = unionRects(ids.flatMap((id): Rect[] => {
+      const frame = this.editor.state.doc.frames[id];
+      if (frame) return [frame];
+      const rect = this.overlay.rectOf(id);
+      return rect ? [screenRectToCanvas(rect, this.camera.drawn)] : [];
+    }));
     if (bounds) this.camera.fit(bounds, this.view(), this.insets, { maxZoom: 2, animate: true });
     else this.fitPage(true);
   }
