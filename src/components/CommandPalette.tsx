@@ -13,7 +13,13 @@ export function CommandPalette() {
   const t = useT();
   const palette = useEditor((state) => state.palette);
   // The list is made once per opening. Nothing behind an open dialog changes what it offers.
-  const [commands] = useState(() => listCommands(view));
+  const [commands] = useState(() => listCommands(view).map((command) => {
+    if (command.group === "Pages") return command;
+    const board = command.group === "Artboards" && /^(.*) (\d+)$/.exec(command.label);
+    const label = board ? `${t(board[1]!)} ${board[2]}` : command.id.startsWith("instance-")
+      ? t("Insert instance of {name}", { name: command.label.slice("Insert instance of ".length) }) : t(command.label);
+    return label === command.label ? command : { ...command, label, words: `${command.label} ${command.words ?? ""}` };
+  }));
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -59,7 +65,7 @@ export function CommandPalette() {
             <h2 aria-hidden="true">{t(group.name)}</h2>
             {group.commands.map((command) => (
               <div key={command.id} id={`command-${command.id}`} role="option" aria-selected={command === active} className="palette-row" onPointerMove={() => setAt(flat.indexOf(command))} onClick={() => run(command)}>
-                <Icon name={command.icon} /><span>{t(command.label)}</span>
+                <Icon name={command.icon} /><span>{command.label}</span>
                 {command.hint && <small>{t(command.hint)}</small>}
                 {command.keys && <kbd>{command.keys}</kbd>}
               </div>
@@ -73,7 +79,7 @@ export function CommandPalette() {
         <span aria-hidden="true"><kbd>↵</kbd> {t("Run")}</span>
         <label>{t("Color palette")}
           <select value={palette} onChange={(event) => choosePalette(event.target.value)}>
-            {GOAT2_PALETTES.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            {GOAT2_PALETTES.map(({ id, name }) => <option key={id} value={id}>{t(name)}</option>)}
           </select>
         </label>
       </footer>

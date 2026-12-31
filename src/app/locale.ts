@@ -8,6 +8,53 @@ let current: Locale = initialLocale();
 let gallery: Locale | null = initialGallery();
 
 const KO: Readonly<Record<string, string>> = {
+  "Lock {name}": "{name} 잠금",
+  "Unlock {name}": "{name} 잠금 해제",
+  "Hide {name}": "{name} 숨기기",
+  "Show {name}": "{name} 표시",
+  "Stored in GOAT. This version of GOAT keeps only the last change if two windows edit the same artboard": "GOAT에 저장됨. 두 창에서 같은 아트보드를 편집하면 마지막 변경만 저장됩니다.",
+  "This window has no storage. Your work is lost when you close it": "저장소가 없어 이 창을 닫으면 작업 내용이 사라집니다.",
+  "Paste HTML with at least one element.": "요소가 하나 이상 있는 HTML을 붙여넣으세요.",
+  "For React, paste the rendered HTML.": "React는 렌더링된 HTML을 붙여넣으세요.",
+  "and {count} more": "외 {count}개",
+  "{count} item will be removed": "항목 {count}개 제거 예정",
+  "{count} items will be removed": "항목 {count}개 제거 예정",
+  "That change is not possible": "변경할 수 없습니다",
+  "One item was removed for safety": "안전을 위해 항목 하나를 제거했습니다",
+  "Could not check saved copies": "저장된 사본을 확인할 수 없습니다",
+  "Could not finish conflict recovery": "충돌 사본을 복원하지 못했습니다",
+  "Draw on an artboard": "아트보드 위에 그리세요",
+  "Boxes and text need an artboard. Press F to draw one.": "상자와 텍스트에는 아트보드가 필요합니다. F 키로 아트보드를 그리세요.",
+  "The picture could not be made": "이미지를 만들 수 없습니다",
+  "The SVG could not be made": "SVG를 만들 수 없습니다",
+  "Paste needs an artboard": "붙여넣을 아트보드가 필요합니다",
+  "Press F and draw one, then paste again.": "F 키로 아트보드를 그린 후 다시 붙여넣으세요.",
+  "GOAT did not take the layer": "GOAT에 레이어를 보내지 못했습니다",
+  "Review the current values before saving this edit": "현재 값을 확인한 후 저장하세요",
+  "Token name already exists": "이미 사용 중인 토큰 이름입니다",
+  "More than 1,000 design tokens. Remove some to save the page list": "토큰이 1,000개를 넘었습니다. 일부를 삭제한 후 저장하세요.",
+  "Saving both token names would exceed 1,000 tokens. Remove an unused token or undo the rename": "이름 변경 중 토큰이 1,000개를 넘습니다. 쓰지 않는 토큰을 삭제하거나 이름 변경을 취소하세요.",
+  "This document contains more than 1,000 design tokens": "디자인 토큰이 1,000개를 넘었습니다",
+  "Adds the selection to your message": "메시지에 선택 항목을 추가합니다",
+  "Copies a reference to paste into a chat": "채팅에 붙여넣을 참조를 복사합니다",
+  "Unlock this instance before detaching it": "인스턴스 잠금을 해제한 후 분리하세요",
+  "Unlock the destination before placing an instance": "대상의 잠금을 해제한 후 인스턴스를 배치하세요",
+  "Margin left": "왼쪽 바깥 여백",
+  "Margin right": "오른쪽 바깥 여백",
+  "Margin top": "위쪽 바깥 여백",
+  "Margin bottom": "아래쪽 바깥 여백",
+  "Padding left": "왼쪽 안쪽 여백",
+  "Padding right": "오른쪽 안쪽 여백",
+  "Padding top": "위쪽 안쪽 여백",
+  "Padding bottom": "아래쪽 안쪽 여백",
+  "This token refers to a missing value": "참조하는 토큰이 없습니다",
+  "Token values cannot refer to themselves": "토큰은 자기 자신을 참조할 수 없습니다",
+  "One or more tokens contains an unsafe value or name": "허용되지 않는 토큰 이름이나 값이 있습니다",
+  "Stock": "기본",
+  "Grove": "숲",
+  "Ocean": "바다",
+  "Ember": "불씨",
+  "Iris": "붓꽃",
   "Create component": "컴포넌트 만들기",
   "Select a layer to change how it looks.": "레이어를 선택하면 모양을 편집할 수 있습니다.",
   "Master component": "마스터 컴포넌트",
@@ -498,7 +545,8 @@ export function useLocale(): Locale {
 
 export function translate(key: string, locale: Locale = current, values: Readonly<Record<string, string | number>> = {}): string {
   const text = locale === "ko" && Object.hasOwn(KO, key) ? KO[key]! : key;
-  return text.replace(/\{(\w+)\}/g, (_match, name: string) => String(values[name] ?? `{${name}}`));
+  if (!text.includes("{")) return text;
+  return text.replace(/\{(\w+)\}/g, (match, name: string) => Object.hasOwn(values, name) ? String(values[name]) : match);
 }
 
 export function useT(): (key: string, values?: Readonly<Record<string, string | number>>) => string {

@@ -16,7 +16,7 @@ export function SelectionBar() {
   const single = useEditor((state) => (state.selection.length === 1 ? state.selection[0]! : null));
   const locked = useEditor((state) => state.selection.every((id) => isLocked(state.doc, id)));
   if (!shown) return null;
-  const title = typeof window.goat?.composer?.attachChip === "function" ? `Adds the selection to your message (${shiftMod("↵")})` : `Copies a reference to paste into a chat (${shiftMod("↵")})`;
+  const title = `${t(typeof window.goat?.composer?.attachChip === "function" ? "Adds the selection to your message" : "Copies a reference to paste into a chat")} (${shiftMod("↵")})`;
   return (
     <div className="selection-bar" role="toolbar" aria-label={t("Actions for the selection")} data-testid="selection-bar">
       <button type="button" className="button is-solid" aria-label={t("Send to GOAT Chat")} title={title} onClick={() => void sendToChat(editor)}><Icon name="send" /><span>{t("Send to GOAT Chat")}</span></button>

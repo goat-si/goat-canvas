@@ -32,14 +32,14 @@ function SaveStatus() {
   const t = useT();
   const status = useEditor((state) => state.status);
   const storage = useEditor((state) => state.storage);
-  let text = { saved: t("Saved"), saving: t("Saving"), unsaved: t("Unsaved changes"), error: status.detail ?? t("Not saved") }[status.state];
+  let text = { saved: t("Saved"), saving: t("Saving"), unsaved: t("Unsaved changes"), error: t(status.detail ?? "Not saved") }[status.state];
   let title = storage?.kind === "goat" ? t("Stored in GOAT") : t("Stored in this browser");
   if (storage?.kind === "memory") {
     text = t("Not saved");
-    title = t("Closing this window loses the work");
-  } else if (storage && !storage.optimistic) title = t("Stored in GOAT");
+    title = t("This window has no storage. Your work is lost when you close it");
+  } else if (storage && !storage.optimistic) title = t("Stored in GOAT. This version of GOAT keeps only the last change if two windows edit the same artboard");
   const bad = status.state === "error" || storage?.kind === "memory";
-  return <span className={`save-status${bad ? " is-bad" : status.state === "saved" ? " sr-only" : ""}`} role="status" title={status.detail ?? title} data-testid="save-status" data-storage={storage?.kind}>{text}</span>;
+  return <span className={`save-status${bad ? " is-bad" : status.state === "saved" ? " sr-only" : ""}`} role="status" title={status.detail ? t(status.detail) : title} data-testid="save-status" data-storage={storage?.kind}>{text}</span>;
 }
 
 const WHEEL: readonly (readonly [WheelMode, string])[] = [["auto", "Detect mouse or trackpad"], ["zoom", "Always zoom"], ["pan", "Always scroll"]];

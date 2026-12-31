@@ -1,4 +1,5 @@
-import { expect, layer, open, saved, stylesOf, test } from "./support.ts";
+import { readFile } from "node:fs/promises";
+import { expect, layer, open, saved, stylesOf, test, tool } from "./support.ts";
 
 test("manages tokens and previews Tailwind @theme without a selection", async ({ page }) => {
   await open(page);
@@ -62,4 +63,53 @@ test("previews edits across boards, cancels and renames bound fills in one persi
     "border-radius": "$radius-card", "font-family": "$font-body", gap: "$spacing-gutter",
     "padding-right": "$spacing-gutter", color: "$color-forest", "border-color": "$color-forest",
   });
+});
+
+test("theme preview, clipboard and file agree on pages with two or zero artboards", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await open(page);
+  await page.getByLabel("New token name").fill("ink");
+  await page.getByLabel("New token value").fill("#15181c");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await tool(page, "patch_layers", { ops: [{ op: "delete", nodeId: "demo-pricing" }] });
+  const expected = "@theme {\n  --color-ink: #15181c;\n}";
+  for (const count of [2, 0]) {
+    if (!count) await page.getByRole("button", { name: "Add page" }).click();
+    expect((await tool(page, "list_frames")).frames).toHaveLength(count);
+    expect((await tool(page, "read_selection")).selection).toHaveLength(0);
+    await page.locator("#tab-code").click();
+    await page.getByRole("button", { name: "Tailwind @theme" }).click();
+    const preview = page.getByTestId("code");
+    await expect(preview).toHaveText(expected);
+    await page.getByRole("button", { name: "Copy CSS" }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+    const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Save theme.css" }).click()]);
+    expect(file.suggestedFilename()).toBe("theme.css");
+    expect(await readFile(await file.path(), "utf8")).toBe(expected);
+    await page.getByRole("button", { name: "HTML", exact: true }).click();
+    await expect(preview).toHaveCount(0);
+    await page.getByRole("button", { name: "React + Tailwind", exact: true }).click();
+    await expect(page.locator("#right-body .preset-list button")).toHaveCount(count);
+  }
+});
+
+test("invalid token edits leave the original preview intact and unused tokens can be deleted and restored", async ({ page }) => {
+  await open(page);
+  await page.getByLabel("New token name").fill("ink");
+  const value = page.getByLabel("New token value");
+  await value.fill("12px");
+  const add = page.getByRole("button", { name: "Add", exact: true });
+  await add.click();
+  await expect(page.locator(".token-row")).toHaveCount(0);
+  await expect(page.getByTestId("toast")).toContainText("valid value");
+  await value.fill("#15181c");
+  await add.click();
+  const input = page.getByLabel("ink value", { exact: true });
+  await input.fill("$color-ink");
+  await input.press("Enter");
+  await expect(input).toHaveValue("#15181c");
+  await page.getByRole("button", { name: "Delete ink", exact: true }).click();
+  await expect(input).toHaveCount(0);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(input).toHaveValue("#15181c");
 });

@@ -80,7 +80,13 @@ export function TokensSection() {
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const tokens = useMemo(() => listStudioTokens(doc.tokens, tokenUsage(doc.nodes, doc.tokens)), [doc.nodes, doc.tokens]);
-  const fail = (error: unknown) => editor.toast(error instanceof Error ? error.message : "Token change failed", { tone: "error" });
+  const fail = (error: unknown) => {
+    const message = error instanceof Error ? error.message : "Token change failed";
+    const key = message.endsWith("already exists") ? "Token name already exists"
+      : message.includes("refers to missing") ? "This token refers to a missing value"
+      : message.includes("malformed or cyclic") ? "Token values cannot refer to themselves" : message;
+    editor.toast(key, { tone: "error" });
+  };
 
   // A draft is a renderer-only token map. Discard it on blur, Escape, selection or a remote write.
   useLayoutEffect(() => {

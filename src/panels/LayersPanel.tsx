@@ -62,7 +62,7 @@ function RowActions({ id: single, onShift, onRename }: { id: string | null; onSh
     <footer className="row-actions" role="toolbar" aria-label={t("Selected layer")}>
       <IconButton icon="up" label="Move up" keys="Alt Up" disabled={!single} onClick={() => single && onShift(single, -1)} />
       <IconButton icon="down" label="Move down" keys="Alt Down" disabled={!single} onClick={() => single && onShift(single, 1)} />
-      <IconButton icon={single && isLocked(doc, single) ? "lock" : "unlock"} label={doc.nodes[single ?? ""]?.locked ? "Unlock layer" : "Lock layer"} {...(lockHolder ? { title: `Locked by "${lockHolder.name}"` } : {})} disabled={!single} onClick={() => single && editor.edit([{ op: "toggle", nodeId: single, locked: !doc.nodes[single]!.locked }], "Lock")} />
+      <IconButton icon={single && isLocked(doc, single) ? "lock" : "unlock"} label={doc.nodes[single ?? ""]?.locked ? "Unlock layer" : "Lock layer"} {...(lockHolder ? { title: t('Locked by "{name}"', { name: lockHolder.name }) } : {})} disabled={!single} onClick={() => single && editor.edit([{ op: "toggle", nodeId: single, locked: !doc.nodes[single]!.locked }], "Lock")} />
       <IconButton icon={doc.nodes[single ?? ""]?.hidden ? "eyeOff" : "eye"} label={doc.nodes[single ?? ""]?.hidden ? "Show layer" : "Hide layer"} disabled={!single} onClick={() => single && editor.edit([{ op: "toggle", nodeId: single, hidden: !doc.nodes[single]!.hidden }], "Hide")} />
       <button type="button" className="button" disabled={!single} onClick={() => single && onRename(single)}>{t("Rename")}</button>
     </footer>
@@ -70,12 +70,13 @@ function RowActions({ id: single, onShift, onRename }: { id: string | null; onSh
 }
 
 function RowToggles({ node }: { node: LayerNode }) {
+  const t = useT();
   const { editor } = useApp();
   const holder = useEditor((state) => (node.locked ? undefined : ancestorsOf(state.doc, node.id).find((parent) => parent.locked)));
   return (
     <>
-      <IconButton icon={node.locked || holder ? "lock" : "unlock"} label={node.locked ? `Unlock ${node.name}` : `Lock ${node.name}`} {...(holder ? { title: `Locked by "${holder.name}"` } : {})} aria-pressed={Boolean(node.locked)} className={node.locked || holder ? "is-on" : ""} tabIndex={-1} onClick={() => editor.edit([{ op: "toggle", nodeId: node.id, locked: !node.locked }], node.locked ? "Unlock" : "Lock")} />
-      <IconButton icon={node.hidden ? "eyeOff" : "eye"} label={node.hidden ? `Show ${node.name}` : `Hide ${node.name}`} aria-pressed={Boolean(node.hidden)} className={node.hidden ? "is-on" : ""} tabIndex={-1} onClick={() => editor.edit([{ op: "toggle", nodeId: node.id, hidden: !node.hidden }], node.hidden ? "Show" : "Hide")} />
+      <IconButton icon={node.locked || holder ? "lock" : "unlock"} label={t(node.locked ? "Unlock {name}" : "Lock {name}", { name: node.name })} {...(holder ? { title: t('Locked by "{name}"', { name: holder.name }) } : {})} aria-pressed={Boolean(node.locked)} className={node.locked || holder ? "is-on" : ""} tabIndex={-1} onClick={() => editor.edit([{ op: "toggle", nodeId: node.id, locked: !node.locked }], node.locked ? "Unlock" : "Lock")} />
+      <IconButton icon={node.hidden ? "eyeOff" : "eye"} label={t(node.hidden ? "Show {name}" : "Hide {name}", { name: node.name })} aria-pressed={Boolean(node.hidden)} className={node.hidden ? "is-on" : ""} tabIndex={-1} onClick={() => editor.edit([{ op: "toggle", nodeId: node.id, hidden: !node.hidden }], node.hidden ? "Show" : "Hide")} />
     </>
   );
 }

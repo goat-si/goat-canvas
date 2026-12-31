@@ -30,6 +30,7 @@ function saveAuthor(name: string): string {
 }
 
 function Pin({ comment, number }: { comment: CanvasComment; number: number }) {
+  const t = useT();
   const { editor, view } = useApp();
   const open = useEditor((state) => state.openComment?.kind === "thread" && state.openComment.id === comment.id);
   const pin = useRef<HTMLButtonElement>(null);
@@ -44,7 +45,7 @@ function Pin({ comment, number }: { comment: CanvasComment; number: number }) {
     });
   }, [comment, view]);
   return (
-    <button ref={pin} type="button" className="pin" aria-pressed={open} data-testid="comment-pin" aria-label={`Comment ${number} by ${comment.messages[0]!.author}`} onClick={() => editor.set({ openComment: open ? null : { kind: "thread", id: comment.id } })}>{number}</button>
+    <button ref={pin} type="button" className="pin" aria-pressed={open} data-testid="comment-pin" aria-label={t("Comment {n} by {name}", { n: number, name: comment.messages[0]!.author })} onClick={() => editor.set({ openComment: open ? null : { kind: "thread", id: comment.id } })}>{number}</button>
   );
 }
 

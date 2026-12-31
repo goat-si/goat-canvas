@@ -13,7 +13,6 @@ import { Modal } from "./Modal.tsx";
 const WIDTHS = [1440, 1280, 768, 390].map((width) => ({ value: String(width), label: String(width) }));
 /** Code that was not imported yet. Closing the dialog by accident must not throw it away. */
 let unfinished = "";
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 function layerCount(node: LayerNodeInput): number {
   return "html" in node ? 0 : 1 + (node.children ?? []).reduce((total, child) => total + layerCount(child), 0);
@@ -78,13 +77,13 @@ export function ImportDialog() {
           event.target.value = "";
         }} /></label>
         <p id="import-report" role="status" data-testid="import-report">
-          {failed ?? (report.layers > 0 ? `${plural(report.layers, "layer")}${report.dropped.length > 0 ? `, ${plural(report.dropped.length, "item")} will be removed` : ""}` : report.note === null && source.trim() ? "Nothing in it can be drawn" : "")}
+          {failed ?? (report.layers > 0 ? `${t(report.layers === 1 ? "{count} layer" : "{count} layers", { count: report.layers })}${report.dropped.length > 0 ? `, ${t(report.dropped.length === 1 ? "{count} item will be removed" : "{count} items will be removed", { count: report.dropped.length })}` : ""}` : report.note === null && source.trim() ? t("Nothing in it can be drawn") : "")}
         </p>
       </div>
-      {report.note && <p className="import-note">{report.note}</p>}
-      {report.dropped.length > 0 && <ul className="import-removed">{report.dropped.slice(0, 4).map((line, i) => <li key={i}>{line}</li>)}{report.dropped.length > 4 && <li>and {report.dropped.length - 4} more</li>}</ul>}
+      {report.note && <p className="import-note">{t(report.note)}</p>}
+      {report.dropped.length > 0 && <ul className="import-removed">{report.dropped.slice(0, 4).map((line, i) => <li key={i}>{line}</li>)}{report.dropped.length > 4 && <li>{t("and {count} more", { count: report.dropped.length - 4 })}</li>}</ul>}
       <div className="import-options">
-        <Segments label="Put it" value={place ? target : "new"} options={[{ value: "new", label: "New artboard" }, ...(place ? [{ value: "here", label: `In "${doc.nodes[place.parentId]!.name}"` }] : [])]} onChange={(value) => setTarget(value as typeof target)} />
+        <Segments label="Put it" value={place ? target : "new"} options={[{ value: "new", label: "New artboard" }, ...(place ? [{ value: "here", label: t('In "{name}"', { name: doc.nodes[place.parentId]!.name }) }] : [])]} onChange={(value) => setTarget(value as typeof target)} />
         {(target === "new" || !place) && <Segments label="Size" value={width} options={WIDTHS} onChange={setWidth} />}
       </div>
       <footer><button type="button" className="button" onClick={cancel}>{t("Cancel")}</button><button type="button" className="button is-solid" disabled={read !== source || !report.root} onClick={submit}>{t("Import")}</button></footer>
