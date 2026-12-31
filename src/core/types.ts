@@ -1,5 +1,6 @@
 export type StyleMap = Readonly<Record<string, string>>;
 export type AttrMap = Readonly<Record<string, string>>;
+export type Transition = "instant" | "fade" | "slide";
 
 export interface LayerNode {
   readonly id: string;
@@ -13,6 +14,14 @@ export interface LayerNode {
   readonly text?: string;
   readonly hidden?: boolean;
   readonly locked?: boolean;
+  /** A reusable master, the master of an instance root, or the source of a copied descendant. */
+  readonly component?: true;
+  readonly instanceOf?: string;
+  readonly sourceId?: string;
+  /** Local fields, using the same keys as edits (e.g. text, hidden, styles.background-color). */
+  readonly overrides?: readonly string[];
+  readonly linkToArtboardId?: string;
+  readonly transition?: Transition;
   /** How often the layer changed its parent. If two stored artboards both hold it, the higher number is the newer place. */
   readonly moves?: number;
   /** The version of each field that was edited (versions.ts). */
@@ -91,6 +100,10 @@ export interface LayerTreeInput {
 export type LayerNodeInput = LayerTreeInput | { readonly html: string };
 
 export type LayerPatchOp =
+  | { readonly op: "create_component"; readonly nodeId: string }
+  | { readonly op: "instantiate_component"; readonly nodeId: string; readonly parentId: string; readonly index?: number }
+  | { readonly op: "detach_instance"; readonly nodeId: string }
+  | { readonly op: "set_link"; readonly nodeId: string; readonly linkToArtboardId: string | null; readonly transition?: Transition }
   | { readonly op: "insert"; readonly parentId: string; readonly index?: number; readonly node: LayerNodeInput }
   | { readonly op: "update_style"; readonly nodeId: string; readonly styles: StyleInput }
   | { readonly op: "update_text"; readonly nodeId: string; readonly text: string }
@@ -105,7 +118,7 @@ export interface PatchResult {
   readonly doc: CanvasDoc;
   /** Everything the sanitizer removed, one readable line each. */
   readonly dropped: readonly string[];
-  /** Top layers created by insert and duplicate, in op order. */
+  /** Top layers created by insert, duplicate and instantiate_component, in op order. */
   readonly created: readonly string[];
   /** Every layer that was added or changed. */
   readonly changed: readonly string[];

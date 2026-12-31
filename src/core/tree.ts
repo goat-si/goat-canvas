@@ -73,11 +73,16 @@ export function shallowEqual(a: Readonly<Record<string, unknown>>, b: Readonly<R
 
 export const sameList = (a: readonly string[], b: readonly string[]) => a === b || (a.length === b.length && a.every((id, i) => id === b[i]));
 
+export function sameLinks(a: LayerNode, b: LayerNode): boolean {
+  return a.component === b.component && a.instanceOf === b.instanceOf && a.sourceId === b.sourceId &&
+    a.linkToArtboardId === b.linkToArtboardId && a.transition === b.transition && sameList(a.overrides ?? [], b.overrides ?? []);
+}
+
 export function sameNode(a: LayerNode, b: LayerNode): boolean {
   return (
     a === b ||
     (a.tag === b.tag && a.name === b.name && a.parentId === b.parentId && a.text === b.text && Boolean(a.hidden) === Boolean(b.hidden) &&
-      Boolean(a.locked) === Boolean(b.locked) && (a.moves ?? 0) === (b.moves ?? 0) && sameList(a.children, b.children) && shallowEqual(a.styles, b.styles) && shallowEqual(a.attrs, b.attrs))
+      Boolean(a.locked) === Boolean(b.locked) && (a.moves ?? 0) === (b.moves ?? 0) && sameLinks(a, b) && sameList(a.children, b.children) && shallowEqual(a.styles, b.styles) && shallowEqual(a.attrs, b.attrs))
   );
 }
 

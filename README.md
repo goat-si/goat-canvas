@@ -3,7 +3,7 @@
 Clean-room MIT HTML/CSS visual UI design canvas — runs standalone in any modern browser or inside **GOAT** (`minGoatVersion: 0.1.5`) as a Level 1 sandboxed app with optimistic revision sync, composer chips, and Everywhere ACP/MCP tools.
 
 - **Real HTML & CSS artboards.** Every artboard renders inside its own Shadow DOM root and exports cleanly to React + Tailwind or inline-CSS HTML.
-- **People and agents edit together.** Eight typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, screenshot (`1x`/`2x`/`3x`), export code, and comment live with visual pulse feedback.
+- **People and agents edit together.** Ten typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, screenshot (`1x`/`2x`/`3x`), export code, and comment live with visual pulse feedback.
 - **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create) with `keepConflict: true` preserves competing HTTP 409 writes under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
 - **Zero network, single-file bundle.** `vite build` inlines all JS/CSS into a single `dist/index.html` (< 2 MiB, well under GOAT's 32 MiB cap) that runs under strict CSP (`default-src 'none'`).
 
@@ -43,20 +43,27 @@ GOAT Apps v1 (`goat-app.json`) installs directly from GitHub pinned to an exact 
 
 ## MCP Tools (`app.goat_canvas.*`)
 
-All eight tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mcp/schemas.ts`, synced 1:1 with `goat-app.json`):
+All ten tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mcp/schemas.ts`, synced 1:1 with `goat-app.json`):
 
 | Tool | `readOnly` | Purpose | Key Arguments |
 |---|---|---|---|
 | `list_frames` | `true` | List pages and artboard frames with geometry and `rev` | `pageId?` (`"all"` for every page) |
 | `read_layers` | `true` | Read a layer subtree (`tree`) or sanitized inline `html` | `id`, `format?` (`"tree"\|"html"`), `depth?` (`0–48`) |
 | `find_layers` | `true` | Search layers by text/name, tag, or frame | `query?`, `tag?`, `frameId?`, `limit?` (`1–200`) |
-| `patch_layers` | `false` | Atomically apply patch ops as one undo step with optimistic `expectedRev` | `ops[]` (`insert`, `update_style`, `update_text`, `update_attrs`, `rename`, `toggle`, `move`, `duplicate`, `delete`), `expectedRev?`, `label?` |
+| `patch_layers` | `false` | Atomically apply patch ops as one undo step with optimistic `expectedRev` | `ops[]` ([13 operations](docs/M0-CONTRACTS.md#contract-3-layer-model--atomic-patch-ops-goat-canvas)), `expectedRev?`, `label?` |
+| `create_component` | `false` | Mark a layer or artboard as a master in place | `nodeId`, `expectedRev?` |
+| `instantiate_component` | `false` | Create a linked instance in a container or on a page | `nodeId` (master), `parentId`, `index?`, `expectedRev?` |
 | `read_selection` | `true` | Read currently selected frame/layer IDs (composer chips) | *(none)* |
 | `screenshot` | `true` | Render PNG data URL of a frame or layer at `1x`, `2x`, or `3x` | `id`, `scale?` (`1\|2\|3`, default `1`) |
 | `read_code` | `true` | Export clean React + Tailwind or inline-CSS HTML | `id`, `format?` (`"react"\|"html"`, default `"react"`) |
 | `comments` | `false` | List, add, reply to, resolve, or reopen canvas comment pins | `action?` (`"list"\|"add"\|"reply"\|"resolve"\|"reopen"`), `id?`, `commentId?`, `body?`, `author?`, `pageId?`, `includeResolved?` |
 
 `patch_layers` is all-or-nothing: any invalid op or stale `expectedRev` applies zero mutations and returns a structured `ToolError` (`invalid_args`, `not_found`, `conflict`, etc.). Successful calls return `{ applied, created, createdIds, changed, dropped, frames, rev, summary }`, where `dropped[]` lists any unsafe HTML/CSS stripped by the sanitizer.
+
+Both component tools return the same patch result. Send the master ID as `nodeId` and read the
+instance ID from `createdIds[0]`. For a guarded cross-artboard edit, pass an `expectedRev` map
+covering the source, the destination and any existing artboard changed by propagation. Use
+`list_frames` with `pageId: "all"` to get their revisions. See the [v1 schema changes](docs/M0-CONTRACTS.md#wave-2-additions).
 
 ### Agent Access Surfaces
 
@@ -88,6 +95,30 @@ removed markup. Inline CSS and supported Tailwind utilities become editable laye
 Use the lower-right minimap to pan. Toggle the dot grid from the zoom menu or with ⌘' or Ctrl+'. With a layer or
 artboard selected, the Design panel offers 1×, 2× and 3× PNG and vector SVG exports. The Code tab shows React
 and Tailwind or HTML. SVG represents supported shapes and text. For exact browser styling, use PNG.
+
+### Reuse a component
+
+1. Select an artboard or group and press **⌘⌥K** or **Ctrl+Alt+K**. **Create component** is also available
+   on right-click, in the Inspector and in the command palette.
+2. Choose **Place in** and **Create instance**. An artboard master can also become a new linked artboard.
+   To insert into a specific container, select it and search for **Insert instance of** in the command palette.
+3. Select the instance. In **Overrides**, choose a layer to change its text or visibility. Use **Fill** to
+   change its background. Master edits continue to update fields you have left alone.
+4. Choose **Go to master component** to edit the source. **Detach instance** keeps the current appearance
+   and lets you reorganize its layers independently. Components cannot nest.
+
+React + Tailwind exports share one function per referenced master. HTML exports contain the visible layers.
+
+### Adjust layout and try a prototype
+
+Select a flex container and drag a spacing grip to edit padding or the gap. Zoom in if the grips would
+overlap the resize handles. Shift snaps to 8 px increments. Alt mirrors padding to the opposite side.
+Pick a position in the 3 × 3 grid to align the contents.
+
+Select a layer, choose an artboard under **Prototype → Link to**, then choose **Instant**, **Fade** or
+**Slide**. **No destination** removes the link. **Present** starts on the selected artboard or the first
+one on the page. Click a blank area to reveal links. Left and right step through artboards, and Escape
+returns to editing. Press **?** for shortcuts in English and Korean.
 
 ## Storage Sync & Conflict Recovery
 
@@ -131,7 +162,10 @@ mcp-server/     Standalone Node.js stdio MCP server reusing src/core + src/mcp d
 | `Shift + 1` / `Shift + 2` | Fit all artboards / Fit selection |
 | `Arrows` / `Shift + Arrows` | Nudge 1 px / 10 px (or reorder in flow) |
 | `Space + drag` / Middle drag | Pan canvas |
-| `Cmd/Ctrl + Enter` | Attach selection chip to GOAT Chat (or copy summary standalone) |
+| `Cmd/Ctrl + Alt + K` | Create component |
+| `Cmd/Ctrl + Enter` | Present |
+| `?` | English and Korean keyboard shortcuts |
+| `Cmd/Ctrl + Shift + Enter` | Attach selection chip to GOAT Chat (or copy summary standalone) |
 
 ---
 

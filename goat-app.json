@@ -137,7 +137,11 @@
                       "toggle",
                       "move",
                       "duplicate",
-                      "delete"
+                      "delete",
+                      "create_component",
+                      "instantiate_component",
+                      "detach_instance",
+                      "set_link"
                     ]
                   },
                   "nodeId": {
@@ -146,11 +150,27 @@
                   },
                   "parentId": {
                     "type": "string",
-                    "description": "insert, move, duplicate: the new parent layer. A page ID makes or moves an artboard"
+                    "description": "Parent layer for insert, move, duplicate or instantiate_component. A page ID places an artboard"
                   },
                   "index": {
                     "type": "integer",
-                    "description": "insert, move: place among the parent's children, counted without the moved layer"
+                    "description": "Place among the parent's children, counted without the moved layer"
+                  },
+                  "linkToArtboardId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "set_link: destination artboard ID, or null to remove the link"
+                  },
+                  "transition": {
+                    "type": "string",
+                    "enum": [
+                      "instant",
+                      "fade",
+                      "slide"
+                    ],
+                    "description": "set_link: navigation effect (default instant)"
                   },
                   "node": {
                     "type": "object",
@@ -184,7 +204,7 @@
               }
             },
             "expectedRev": {
-              "description": "The rev you read: a number if the ops touch one artboard, or {artboardId: rev}. A stale rev applies nothing and answers conflict"
+              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
             },
             "label": {
               "type": "string",
@@ -303,6 +323,57 @@
               "default": false
             }
           },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "create_component",
+        "description": "Make a layer or artboard a reusable component. Its ID becomes the master ID.",
+        "readOnly": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "nodeId": {
+              "type": "string",
+              "description": "Artboard or layer ID"
+            },
+            "expectedRev": {
+              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+            }
+          },
+          "required": [
+            "nodeId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "instantiate_component",
+        "description": "Insert a linked instance of a master. Edit its layers to override text, fill or visibility. Returns the new ID in createdIds.",
+        "readOnly": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "nodeId": {
+              "type": "string",
+              "description": "Master component ID"
+            },
+            "parentId": {
+              "type": "string",
+              "description": "Destination container ID, or a page ID for a new artboard instance"
+            },
+            "index": {
+              "type": "integer",
+              "description": "Place among the parent's children, counted without the moved layer"
+            },
+            "expectedRev": {
+              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+            }
+          },
+          "required": [
+            "nodeId",
+            "parentId"
+          ],
           "additionalProperties": false
         }
       }

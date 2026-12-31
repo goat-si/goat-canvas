@@ -1,4 +1,6 @@
+import { nextFrameRevision } from "./frameRevision.ts";
 import { mergeRecord, parsePx, sanitizeStyles } from "./css.ts";
+import { containsComponent, detachInstance, insideMaster, instanceRoot, isTransition, localEdit, MAX_LAYERS, reconcileComponents, remapLinks } from "./components.ts";
 import { createId, isId } from "./ids.ts";
 import { type CleanNode, cleanName, isContainerTag, isVoidTag, sanitizeAttrs, sanitizeInput, takeText } from "./sanitizer.ts";
 import { changedNodes, isInside, rootIdOf, shallowEqual, subtreeIds } from "./tree.ts";
@@ -20,8 +22,7 @@ export class PatchError extends Error {
 
 export const MIN_FRAME = 8;
 export const MAX_FRAME = 20_000;
-/** Layers in one artboard. */
-export const MAX_LAYERS = 5000;
+export { MAX_LAYERS };
 export const DEFAULT_FRAME = { width: 1440, height: 900 };
 const FRAME_GAP = 80;
 const FRAME_ONLY = new Set(["position", "right", "bottom", "margin-top", "margin-right", "margin-bottom", "margin-left", "transform", "float"]);
@@ -32,6 +33,7 @@ interface Context {
   readonly dropped: string[];
   readonly created: string[];
   readonly newId: (prefix: string) => string;
+  readonly copiesByParent: Map<string, Map<string, string>>;
   index: number;
 }
 
@@ -55,6 +57,7 @@ function insertAt(list: readonly string[], id: string, index: number | undefined
 
 function containerAt(context: Context, id: unknown): LayerNode {
   const parent = nodeAt(context, id, "parentId");
+  if (instanceRoot(live(context.draft), parent.id)) fail(context, "invalid_target", "detach the instance before changing its layers");
   if (!isContainerTag(parent.tag)) fail(context, "invalid_target", `<${parent.tag}> cannot hold layers`);
   if (parent.text?.trim()) fail(context, "invalid_target", `"${parent.name}" holds text, so it cannot hold layers`);
   return parent;
@@ -131,19 +134,69 @@ function insertFrame(context: Context, clean: CleanNode, page: CanvasPage, index
   return id;
 }
 
-function copyTree(context: Context, sourceId: string, parentId: string | null, id: string): void {
+function copyTree(context: Context, sourceId: string, parentId: string | null, id: string, target: string): void {
   const { draft } = context;
-  const source = draft.nodes[sourceId]!;
-  const children = source.children.map((childId) => [childId, context.newId("n")] as const);
-  draft.nodes[id] = { ...source, id, parentId, children: children.map(([, copy]) => copy) };
-  for (const [childId, copy] of children) copyTree(context, childId, id, copy);
+  const ids = new Map(subtreeIds(draft.nodes, sourceId).map((key) => [key, key === sourceId ? id : context.newId("n")]));
+  const together = context.copiesByParent.get(target) ?? new Map<string, string>();
+  for (const [key, copy] of ids) {
+    const source = draft.nodes[key]!;
+    draft.nodes[copy] = {
+      ...remapLinks(source, ids), id: copy, parentId: key === sourceId ? parentId : ids.get(source.parentId!)!,
+      children: source.children.map((child) => ids.get(child)!),
+    };
+    together.set(key, copy);
+  }
+  context.copiesByParent.set(target, together);
 }
 
 function removeTree(draft: Draft, nodeId: string): void {
-  for (const id of subtreeIds(draft.nodes, nodeId)) delete draft.nodes[id];
+  const removed = new Set(subtreeIds(draft.nodes, nodeId));
+  for (const id of removed) delete draft.nodes[id];
+  for (const id in draft.nodes) {
+    const node = draft.nodes[id]!;
+    if (node.linkToArtboardId === nodeId) {
+      const { linkToArtboardId, transition, ...rest } = node;
+      draft.nodes[id] = rest;
+    }
+    if (node.instanceOf && removed.has(node.instanceOf)) detachInstance(draft.nodes, id);
+  }
 }
 
 const pageAt = (draft: Draft, id: unknown) => draft.pages.find((item) => item.id === id);
+
+function checkNesting(context: Context, node: LayerNode, parent: LayerNode): void {
+  const doc = live(context.draft);
+  if (insideMaster(doc, parent.id) && containsComponent(doc, node.id)) fail(context, "invalid_target", "components cannot be nested");
+}
+
+function propagate(context: Context, intermediate = false): void {
+  const { draft } = context;
+  const next = reconcileComponents(live(draft), { before: draft.doc, reject: (message) => fail(context, "invalid_target", message) });
+  // The next op may remove a source just inserted by this batch. Compare
+  // against the last materialized tree, while settlement still uses the original.
+  if (intermediate) draft.doc = { ...next, nodes: { ...next.nodes } };
+  draft.nodes = next.nodes;
+  draft.frames = next.frames;
+}
+
+function instantiate(context: Context, op: Extract<LayerPatchOp, { op: "instantiate_component" }>): void {
+  const { draft } = context;
+  const { component, moves, edits, ...master } = nodeAt(context, op.nodeId);
+  if (!component) fail(context, "invalid_target", "the layer is not a component");
+  if (op.index !== undefined && (!Number.isSafeInteger(op.index) || op.index < 0)) fail(context, "invalid_op", "index must be a non-negative integer");
+  const page = pageAt(draft, op.parentId);
+  const parent = page ? null : containerAt(context, op.parentId);
+  if (parent && insideMaster(live(draft), parent.id)) fail(context, "invalid_target", "components cannot be nested");
+  const id = context.newId(page ? "f" : "n");
+  if (page) {
+    const frame = draft.frames[master.id];
+    if (!frame) fail(context, "invalid_target", "only a frame component can make an artboard");
+    draft.frames[id] = { id, pageId: page.id, ...nextPlace(draft, page.id), width: frame.width, height: frame.height, rev: 0 };
+    setPage(draft, page.id, insertAt(page.frameIds, id, op.index));
+  } else if (parent) setChildren(draft, parent.id, insertAt(parent.children, id, op.index));
+  draft.nodes[id] = { ...master, id, parentId: parent?.id ?? null, children: [], instanceOf: master.id };
+  context.created.push(id);
+}
 
 function duplicate(context: Context, op: Extract<LayerPatchOp, { op: "duplicate" }>): void {
   const { draft } = context;
@@ -154,8 +207,10 @@ function duplicate(context: Context, op: Extract<LayerPatchOp, { op: "duplicate"
     const target = op.parentId ? pageAt(draft, op.parentId) : pageAt(draft, frame.pageId);
     if (!target) fail(context, "invalid_target", "an artboard can only be copied to a page");
     const id = context.newId("f");
-    copyTree(context, node.id, null, id);
-    draft.nodes[id] = { ...draft.nodes[id]!, name: cleanName(`${node.name} copy`) };
+    copyTree(context, node.id, null, id, target.id);
+    const copy = draft.nodes[id]!;
+    const named = { ...copy, name: cleanName(`${node.name} copy`) };
+    draft.nodes[id] = copy.instanceOf ? localEdit(copy, named) : named;
     const place = target.id === frame.pageId ? { x: frame.x + frame.width + FRAME_GAP, y: frame.y } : {};
     const { restoredFrom: _source, ...artboard } = frame;
     draft.frames[id] = { ...artboard, ...place, id, pageId: target.id, rev: 0 };
@@ -165,9 +220,10 @@ function duplicate(context: Context, op: Extract<LayerPatchOp, { op: "duplicate"
     return;
   }
   const parent = op.parentId ? containerAt(context, op.parentId) : draft.nodes[node.parentId!]!;
+  checkNesting(context, node, parent);
   if (isInside(live(draft), parent.id, node.id)) fail(context, "invalid_target", "a layer cannot be copied into itself");
   const id = context.newId("n");
-  copyTree(context, node.id, parent.id, id);
+  copyTree(context, node.id, parent.id, id, parent.id);
   const at = parent.children.indexOf(node.id);
   setChildren(draft, parent.id, insertAt(parent.children, id, at < 0 ? undefined : at + 1));
   context.created.push(id);
@@ -197,6 +253,30 @@ function applyOp(context: Context, op: LayerPatchOp): void {
   const { draft } = context;
 
   switch (op.op) {
+    case "create_component": {
+      const node = nodeAt(context, op.nodeId);
+      const doc = live(draft);
+      if (!isContainerTag(node.tag) || insideMaster(doc, node.id) || instanceRoot(doc, node.id) || containsComponent(doc, node.id)) {
+        fail(context, "invalid_target", "select a frame or group without nested components");
+      }
+      draft.nodes[node.id] = { ...node, component: true };
+      return;
+    }
+    case "instantiate_component": return instantiate(context, op);
+    case "detach_instance": {
+      const node = nodeAt(context, op.nodeId);
+      if (!node.instanceOf) fail(context, "invalid_target", "select an instance to detach");
+      detachInstance(draft.nodes, node.id);
+      return;
+    }
+    case "set_link": {
+      const { linkToArtboardId, transition, ...node } = nodeAt(context, op.nodeId);
+      if (op.transition !== undefined && !isTransition(op.transition)) fail(context, "invalid_op", "unknown transition");
+      const target = op.linkToArtboardId;
+      if (target !== null && (!isId(target) || !draft.frames[target])) fail(context, "invalid_target", "select a destination artboard");
+      draft.nodes[node.id] = target === null ? node : { ...node, linkToArtboardId: target, transition: op.transition ?? "instant" };
+      return;
+    }
     case "insert": return insert(context, op);
     case "update_style": {
       const node = nodeAt(context, op.nodeId);
@@ -256,6 +336,7 @@ function applyOp(context: Context, op: LayerPatchOp): void {
       }
       if (target) fail(context, "invalid_target", "a layer cannot move to a page. Insert a new artboard instead");
       const parent = containerAt(context, op.parentId);
+      checkNesting(context, node, parent);
       if (isInside(live(draft), parent.id, node.id)) fail(context, "invalid_target", "a layer cannot move into itself");
       detach(draft, node);
       setChildren(draft, parent.id, insertAt(draft.nodes[parent.id]!.children, node.id, op.index));
@@ -316,7 +397,7 @@ export function settle(before: CanvasDoc, after: CanvasDoc): { doc: CanvasDoc; c
     const b = after.frames[id]!;
     if (!a || touched.has(id) || !sameFrame(a, b)) {
       touched.add(id);
-      frames[id] = { ...b, rev: Math.max(a?.rev ?? 0, b.rev) + 1 };
+      frames[id] = { ...b, rev: nextFrameRevision(Math.max(a?.rev ?? 0, b.rev)) };
     } else frames[id] = a;
   }
   const live = [...touched].filter((id) => frames[id]);
@@ -327,7 +408,7 @@ export function settle(before: CanvasDoc, after: CanvasDoc): { doc: CanvasDoc; c
   };
 }
 
-/** The artboards a batch would touch, for the `expectedRev` check. New artboards are not listed. */
+/** Existing artboards named directly by a batch. The prepared result also lists propagated changes. */
 export function framesTouchedBy(doc: CanvasDoc, ops: readonly LayerPatchOp[]): string[] {
   const roots = new Set<string>();
   for (const op of ops) {
@@ -351,13 +432,36 @@ export function applyLayerPatches(
   if (!Array.isArray(ops)) throw new PatchError("invalid_op", 0, "ops is not a list");
   const context: Context = {
     draft: { doc, nodes: { ...doc.nodes }, frames: { ...doc.frames }, pages: [...doc.pages] },
-    dropped: [], created: [], newId: options.newId ?? createId, index: 0,
+    dropped: [], created: [], newId: options.newId ?? createId, index: 0, copiesByParent: new Map(),
   };
+  let pending = false;
   ops.forEach((op, index) => {
     context.index = index;
     if (!op || typeof op !== "object") fail(context, "invalid_op", "not an object");
+    const { draft } = context;
+    let node = isId(op.nodeId) ? draft.nodes[op.nodeId] : undefined;
+    // A later op may edit or unlink the result of an earlier master edit.
+    if (pending && (node?.instanceOf || node?.sourceId || op.op === "delete" || op.op === "duplicate")) {
+      propagate(context, true);
+      pending = false;
+      node = draft.nodes[op.nodeId];
+    }
+    const frame = node && draft.frames[node.id];
+    if (node?.sourceId && (op.op === "move" || op.op === "delete" || op.op === "duplicate")) {
+      fail(context, "invalid_target", "detach the instance before changing its layers");
+    }
     applyOp(context, op);
+    if (!node?.instanceOf && !node?.sourceId) pending = true;
+    else if (op.op !== "detach_instance" && draft.nodes[node.id]) {
+      draft.nodes[node.id] = localEdit(node, draft.nodes[node.id]!, frame, draft.frames[node.id]);
+    }
   });
+  // Siblings, including the frames of a page, may point to copies made later in the same batch.
+  for (const copies of context.copiesByParent.values()) for (const id of copies.values()) {
+    const node = context.draft.nodes[id];
+    if (node) context.draft.nodes[id] = remapLinks(node, copies);
+  }
+  propagate(context);
   const { doc: next, changed, frames } = settle(doc, live(context.draft));
   for (const id of frames) {
     const count = subtreeIds(next.nodes, id).length;

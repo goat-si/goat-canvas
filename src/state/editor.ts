@@ -14,7 +14,7 @@ import type { ConflictNotice, DocSync, SaveStatus } from "../storage/sync.ts";
 
 export type Tool = "select" | "hand" | "frame" | "box" | "text" | "comment";
 export type RightTab = "design" | "code" | "comments";
-export type Modal = "palette" | "import" | "templates";
+export type Modal = "palette" | "import" | "templates" | "present" | "shortcuts";
 export type PanelSide = "left" | "right";
 /** Under this width the panels take turns, because two of them would leave no canvas. */
 export const NARROW = 860;
@@ -148,8 +148,13 @@ export class Editor {
 
   /** One batch, one undo step. Throws PatchError like the engine does. */
   patch(ops: readonly LayerPatchOp[], label: string, source: ChangeSource = "person", select?: (result: PatchResult) => readonly string[]): PatchResult {
+    const result = applyLayerPatches(this.state.doc, ops);
+    this.commitPatch(result, label, source, select);
+    return result;
+  }
+
+  commitPatch(result: PatchResult, label: string, source: ChangeSource, select?: (result: PatchResult) => readonly string[]): void {
     const { doc, history } = this.state;
-    const result = applyLayerPatches(doc, ops);
     if (result.doc !== doc) {
       this.setDoc(result.doc, source, { history: record(history, diffDocs(doc, result.doc, label)), ...(select ? { selection: select(result) } : {}) });
       if (source === "agent") {
@@ -158,7 +163,6 @@ export class Editor {
         this.set({ outside: { source, ids } });
       }
     }
-    return result;
   }
 
   /** `patch` for a person: problems become a message instead of an exception. */

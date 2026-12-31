@@ -184,7 +184,7 @@ const invokeTool = (page: Page, name: string, args: unknown = {}) =>
   page.evaluate(([tool, input]) => (window as any).host.call(tool, input), [name, args] as const) as Promise<any>;
 
 test.describe("Production GOAT Bridge E2E Journey", () => {
-  test("verifies expectedRev: 0 & keepConflict: true, HTTP 409 conflict copy recovery, onChange pulse, attachChip, and all 8 MCP tools live", async ({ page }) => {
+  test("verifies expectedRev: 0 & keepConflict: true, HTTP 409 conflict copy recovery, onChange pulse, attachChip, and all 10 MCP tools live", async ({ page }) => {
     const app = await mountProdBridge(page);
 
     // 1. Verify initial bootstrap writes used expectedRev: 0 and keepConflict: true
@@ -196,7 +196,7 @@ test.describe("Production GOAT Bridge E2E Journey", () => {
       expect(entry.keepConflict).toBe(true);
     }
 
-    // 2. Verify all 8 tools are registered on window.goat.tools.handle
+    // 2. Verify all 10 tools are registered on window.goat.tools.handle
     await expect.poll(() => page.evaluate(() => (window as any).host.registered)).toEqual([
       "list_frames",
       "read_layers",
@@ -206,6 +206,8 @@ test.describe("Production GOAT Bridge E2E Journey", () => {
       "screenshot",
       "read_code",
       "comments",
+      "create_component",
+      "instantiate_component",
     ]);
 
     // 3. Tool 1: list_frames

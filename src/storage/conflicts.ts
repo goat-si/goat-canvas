@@ -1,7 +1,9 @@
+import { nextFrameRevision } from "../core/frameRevision.ts";
 import { repairTree } from "../core/history.ts";
+import { localEdit, remapLinks } from "../core/components.ts";
 import { createId, isId } from "../core/ids.ts";
 import { cleanName } from "../core/sanitizer.ts";
-import { shallowEqual, subtreeIds } from "../core/tree.ts";
+import { sameLinks, shallowEqual, subtreeIds } from "../core/tree.ts";
 import { createDoc } from "../core/pages.ts";
 import { CONFLICT_PREFIX, FRAME_PREFIX, parseFrame } from "../core/records.ts";
 import type { ArtboardFrame, CanvasDoc, LayerNode } from "../core/types.ts";
@@ -155,17 +157,25 @@ function placeCopy(doc: CanvasDoc, frame: ArtboardFrame, pageId: string) {
   return { left, top };
 }
 
+function restoredRoot(node: LayerNode, suffix: string): LayerNode {
+  const named = { ...node, name: cleanName(node.name + suffix) };
+  return node.instanceOf ? localEdit(node, named) : named;
+}
+
 export function matchesCopy(doc: CanvasDoc, id: string, record: NonNullable<ReturnType<typeof parseFrame>>, suffix: string): boolean {
   const frame = doc.frames[id]!;
   if (frame.width !== record.frame.width || frame.height !== record.frame.height) return false;
   const source = subtreeIds(record.nodes, record.frame.id);
   const target = subtreeIds(doc.nodes, id);
-  return target.length === source.length && target.every((item, i) => {
+  if (target.length !== source.length) return false;
+  const ids = new Map(source.map((item, i) => [item, target[i]!]));
+  return target.every((item, i) => {
     const a = doc.nodes[item]!;
-    const b = record.nodes[source[i]!]!;
-    return a.tag === b.tag && a.name === (i ? b.name : cleanName(b.name + suffix)) && a.text === b.text
+    const original = record.nodes[source[i]!]!;
+    const b = i ? original : restoredRoot(original, suffix);
+    return a.tag === b.tag && a.name === b.name && a.text === b.text
       && a.locked === b.locked && a.hidden === b.hidden && a.children.length === b.children.length
-      && shallowEqual(a.attrs, b.attrs) && shallowEqual(a.styles, b.styles);
+      && sameLinks(a, remapLinks(b, ids)) && shallowEqual(a.attrs, b.attrs) && shallowEqual(a.styles, b.styles);
   });
 }
 
@@ -227,7 +237,7 @@ export async function restoreConflictCopy(
       const newId = idMap.get(oldId)!;
       const isRoot = oldId === restoredFrameId;
       nextNodes[newId] = {
-        ...node,
+        ...remapLinks(node, idMap),
         id: newId,
         parentId: isRoot ? null : (node.parentId ? (idMap.get(node.parentId) ?? restoredFrameId) : restoredFrameId),
         children: node.children.map((child) => idMap.get(child)).filter((child): child is string => Boolean(child)),
@@ -236,7 +246,7 @@ export async function restoreConflictCopy(
     const nextFrame: ArtboardFrame = {
       ...parsed.frame,
       pageId,
-      rev: Math.max(existing.rev, parsed.frame.rev) + 1,
+      rev: nextFrameRevision(Math.max(existing.rev, parsed.frame.rev)),
     };
     nextDoc = repairTree({
       ...doc,
@@ -265,9 +275,8 @@ export async function restoreConflictCopy(
       const newId = idMap.get(oldId)!;
       const isRoot = oldId === parsed.frame.id;
       nextNodes[newId] = {
-        ...node,
+        ...remapLinks(isRoot ? restoredRoot(node, suffix) : node, idMap),
         id: newId,
-        name: isRoot ? cleanName(node.name + suffix) : node.name,
         parentId: isRoot ? null : (node.parentId ? (idMap.get(node.parentId) ?? restoredFrameId) : restoredFrameId),
         children: node.children.map((child) => idMap.get(child)).filter((child): child is string => Boolean(child)),
       };

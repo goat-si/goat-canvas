@@ -36,8 +36,10 @@ function Pin({ comment, number }: { comment: CanvasComment; number: number }) {
     const element = pin.current!;
     return view.overlay.follow(element, () => {
       const at = anchorPoint(view, comment);
-      element.style.visibility = at ? "visible" : "hidden";
-      if (at) element.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -100%)`;
+      return () => {
+        element.style.visibility = at ? "visible" : "hidden";
+        if (at) element.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -100%)`;
+      };
     });
   }, [comment, view]);
   return (
@@ -99,7 +101,9 @@ function Popover() {
       const { clientWidth, clientHeight } = view.viewport;
       const right = at.x + 18;
       const x = right + element.offsetWidth < clientWidth - 8 ? right : at.x - element.offsetWidth - 18;
-      element.style.transform = `translate(${Math.round(Math.min(Math.max(8, x), Math.max(8, clientWidth - element.offsetWidth - 8)))}px, ${Math.round(Math.min(Math.max(8, at.y - 28), Math.max(8, clientHeight - element.offsetHeight - 8)))}px)`;
+      const left = Math.round(Math.min(Math.max(8, x), Math.max(8, clientWidth - element.offsetWidth - 8)));
+      const top = Math.round(Math.min(Math.max(8, at.y - 28), Math.max(8, clientHeight - element.offsetHeight - 8)));
+      return () => { element.style.transform = `translate(${left}px, ${top}px)`; };
     });
   }, [anchor, view]);
   if (!open || !anchor) return null;

@@ -4,6 +4,35 @@ import { FrameRenderer } from "../../src/renderer/frameRenderer.ts";
 import { Editor } from "../../src/state/editor.ts";
 import { apply, sampleDoc } from "../helpers.ts";
 
+it("deduplicates transform previews and restores only touched geometry without rebuilding styles", () => {
+  const renderer = new FrameRenderer("hero");
+  const doc = apply(sampleDoc(), [
+    { op: "update_style", nodeId: "title", styles: { transform: "rotate(15deg)", translate: "4px 2px", opacity: 0.8 } },
+  ]);
+  renderer.render(doc);
+  const { style } = renderer.elementOf("title")!;
+  const start = renderer.writes;
+  const preview = { transform: "translate3d(12px, 8px, 0) rotate(15deg)" };
+  renderer.preview("title", preview);
+  renderer.preview("title", preview);
+  expect(renderer.writes - start).toBe(1);
+  expect(style.transform).toBe(preview.transform);
+  expect(style.translate).toBe("4px 2px");
+  const create = vi.spyOn(document, "createElement");
+  renderer.restore("title");
+  expect(create).not.toHaveBeenCalled();
+  create.mockRestore();
+  expect(renderer.writes - start).toBe(2);
+  expect(style.transform).toBe("rotate(15deg)");
+  expect(style.opacity).toBe("0.8");
+
+  renderer.preview("title", preview);
+  renderer.render(apply(doc, [{ op: "update_style", nodeId: "title", styles: { transform: "scale(2)" } }]));
+  renderer.preview("title", preview);
+  renderer.restore("title");
+  expect(style.transform).toBe("scale(2)");
+});
+
 it("replays the same preview across a token-only update and restores the latest tokens", () => {
   const doc = apply(sampleDoc(), [
     { op: "update_style", nodeId: "title", styles: { width: "$size", opacity: "$fade", "border-radius": "$round" } },

@@ -20,6 +20,8 @@ interface Row {
 }
 
 function iconFor(doc: CanvasDoc, node: LayerNode): IconName {
+  if (node.component) return "component";
+  if (node.instanceOf) return "instance";
   if (doc.frames[node.id]) return "frame";
   if (node.tag === "img" || node.tag === "svg") return "image";
   if (node.tag === "a") return "link";
@@ -209,7 +211,7 @@ export function LayersPanel() {
                     focusRow(node.id);
                   }} />
                 ) : (
-                  <button type="button" role="treeitem" data-row={node.id} className="row-name" aria-level={depth + 1} aria-selected={selected} aria-expanded={row.expandable ? row.open : undefined} tabIndex={active === index ? 0 : -1}
+                  <button type="button" role="treeitem" data-row={node.id} aria-description={node.component ? "Master component" : node.instanceOf ? "Instance" : undefined} className="row-name" aria-level={depth + 1} aria-selected={selected} aria-expanded={row.expandable ? row.open : undefined} tabIndex={active === index ? 0 : -1}
                     onClick={(event) => {
                       editor.select(rowSelection(selection, node.id, selected, event));
                       view.reveal(node.id);

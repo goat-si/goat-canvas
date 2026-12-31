@@ -7,7 +7,7 @@ type LayerElement = HTMLElement | SVGElement;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const FOCUSABLE = new Set(["button", "input", "textarea"]);
 // Movement and resize use independent longhands (the document expands inset).
-const GEOMETRY = new Set(["translate", "opacity", "left", "top", "right", "bottom", "width", "height"]);
+const GEOMETRY = new Set(["transform", "rotate", "scale", "translate", "opacity", "left", "top", "right", "bottom", "width", "height"]);
 type Preview = {
   geometry: Map<string, string | null>;
   other?: [string, string | null][];
@@ -90,12 +90,12 @@ export class FrameRenderer {
     // A raw inset preview can overwrite any cached side. Keep it and its overrides in input order.
     const inset = "inset" in styles || preview.other?.some(([name]) => name === "inset");
     if (inset) preview.geometry.clear();
-    const other: [string, string | null][] = [];
+    let other: Preview["other"];
     for (const name in styles) {
       const value = styles[name]!;
       if (CANVAS_INERT.has(name)) continue;
       if (inset || !GEOMETRY.has(name)) {
-        other.push([name, value]);
+        (other ??= []).push([name, value]);
         continue;
       }
       if (preview.geometry.get(name) === value) continue;
@@ -104,7 +104,7 @@ export class FrameRenderer {
     }
     // Shorthands and their longhands can overwrite one another. Compare them in declaration order.
     const previous = preview.other;
-    if (!other.length || (previous?.length === other.length && other.every(([name, value], i) =>
+    if (!other || (previous?.length === other.length && other.every(([name, value], i) =>
       previous[i]![0] === name && previous[i]![1] === value))) return;
     preview.other = other;
     for (const [name, value] of other) {

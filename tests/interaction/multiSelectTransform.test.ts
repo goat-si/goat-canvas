@@ -154,11 +154,14 @@ describe("multi-select group drag & proportional group resize", () => {
     gesture.move({ client: { x: 110, y: 90 }, shift: false, alt: true });
     // Strictly ZERO React/store commits during pointermove!
     expect(commits).toBe(0);
-    expect(domElements.get("a")!.style.translate).toBe("50px 30px");
-    expect(domElements.get("b")!.style.translate).toBe("50px 30px");
+    for (const id of ["a", "b"]) {
+      expect(domElements.get(id)!.style.transform).toBe("translate3d(50px, 30px, 0)");
+      expect(domElements.get(id)!.style.translate).toBe("");
+    }
 
     gesture.end(true, true, { client: { x: 110, y: 90 }, shift: false, alt: true });
     expect(commits).toBe(1);
+    for (const id of ["a", "b"]) expect(domElements.get(id)!.style.transform).toBe("");
     expect(editor.state.doc.nodes.a!.styles).toMatchObject({ left: "90px", top: "80px" });
     expect(editor.state.doc.nodes.b!.styles).toMatchObject({ left: "250px", top: "180px" });
     expect(editor.state.history.past).toHaveLength(1);

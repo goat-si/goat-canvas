@@ -63,11 +63,22 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 .top-start, .top-end { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .top-start { flex: 1 1 0; }
 .top-end { flex: 1 0 auto; justify-content: flex-end; }
-.command-field { display: flex; align-items: center; gap: 7px; flex: 0 1 300px; min-width: 0; height: 28px; padding: 0 5px 0 8px; border: var(--hairline-width) solid var(--line-strong); border-radius: 7px; background: var(--well); box-shadow: var(--shadow-well); color: var(--ink-2); text-align: left; }
+.command-field { container: command / inline-size; display: flex; align-items: center; justify-content: center; gap: 7px; flex: 0 1 300px; min-width: 0; height: 28px; padding: 0 5px 0 8px; border: var(--hairline-width) solid var(--line-strong); border-radius: 7px; background: var(--well); box-shadow: var(--shadow-well); color: var(--ink-2); text-align: left; }
 .command-field:hover { color: var(--ink); border-color: var(--ink-3); }
 .command-field span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .command-field .compact-label { display: none; }
 .command-field .icon { width: 14px; height: 14px; }
+/* Document names, save status and touch controls all change the space left for the command. */
+@container command (width < 21em) {
+  .command-field .wide-label { display: none; }
+  .command-field .compact-label { display: block; }
+}
+@container command (width < 14em) { .command-field kbd { display: none; } }
+@container command (94px <= width < 9.5em) {
+  .command-field .icon { display: none; }
+  .command-field .compact-label { font-size: 12px; text-align: center; }
+}
+@container command (width < 94px) { .command-field .compact-label { display: none; } }
 kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 4px; background: var(--raised); box-shadow: 0 0 0 var(--hairline-width) var(--line-strong), var(--shadow-key); color: var(--ink-2); font: 600 12px/1 var(--font); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .doc-name { margin-left: 6px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .save-status { margin-left: 8px; color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; }
@@ -138,8 +149,6 @@ kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; 
   .menu { position: fixed; top: calc(var(--top) + 4px); right: 8px; }
   .top-bar { gap: 4px; padding: 0 5px; }
   .save-status { max-width: 9ch; margin-left: 5px; }
-  .command-field kbd, .command-field .wide-label { display: none; }
-  .command-field .compact-label { display: block; }
   .zoom { margin: 0; }
   .zoom-value { min-width: 42px; padding: 0 4px; }
 }
@@ -151,6 +160,7 @@ kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; 
 }
 @media (pointer: coarse) and (max-width: 520px), (max-width: 420px) {
   .top-bar .icon-button, .zoom-value, .command-field { min-width: 44px; }
+  .command-field { padding-inline: 2px; }
 }
 html[data-reduced-motion="true"] *, html[data-reduced-motion="true"] *::before, html[data-reduced-motion="true"] *::after { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) {

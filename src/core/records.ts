@@ -1,4 +1,6 @@
+import { isProjectedRevision, nextFrameRevision } from "./frameRevision.ts";
 import { createDoc } from "./pages.ts";
+import { checkedRoles, parseLinks, reconcileComponents } from "./components.ts";
 import { isId } from "./ids.ts";
 import { mergeRecord, sanitizeStyles } from "./css.ts";
 import { repairTree } from "./history.ts";
@@ -85,6 +87,7 @@ export function parseFrame(text: string, dropped: string[] = []): FrameRecord | 
       ...(typeof item.text === "string" && !isVoidTag(item.tag) ? { text: cleanText(item.text) } : {}),
       ...(item.hidden === true ? { hidden: true } : {}),
       ...(item.locked === true ? { locked: true } : {}),
+      ...parseLinks(item),
       ...(typeof item.moves === "number" && item.moves > 0 ? { moves: Math.trunc(number(item.moves, 0)) } : {}),
       ...parseEdits(item.edits),
     };
@@ -105,7 +108,7 @@ export function parseFrame(text: string, dropped: string[] = []): FrameRecord | 
     ...(restoredFrom ? { restoredFrom } : {}),
   };
   const whole = repairTree({ ...createDoc(), pages: [{ id: frame.pageId, name: "", frameIds: [id] }], frames: { [id]: frame }, nodes });
-  return whole.frames[id] ? { frame, nodes: whole.nodes } : null;
+  return whole.frames[id] ? { frame, nodes: checkedRoles(whole, id) } : null;
 }
 
 export function parseIndex(text: string): IndexRecord | null {
@@ -207,7 +210,7 @@ export function composeFrames(
       if (origin.get(layer) !== id) carried[layer] = { ...whole.nodes[layer]!, moves: (whole.nodes[layer]!.moves ?? 0) + 1 };
     }
   }
-  return { doc: { ...whole, nodes: { ...whole.nodes, ...carried } }, mixed };
+  return { doc: reconcileComponents({ ...whole, nodes: { ...whole.nodes, ...carried } }), mixed };
 }
 
 /**
@@ -262,8 +265,10 @@ export function followRemote(before: CanvasDoc, after: CanvasDoc): { doc: Canvas
     const now = after.frames[id]!;
     const moved = !old || !shallowEqual({ ...old, rev: 0 }, { ...now, rev: 0 });
     if (moved) changed.add(id);
-    if (!old) frames[id] = now;
-    else if (moved || touched.has(id)) frames[id] = { ...now, rev: Math.max(old.rev, now.rev) + 1 };
+    // Do not consume the first authored revision after a projection merely
+    // by observing it. A watcher and a fresh reader must see the same token.
+    if (!old || (isProjectedRevision(now.rev) && now.rev !== old.rev)) frames[id] = now;
+    else if (moved || touched.has(id)) frames[id] = { ...now, rev: nextFrameRevision(Math.max(old.rev, now.rev)) };
     else frames[id] = old.rev >= now.rev ? old : now;
   }
   // An artboard from which something only disappeared is pointed out as a whole.

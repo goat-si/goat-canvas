@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { exportCanvasFile, exportInlineHtml, exportReactTailwind, exportStandaloneHtml, parseCanvasFile } from "../../src/core/codegen.ts";
 import { addComment } from "../../src/core/comments.ts";
 import { importHtml } from "../../src/core/importHtml.ts";
+import { applyLayerPatches } from "../../src/core/patch.ts";
 import { scopeValue } from "../../src/core/sanitizer.ts";
 import { createDemoDoc } from "../../src/core/seed.ts";
 import { toTailwind } from "../../src/core/tailwind.ts";
@@ -30,6 +31,55 @@ const branded = (): CanvasDoc => ({
 });
 
 describe("React and Tailwind export", () => {
+  it("extracts a single component with local text, fill and visibility props that render like detached copies", async () => {
+    const linked = applyLayerPatches(sampleDoc(), [
+      { op: "create_component", nodeId: "row" },
+      { op: "instantiate_component", nodeId: "row", parentId: "side" },
+      { op: "instantiate_component", nodeId: "row", parentId: "side" },
+    ]);
+    const [first, second] = linked.created;
+    const [a, b] = linked.doc.nodes[first!]!.children;
+    const doc = apply(linked.doc, [
+      { op: "update_text", nodeId: a!, text: 'Buy <2> & {"save"}' },
+      { op: "update_style", nodeId: first!, styles: { background: "#166534" } },
+      { op: "toggle", nodeId: b!, hidden: true },
+      { op: "update_attrs", nodeId: a!, attrs: { title: "Checkout" } },
+    ]);
+    const code = exportReactTailwind(doc, "side");
+    expect(code.match(/function Row\(/g)).toHaveLength(1);
+    expect(code.match(/<Row\b/g)).toHaveLength(2);
+    expect(code).toContain("Visible");
+    expect(code).toContain("Text");
+    const plain = apply(doc, [{ op: "detach_instance", nodeId: first! }, { op: "detach_instance", nodeId: second! }]);
+    for (const id of ["side", first!]) {
+      expect(await render(exportReactTailwind(doc, id))).toBe(await render(exportReactTailwind(plain, id)));
+      expect(exportInlineHtml(doc, id)).toBe(exportInlineHtml(plain, id));
+    }
+    const loaded = parseCanvasFile(exportCanvasFile(doc));
+    expect(loaded.errors).toEqual([]);
+    expect(loaded.dropped).toEqual([]);
+    expect(exportReactTailwind(loaded.doc!, "side")).toBe(code);
+    expect(loaded.doc!.nodes[a!]!.text).toBe('Buy <2> & {"save"}');
+  });
+
+  it("disambiguates identical names and permits a local visibility override of a hidden source", async () => {
+    const linked = applyLayerPatches(sampleDoc(), [
+      { op: "rename", nodeId: "title", name: "Row" },
+      { op: "rename", nodeId: "side", name: "Row" },
+      { op: "toggle", nodeId: "a", hidden: true },
+      { op: "create_component", nodeId: "row" },
+      { op: "create_component", nodeId: "title" },
+      { op: "instantiate_component", nodeId: "row", parentId: "side" },
+      { op: "instantiate_component", nodeId: "title", parentId: "side" },
+    ]);
+    const a = linked.doc.nodes[linked.created[0]!]!.children[0]!;
+    const doc = apply(linked.doc, [{ op: "toggle", nodeId: a, hidden: false }]);
+    const code = exportReactTailwind(doc, "side");
+    expect(new Set([...code.matchAll(/function (\w+)\(/g)].map((match) => match[1])).size).toBe(3);
+    const html = await render(code);
+    expect(html).toContain("First");
+    expect(html).toContain("Hello");
+  });
   it("renders in React and imports back as the same layers with the same classes", async () => {
     for (const id of Object.keys(demo.frames)) {
       const { root, dropped } = importHtml(await render(exportReactTailwind(demo, id)));

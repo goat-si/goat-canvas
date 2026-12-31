@@ -2,7 +2,7 @@ import { exportInlineHtml, exportReactTailwind } from "../core/codegen.ts";
 import { visibleComments } from "../core/comments.ts";
 import type { CommentAnchor } from "../core/comments.ts";
 import { isId } from "../core/ids.ts";
-import { framesTouchedBy, PatchError } from "../core/patch.ts";
+import { applyLayerPatches, framesTouchedBy, PatchError } from "../core/patch.ts";
 import { ancestorsOf, rootIdOf, subtreeIds } from "../core/tree.ts";
 import type { CanvasComment, CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
 import { NAMESPACE, type Schema, TOOLS } from "./schemas.ts";
@@ -16,7 +16,8 @@ export interface McpHost {
   getDoc(): CanvasDoc;
   getPageId(): string;
   getSelection(): readonly string[];
-  patch(ops: readonly LayerPatchOp[], label: string): PatchResult | Promise<PatchResult>;
+  /** Publish the exact result that passed all revision checks, inside the same exclusive call. */
+  commit(result: PatchResult, label: string): void | Promise<void>;
   comment(anchor: CommentAnchor, author: string, body: string): CanvasComment | Promise<CanvasComment>;
   reply(id: string, author: string, body: string): void | Promise<void>;
   resolve(id: string, resolved: boolean): void | Promise<void>;
@@ -41,7 +42,10 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => type
 
 function check(schema: Schema, value: unknown, path: string): void {
   const type = typeOf(value);
-  if (schema.type && type !== schema.type && !(schema.type === "number" && type === "integer")) {
+  const matches = !schema.type || (typeof schema.type === "string"
+    ? type === schema.type || (schema.type === "number" && type === "integer")
+    : schema.type.some((choice) => choice === type));
+  if (!matches) {
     throw new ToolError("invalid_args", `${path} must be ${schema.type}, not ${type}`, { path, expected: schema.type, received: type });
   }
   if (typeof value === "number" && !Number.isFinite(value)) {
@@ -120,10 +124,17 @@ function validateOps(ops: readonly Record<string, unknown>[]): void {
         requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string");
         requireField("hidden|locked", typeof raw.hidden === "boolean" || typeof raw.locked === "boolean", "at least one boolean (hidden or locked)");
         break;
+      case "set_link":
+        requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string");
+        requireField("linkToArtboardId", raw.linkToArtboardId === null || nonEmpty(raw.linkToArtboardId), "an artboard ID or null");
+        break;
+      case "instantiate_component":
       case "move":
         requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string");
         requireField("parentId", nonEmpty(raw.parentId), "a non-empty string");
         break;
+      case "create_component":
+      case "detach_instance":
       case "duplicate":
       case "delete":
         requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string");
@@ -151,6 +162,11 @@ function tree(doc: CanvasDoc, id: string, depth: number): Record<string, unknown
   return {
     id, tag: node.tag, name: node.name, ...(node.text !== undefined ? { text: node.text } : {}), styles: node.styles,
     ...(Object.keys(node.attrs).length > 0 ? { attrs: node.attrs } : {}), ...(node.hidden ? { hidden: true } : {}), ...(node.locked ? { locked: true } : {}),
+    ...(node.component ? { component: true } : {}),
+    ...(node.instanceOf ? { instanceOf: node.instanceOf } : {}),
+    ...(node.sourceId ? { sourceId: node.sourceId } : {}),
+    ...(node.overrides ? { overrides: node.overrides } : {}),
+    ...(node.linkToArtboardId ? { linkToArtboardId: node.linkToArtboardId, transition: node.transition ?? "instant" } : {}),
     ...(node.children.length === 0 ? {} : depth > 0 ? { children: node.children.map((child) => tree(doc, child, depth - 1)) } : { childCount: node.children.length }),
   };
 }
@@ -160,9 +176,8 @@ const describeComment = (comment: CanvasComment) => ({
   messages: comment.messages.map(({ author, body, at }) => ({ author, body, at: new Date(at).toISOString() })),
 });
 
-function checkRev(doc: CanvasDoc, ops: readonly LayerPatchOp[], expected: unknown): void {
+function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown): void {
   if (expected === undefined || expected === null) return;
-  const touched = framesTouchedBy(doc, ops);
   let wanted: Record<string, unknown>;
   if (typeof expected === "number") {
     if (!Number.isInteger(expected) || expected < 0) {
@@ -188,6 +203,30 @@ function checkRev(doc: CanvasDoc, ops: readonly LayerPatchOp[], expected: unknow
     if (now !== rev) current[id] = now;
   }
   if (Object.keys(current).length > 0) throw new ToolError("conflict", "The artboard changed since you read it. Read it again, then patch. Nothing was applied", { currentRev: current });
+}
+
+async function patch(host: McpHost, ops: readonly LayerPatchOp[], expectedRev: unknown, label: string) {
+  validateOps(ops);
+  const before = host.getDoc();
+  const direct = framesTouchedBy(before, ops);
+  checkRev(before, direct, expectedRev);
+  try {
+    const result = applyLayerPatches(before, ops);
+    const { doc, created, changed, dropped, frames } = result;
+    // The operands include deleted artboards and unchanged masters. Propagation can
+    // also change an existing artboard that wasn't named anywhere in the request.
+    const indirect = frames.filter((id) => before.frames[id] && !direct.includes(id));
+    if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev);
+    await host.commit(result, label);
+    return {
+      applied: ops.length, created, createdIds: created, changed, dropped, frames,
+      rev: Object.fromEntries(frames.map((id) => [id, doc.frames[id]!.rev])),
+      summary: `Applied ${ops.length} op${ops.length === 1 ? "" : "s"} (${created.length} created, ${dropped.length} dropped)`,
+    };
+  } catch (error) {
+    if (error instanceof PatchError) throw new ToolError(error.code, `${error.message}. Nothing was applied`, { opIndex: error.index });
+    throw error;
+  }
 }
 
 const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
@@ -220,25 +259,14 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       })),
     };
   },
-  async patch_layers(host, { ops, expectedRev, label }) {
-    validateOps(ops);
-    checkRev(host.getDoc(), ops, expectedRev);
-    try {
-      const { doc, created, changed, dropped, frames } = await host.patch(ops, label ? String(label).slice(0, 80) : "Agent edit");
-      return {
-        applied: ops.length,
-        created,
-        createdIds: created,
-        changed,
-        dropped,
-        frames,
-        rev: Object.fromEntries(frames.map((id) => [id, doc.frames[id]!.rev])),
-        summary: `Applied ${ops.length} op${ops.length === 1 ? "" : "s"} (${created.length} created, ${dropped.length} dropped)`,
-      };
-    } catch (error) {
-      if (error instanceof PatchError) throw new ToolError(error.code, `${error.message}. Nothing was applied`, { opIndex: error.index });
-      throw error;
-    }
+  patch_layers(host, { ops, expectedRev, label }) {
+    return patch(host, ops, expectedRev, label ? String(label).slice(0, 80) : "Agent edit");
+  },
+  create_component(host, { nodeId, expectedRev }) {
+    return patch(host, [{ op: "create_component", nodeId }], expectedRev, "Create component");
+  },
+  instantiate_component(host, { nodeId, parentId, index, expectedRev }) {
+    return patch(host, [{ op: "instantiate_component", nodeId, parentId, index }], expectedRev, "Create instance");
   },
   read_selection(host) {
     const doc = host.getDoc();
@@ -304,7 +332,7 @@ export function createEngine(host: McpHost): McpEngine {
       const input = args === undefined ? {} : args;
       check(tool.inputSchema, input, bare);
       const work = async () => handlers[bare]!(host, input as Args);
-      const writes = bare === "patch_layers" || (bare === "comments" && ((input as Args).action ?? "list") !== "list");
+      const writes = !tool.readOnly && (bare !== "comments" || ((input as Args).action ?? "list") !== "list");
       return host.exclusive ? host.exclusive(writes, work) : work();
     },
   };

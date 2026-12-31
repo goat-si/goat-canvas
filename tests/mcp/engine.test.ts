@@ -11,7 +11,7 @@ function openEditor() {
   editor.onPulse = (ids) => pulses.push([...ids]);
   const host: McpHost = {
     live: true, getDoc: () => editor.state.doc, getPageId: () => editor.state.pageId, getSelection: () => editor.state.selection,
-    patch: (ops, label) => editor.patch(ops, label, "agent"),
+    commit: (result, label) => editor.commitPatch(result, label, "agent"),
     comment: (anchor, author, body) => editor.comment(anchor, author, body, "agent"),
     reply: (id, author, body) => editor.reply(id, author, body, "agent"),
     resolve: (id, resolved) => editor.resolve(id, resolved, "agent"),
@@ -22,7 +22,53 @@ function openEditor() {
 const call = async (engine: McpEngine, name: string, args?: unknown) => (await engine.call(name, args)) as any;
 const failure = (engine: McpEngine, name: string, args?: unknown) => engine.call(name, args).then(() => null, (error) => error);
 
-describe("the eight tools", () => {
+describe("canvas tools", () => {
+  it("guards all affected artboards before publishing linked edits", async () => {
+    const { editor, engine, pulses } = openEditor();
+    const { id } = (await call(engine, "find_layers", { query: "Choose Team", tag: "button" })).layers[0];
+    const mark = { nodeId: id, expectedRev: 1 };
+    expect((await call(engine, "create_component", mark)).rev).toEqual({ "demo-pricing": 2 });
+    const dest = { nodeId: id, parentId: "demo-mobile" };
+    const current = { "demo-pricing": 2, "demo-mobile": 1 };
+    await expect(engine.call("instantiate_component", { ...dest, expectedRev: 1 })).rejects.toMatchObject({ code: "invalid_args" });
+    const { created, rev } = await call(engine, "instantiate_component", { ...dest, expectedRev: current, index: 0 });
+    expect(rev).toEqual({ "demo-mobile": 2 });
+    expect(editor.state.doc.nodes["demo-mobile"]!.children[0]).toBe(created[0]);
+    const saved = editor.state;
+    const ops = [{ op: "update_text", nodeId: id, text: "Select this plan" }];
+    for (const expectedRev of [2, { "demo-pricing": 2 }, current]) {
+      expect(await failure(engine, "patch_layers", { ops, expectedRev })).toMatchObject({ code: expectedRev === current ? "conflict" : "invalid_args" });
+      expect(editor.state).toBe(saved);
+    }
+    expect(pulses).toHaveLength(2);
+    const answer = await call(engine, "patch_layers", { ops, expectedRev: { "demo-pricing": 2, "demo-mobile": 2 } });
+    expect(answer.rev).toEqual({ "demo-pricing": 3, "demo-mobile": 3 });
+    const linked = await call(engine, "read_layers", { id: created[0] });
+    expect(linked.layer).toMatchObject({ instanceOf: id, text: "Select this plan" });
+    editor.undo();
+    expect(editor.state.doc.nodes[created[0]]!.text).toBe("Choose Team");
+    expect(editor.state.doc.nodes[id]!.text).toBe("Choose Team");
+  });
+
+  it("checks link operations and component arguments before changing a layer", async () => {
+    const { editor, engine } = openEditor();
+    const before = editor.state.doc;
+    const nodeId = "demo-hero";
+    expect(await failure(engine, "create_component", { nodeId, extra: "invalid" })).toMatchObject({ code: "invalid_args" });
+    expect(await failure(engine, "instantiate_component", { nodeId })).toMatchObject({ code: "invalid_args" });
+    const link = { op: "set_link", nodeId };
+    for (const fields of [{}, { linkToArtboardId: 5 }, { linkToArtboardId: "demo-mobile", transition: "zoom" }]) {
+      expect(await failure(engine, "patch_layers", { ops: [{ ...link, ...fields }] })).toMatchObject({ code: "invalid_args" });
+    }
+    const edit = (linkToArtboardId: string | null) => call(engine, "patch_layers", { ops: [{ ...link, linkToArtboardId, transition: "slide" }] });
+    await expect(edit("missing")).rejects.toThrow();
+    expect(editor.state.doc).toBe(before);
+    await edit("demo-mobile");
+    expect((await call(engine, "read_layers", { id: nodeId })).layer).toMatchObject({ linkToArtboardId: "demo-mobile", transition: "slide" });
+    await edit(null);
+    expect(editor.state.doc.nodes[nodeId]).not.toHaveProperty("linkToArtboardId");
+    expect(editor.state.doc.nodes[nodeId]).not.toHaveProperty("transition");
+  });
   it("reads artboards, layers, search results, the selection and code", async () => {
     const { editor, engine } = openEditor();
     const { frames } = await call(engine, "app.goat_canvas.list_frames");

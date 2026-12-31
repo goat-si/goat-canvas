@@ -61,7 +61,7 @@ function commandKey(view: CanvasView, event: KeyboardEvent, key: string): void {
   else if (key === "y") editor.redo();
   else if (key === "d") duplicateSelection(view);
   else if (key === "a") selectSiblings(view);
-  else if (key === "enter") void sendToChat(editor);
+  else if (key === "enter") event.shiftKey ? void sendToChat(editor) : editor.set({ modal: "present" });
   else if (key === "=" || key === "+") view.zoomBy(1.25);
   else if (key === "-") view.zoomBy(0.8);
   else if (key === "0") view.zoomTo100(true);
@@ -72,12 +72,16 @@ function commandKey(view: CanvasView, event: KeyboardEvent, key: string): void {
 export function listenToKeyboard(view: CanvasView): () => void {
   const { editor } = view;
   const onKey = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || isImeKey(event) || editor.state.dialog) return;
+    if (event.defaultPrevented || isImeKey(event) || editor.state.dialog || editor.state.modal) return;
     const key = event.key.toLowerCase();
-    if (isTyping(event.target)) return;
+    if (isTyping(event.composedPath()[0] ?? event.target) || view.text.active) return;
     const done = () => event.preventDefault();
     if (event.metaKey || event.ctrlKey) return commandKey(view, event, key);
     if (event.altKey) return;
+    if (event.key === "?" || (event.code === "Slash" && event.shiftKey)) {
+      editor.set({ modal: "shortcuts" });
+      return done();
+    }
     if (event.key === "Escape") {
       const { tool, openComment, selection, doc } = editor.state;
       if (openComment) editor.set({ openComment: null });

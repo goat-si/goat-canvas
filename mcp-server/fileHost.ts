@@ -3,7 +3,6 @@ import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { addComment, replyToComment, resolveComment } from "../src/core/comments.ts";
 import { diffDocs } from "../src/core/history.ts";
 import { createDoc } from "../src/core/pages.ts";
-import { applyLayerPatches } from "../src/core/patch.ts";
 import { composeFrames, type FrameRecord, parseComment, parseFrame, parseIndex, serializeComment, serializeFrame, serializeIndex } from "../src/core/records.ts";
 import { createDemoDoc } from "../src/core/seed.ts";
 import type { CanvasDoc } from "../src/core/types.ts";
@@ -148,10 +147,8 @@ export async function openFileHost(path: string | null, demo: boolean): Promise<
     getDoc: () => doc,
     getPageId: () => doc.pages[0]!.id,
     getSelection: () => [],
-    async patch(ops, label) {
-      const result = applyLayerPatches(doc, ops);
+    async commit(result, label) {
       if (diffDocs(doc, result.doc, label)) await save(result.doc);
-      return result;
     },
     async comment(anchor, author, body) {
       const { doc: next, comment } = addComment(doc, anchor, author, body);

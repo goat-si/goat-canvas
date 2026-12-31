@@ -1,5 +1,9 @@
 import { ARTBOARDS } from "../components/blocks.ts";
-import { Section } from "../components/controls.tsx";
+import { canCreateComponent, createComponent } from "../components/componentActions.ts";
+import { altMod } from "../components/keys.ts";
+import { instanceRoot } from "../core/components.ts";
+import { MasterSection, InstanceSection } from "./inspector/ComponentSection.tsx";
+import { IconButton, Section } from "../components/controls.tsx";
 import { Icon } from "../components/icons.tsx";
 import { addArtboard } from "../components/insert.ts";
 import { ancestorsOf } from "../core/tree.ts";
@@ -8,6 +12,7 @@ import { BoxModel } from "./inspector/BoxModel.tsx";
 import { ExportSection } from "./inspector/ExportSection.tsx";
 import { FillSection } from "./inspector/FillSection.tsx";
 import { LayoutSection } from "./inspector/LayoutSection.tsx";
+import { PrototypeSection } from "./inspector/PrototypeSection.tsx";
 import { ShadowSection } from "./inspector/ShadowSection.tsx";
 import { StrokeSection } from "./inspector/StrokeSection.tsx";
 import { TypeSection } from "./inspector/TypeSection.tsx";
@@ -32,12 +37,15 @@ function NewArtboards() {
   );
 }
 
-function Head({ bench: { editor, doc, nodes, first, frame, locked } }: { bench: Bench }) {
+function Head({ bench: { editor, doc, nodes, first, frame, locked, view } }: { bench: Bench }) {
   const own = nodes.filter((node) => node.locked);
   const holder = nodes.flatMap((node) => ancestorsOf(doc, node.id)).find((node) => node.locked);
   return (
     <header className="inspector-head">
-      <div><h2 title={first.name}>{nodes.length === 1 ? first.name : `${nodes.length} layers`}</h2>{nodes.length === 1 && <p title={`<${first.tag}>`}>{frame ? "Artboard" : typeOf(first.tag)}</p>}</div>
+      <div><h2 title={first.name}>{nodes.length === 1 ? first.name : `${nodes.length} layers`}</h2>{nodes.length === 1 && <p title={`<${first.tag}>`}>{first.component ? "Master component" : first.instanceOf ? "Instance" : frame ? "Artboard" : typeOf(first.tag)}</p>}</div>
+      {nodes.length === 1 && canCreateComponent(doc, first.id) && (
+        <IconButton icon="component" label="Create component" keys={altMod("K")} onClick={() => createComponent(view, first.id)} />
+      )}
       {locked && (
         <p className="locked-note"><span>{own.length > 0 ? "Locked" : `Inside a locked layer, "${holder?.name ?? ""}"`}</span>
           {own.length > 0 && <button type="button" className="button" onClick={() => editor.edit(own.map((node) => ({ op: "toggle", nodeId: node.id, locked: false }) as const), "Unlock")}>Unlock</button>}
@@ -51,16 +59,21 @@ export function Inspector() {
   const bench = useBench();
   if (!bench) return <><p className="empty">Select a layer to change how it looks.</p><NewArtboards /></>;
   const { nodes, first, drawing, locked } = bench;
+  const instance = nodes.length === 1 && instanceRoot(bench.doc, first.id);
   return (
     <div className="inspector" key={nodes.map((node) => node.id).join()}>
       <Head bench={bench} />
+      {nodes.length === 1 && first.component && <MasterSection bench={bench} />}
+      {instance && <InstanceSection bench={bench} root={instance} />}
       <fieldset disabled={locked}>
+        {instance && <FillSection bench={bench} />}
+        {nodes.length === 1 && <PrototypeSection bench={bench} />}
         <LayoutSection bench={bench} />
         {!drawing && <BoxModel bench={bench} />}
-        <FillSection bench={bench} />
+        {!instance && <FillSection bench={bench} />}
         {!drawing && <StrokeSection bench={bench} />}
         {!drawing && <ShadowSection bench={bench} />}
-        {!drawing && <TypeSection bench={bench} />}
+        {!drawing && <TypeSection bench={bench} showContent={!instance} />}
       </fieldset>
       {nodes.length === 1 && <ExportSection id={first.id} />}
     </div>

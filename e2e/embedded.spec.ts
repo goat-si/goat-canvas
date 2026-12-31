@@ -93,7 +93,7 @@ test("runs in GOAT's sandbox: an agent's patch shows at once, pulses and is stor
   const app = await embed(page, BRIDGE);
   await expect(app.getByTestId("save-status")).toHaveAttribute("data-storage", "goat");
   await expect(app.getByTestId("save-status")).toHaveText("Saved");
-  await expect.poll(() => page.evaluate(() => (window as any).host.registered)).toEqual(["list_frames", "read_layers", "find_layers", "patch_layers", "read_selection", "screenshot", "read_code", "comments"]);
+  await expect.poll(() => page.evaluate(() => (window as any).host.registered)).toEqual(["list_frames", "read_layers", "find_layers", "patch_layers", "read_selection", "screenshot", "read_code", "comments", "create_component", "instantiate_component"]);
   const { value: found } = await call(page, "find_layers", { query: "Choose Team", tag: "button" });
   const { id, rev } = found.layers[0];
   const result = await call(page, "patch_layers", { expectedRev: rev, ops: [{ op: "update_text", nodeId: id, text: "Agent was here" }, { op: "update_style", nodeId: id, styles: { background: "#0b6b45" } }] });
@@ -118,6 +118,27 @@ test("takes a change that arrives through storage.onChange and points it out", a
   await expect(button).toBeVisible();
   await expect(app.getByTestId("pulse")).toHaveAttribute("data-pulse-for", (await button.getAttribute("data-layer-id"))!);
   await expect(app.getByTestId("conflict")).toHaveCount(0);
+});
+
+test("routes guarded component tools and the separate Present and Chat shortcuts through the embedded editor", async ({ page }) => {
+  const app = await embed(page, BRIDGE);
+  await expect(app.getByTestId("save-status")).toHaveText("Saved");
+  const { value: found } = await call(page, "find_layers", { query: "Choose Team", tag: "button" });
+  const { id: nodeId, rev } = found.layers[0];
+  expect(await call(page, "create_component", { nodeId, expectedRev: rev })).toMatchObject({ ok: true, value: { rev: { "demo-pricing": rev + 1 } } });
+  const { value } = await call(page, "instantiate_component", {
+    nodeId, parentId: "demo-mobile", index: 0, expectedRev: { "demo-pricing": rev + 1, "demo-mobile": 1 },
+  });
+  const linked = value.createdIds[0];
+  expect(await call(page, "read_layers", { id: linked })).toMatchObject({ ok: true, value: { layer: { instanceOf: nodeId } } });
+  await app.locator(`[data-layer-id="${linked}"]`).click();
+  await page.keyboard.press("Control+Enter");
+  await expect(app.getByRole("dialog", { name: "Present preview" })).toBeVisible();
+  expect(await page.evaluate(() => (window as any).host.chips)).toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(app.getByRole("dialog")).toHaveCount(0);
+  await page.keyboard.press("Control+Shift+Enter");
+  await expect.poll(() => page.evaluate(() => (window as any).host.chips)).toMatchObject([{ id: linked }]);
 });
 
 test("sends the selected layer to the chat as a chip", async ({ page }) => {

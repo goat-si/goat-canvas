@@ -41,11 +41,59 @@ export type LayerPatchOp =
   | { op: "toggle"; nodeId: string; hidden?: boolean; locked?: boolean }
   | { op: "move"; nodeId: string; parentId: string; index?: number }
   | { op: "duplicate"; nodeId: string; parentId?: string | null }
-  | { op: "delete"; nodeId: string };
+  | { op: "delete"; nodeId: string }
+  | { op: "create_component"; nodeId: string }
+  | { op: "instantiate_component"; nodeId: string; parentId: string; index?: number }
+  | { op: "detach_instance"; nodeId: string }
+  | { op: "set_link"; nodeId: string; linkToArtboardId: string | null; transition?: "instant" | "fade" | "slide" };
 ```
 Atomic batch apply + single Undo step + disallowed tags/CSS/external URLs stripped and reported in `dropped: string[]`.
 
+### Wave 2 additions
+
+The document type in this repository is `CanvasDoc`. Its v1 index, frame envelope, file versions and
+storage keys are unchanged. The following fields are optional on a `LayerNode` in a frame and in the
+tree form of `read_layers`. Existing files need no migration. Older writers render the concrete layers
+but can drop unfamiliar metadata when saving. Use an updated writer to retain links.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `component` | `true` | This layer is the master. Its existing layer ID identifies the component. |
+| `instanceOf` | `string` | Master ID on the instance root. |
+| `sourceId` | `string` | Corresponding master-layer ID on each descendant of an instance. |
+| `overrides` | `string[]` | Sorted local field names. The values remain on the layer or frame. |
+| `linkToArtboardId` | `string` | Destination frame ID in the same document. |
+| `transition` | `"instant" \| "fade" \| "slide"` | Presentation effect. Defaults to `"instant"` when linked. |
+
+A layer can carry only one of the three component roles. Use `create_component` on an HTML container,
+including a frame root. Use `instantiate_component` with that master ID and a destination container ID.
+For a frame master, a page ID creates an artboard. The optional zero-based insertion index must be a
+non-negative integer. Nested components and structural edits inside instances are rejected.
+
+To override a field, apply a normal patch to the concrete instance layer ID. Keys include `text`,
+`hidden`, `locked`, `name`, individual `styles.*` and `attrs.*` fields, and the two navigation fields
+together. For example, changing the background sets `styles.background-color`. An absent value can
+represent an explicit removal. A frame's width and height overrides use `styles.width` and
+`styles.height`. The field-version map also tracks the role and navigation fields and
+`overrides.<field>` markers. Detach by instance root ID. Deleting the master detaches surviving
+instances. A local artboard deletion clears links to it. A missing remote destination is inert.
+
+`set_link` takes an artboard ID or `null` to clear both navigation fields. The link is editor metadata.
+It never becomes an external URL or an event handler in exported code.
+
 ## Contract 4: Everywhere ACP/MCP Surface
 - Progressive disclosure (`INV-06`): default tool list exposes `goat_apps.discover({ query? })` + active app tools.
-- `app.goat_canvas.*`: `list_frames`, `read_layers`, `find_layers`, `patch_layers`, `read_selection`, `screenshot`, `read_code`, `comments`.
+- `app.goat_canvas.*`: `list_frames`, `read_layers`, `find_layers`, `patch_layers`, `read_selection`, `screenshot`, `read_code`, `comments`, `create_component`, `instantiate_component`.
 - Permission gate (`INV-05`): local agent ON by default; bots and external ACP default OFF, toggled per app.
+
+
+The two new tools have `readOnly: false`. Arguments are `{nodeId, expectedRev?}` and
+`{nodeId, parentId, index?, expectedRev?}` respectively. They also work as operations in
+`patch_layers`, where `expectedRev` belongs to the whole request. All three tools return
+`{ applied, created, createdIds, changed, dropped, frames, rev, summary }`. Conversion keeps the
+original ID. Creation returns the new root in both `created` and `createdIds`.
+
+A numeric `expectedRev` covers one existing frame. A map must cover every directly referenced source
+and parent frame and all existing frames changed indirectly, including through link removal. New
+frames do not need a precondition. An incomplete map yields `invalid_args`. A stale revision yields
+`conflict` and `currentRev`. Neither failure commits the prepared patch.

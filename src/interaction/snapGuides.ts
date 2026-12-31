@@ -131,11 +131,25 @@ function movingPoints(rect: Rect, axis: GuideAxis) {
  * Snaps left/center/right and top/middle/bottom to all candidate sibling, parent, and artboard targets.
  */
 export function computeMoveSnap(moving: Rect, targets: readonly SnapTarget[], options: SnapOptions = {}): SnapResult {
-  if (options.bypass || targets.length === 0) return { dx: 0, dy: 0, guides: [] };
-  const threshold = snapThreshold(options.zoom, options.screenThreshold, options.maxCanvasThreshold);
+  return prepareMoveSnap(targets)(moving, options);
+}
 
+/** Sibling rectangles stay fixed throughout a move. Build the anchors once per gesture. */
+export function prepareMoveSnap(targets: readonly SnapTarget[]) {
+  const byAxis = {
+    x: targets.flatMap((target) => anchorsFor(target, "x")),
+    y: targets.flatMap((target) => anchorsFor(target, "y")),
+  };
+  return (moving: Rect, options: SnapOptions = {}): SnapResult => {
+    if (options.bypass || targets.length === 0) return { dx: 0, dy: 0, guides: [] };
+    const threshold = snapThreshold(options.zoom, options.screenThreshold, options.maxCanvasThreshold);
+    return snapMove(moving, byAxis, threshold, options.lockAxis);
+  };
+}
+
+function snapMove(moving: Rect, byAxis: Record<GuideAxis, AxisAnchor[]>, threshold: number, lockAxis?: GuideAxis): SnapResult {
   const solveAxis = (axis: GuideAxis): { delta: number; guides: SnapGuideLine[] } => {
-    const anchors = targets.flatMap((target) => anchorsFor(target, axis));
+    const anchors = byAxis[axis];
     const points = movingPoints(moving, axis);
     let bestAbs = threshold + 1e-6;
     let bestDelta: number | null = null;
@@ -181,8 +195,8 @@ export function computeMoveSnap(moving: Rect, targets: readonly SnapTarget[], op
     return { delta: bestDelta, guides };
   };
 
-  const x = options.lockAxis === "y" ? { delta: 0, guides: [] as SnapGuideLine[] } : solveAxis("x");
-  const y = options.lockAxis === "x" ? { delta: 0, guides: [] as SnapGuideLine[] } : solveAxis("y");
+  const x = lockAxis === "y" ? { delta: 0, guides: [] as SnapGuideLine[] } : solveAxis("x");
+  const y = lockAxis === "x" ? { delta: 0, guides: [] as SnapGuideLine[] } : solveAxis("y");
   return { dx: x.delta, dy: y.delta, guides: [...x.guides, ...y.guides] };
 }
 

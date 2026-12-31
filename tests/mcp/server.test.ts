@@ -43,6 +43,33 @@ describe("the stdio server, driven by the official MCP client", () => {
     expect((await call(two, "comments")).structuredContent.comments).toHaveLength(1);
   });
 
+  it("serializes linked component writes and preserves overrides across stdio restarts", async () => {
+    const path = join(folder, "linked.json");
+    const one = await connect("--doc", path, "--demo");
+    const two = await connect("--doc", path);
+    const nodeId = "demo-pricing";
+    const made = await call(one, "create_component", { nodeId, expectedRev: 1 });
+    expect(made.isError).toBeUndefined();
+    expect(made.structuredContent.rev).toEqual({ [nodeId]: 2 });
+    const copy = await call(two, "instantiate_component", { nodeId, parentId: "page-1", expectedRev: 2 });
+    expect(copy.isError).toBeUndefined();
+    const [id] = copy.structuredContent.createdIds;
+    const { layer } = (await call(one, "read_layers", { id })).structuredContent;
+    expect(layer.instanceOf).toBe(nodeId);
+    const title = layer.children[0];
+    expect(title.sourceId).toBeTruthy();
+    const local = await call(one, "patch_layers", { ops: [{ op: "toggle", nodeId: title.id, hidden: true }] });
+    expect(local.isError).toBeUndefined();
+    const before = await readFile(path, "utf8");
+    const stale = await call(two, "patch_layers", { ops: [{ op: "delete", nodeId }], expectedRev: { [nodeId]: 2, [id]: 1 } });
+    expect(JSON.parse(stale.content[0]!.text)).toMatchObject({ error: "conflict", currentRev: { [id]: 2 } });
+    expect(await readFile(path, "utf8")).toBe(before);
+    const restart = await connect("--doc", path);
+    const restored = await call(restart, "read_layers", { id: title.id });
+    expect(restored.structuredContent.layer).toMatchObject({ hidden: true, sourceId: title.sourceId, overrides: ["hidden"] });
+    expect((await call(restart, "read_layers", { id: nodeId })).structuredContent.layer.component).toBe(true);
+  });
+
   it("lets two servers work on one file without losing either's edit", async () => {
     const path = join(folder, "shared.json");
     const one = await connect("--doc", path, "--demo");

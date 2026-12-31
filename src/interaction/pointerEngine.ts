@@ -123,8 +123,18 @@ export class PointerEngine {
       const handle = target.dataset.handle as Handle;
       return unlocked.length === 1 ? resizeGesture(view, unlocked[0]!, handle, pointer) : groupResizeGesture(view, unlocked, handle, pointer);
     }
-    if (single && target?.dataset.pad) return spacingGesture(view, single, { side: target.dataset.pad as Side }, pointer);
-    if (single && target?.dataset.gap) return spacingGesture(view, single, { gap: target.dataset.gap as "x" | "y" }, pointer);
+    if (target?.dataset.pad || target?.dataset.gap) {
+      if (!single || !view.stage.styledElementOf(single)) return null;
+      const what = target.dataset.pad ? { side: target.dataset.pad as Side } : { gap: target.dataset.gap as "x" | "y" };
+      const gesture = spacingGesture(view, single, what, pointer);
+      target.dataset.active = "true";
+      return { ...gesture, end: (commit, moved, at) => {
+        delete target.dataset.active;
+        const { doc, selection } = view.editor.state;
+        const editable = selection.length === 1 && selection[0] === single && !isLocked(doc, single);
+        gesture.end(commit && editable, moved, at);
+      } };
+    }
 
     const deepSelect = Boolean(pointer.meta || pointer.ctrl);
     const label = target?.dataset.labelFor;
@@ -184,16 +194,20 @@ export class PointerEngine {
       if (Math.hypot(event.clientX - x, event.clientY - y) < DRAG_START) return;
       this.moved = true;
       this.view.overlay.busy = true;
-      this.view.viewport.dataset.busy = "true";
-      if (this.gesture.cursor) this.view.viewport.style.cursor = this.gesture.cursor;
-      this.view.overlay.setHover(null);
     }
     if (!this.frame) this.frame = requestAnimationFrame(this.step);
   };
 
   private readonly step = (): void => {
     this.frame = 0;
-    if (this.gesture && this.moved) this.gesture.move(this.latest!);
+    if (!this.gesture || !this.moved) return;
+    // The first move measures snap targets. Keep cursor/handle writes after those reads.
+    this.gesture.move(this.latest!);
+    if (!this.view.viewport.dataset.busy) {
+      this.view.viewport.dataset.busy = "true";
+      if (this.gesture.cursor) this.view.viewport.style.cursor = this.gesture.cursor;
+      this.view.overlay.setHover(null);
+    }
   };
 
   private readonly hover = (): void => {
@@ -243,6 +257,7 @@ export class PointerEngine {
   private readonly onDoubleClick = (event: MouseEvent): void => {
     const { view } = this;
     if (view.editor.state.tool !== "select" || this.insideEditedText(event)) return;
+    if (event.target instanceof Element && event.target.closest(".ov-spacing")) return;
     const hit = view.stage.hit(event.clientX, event.clientY);
     if (hit && canEditText(view.editor.state.doc, hit.id)) view.editText(hit.id);
   };

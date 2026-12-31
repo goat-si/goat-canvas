@@ -123,6 +123,9 @@ export function TopBar() {
         <Icon name="plus" /><span className="wide-label">Insert, templates, commands</span><span className="compact-label">Insert &amp; search</span><kbd>{mod("K")}</kbd>
       </button>
       <div className="top-end">
+        <button type="button" className="button present-button" aria-label="Present" aria-haspopup="dialog" title={`Present (${mod("↵")})`} onClick={() => editor.set({ modal: "present" })}>
+          <Icon name="play" /><span>Present</span>
+        </button>
         <IconButton icon="undo" label="Undo" keys={mod("Z")} tip="down" disabled={!canUndo} onClick={() => editor.undo()} />
         <IconButton icon="redo" label="Redo" keys={shiftMod("Z")} tip="down" disabled={!canRedo} onClick={() => editor.redo()} />
         <ZoomControl />

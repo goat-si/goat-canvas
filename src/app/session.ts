@@ -49,7 +49,7 @@ export class Session {
       getDoc: () => editor.state.doc,
       getPageId: () => editor.state.pageId,
       getSelection: () => editor.state.selection,
-      patch: (ops, label) => editor.patch(ops, label, "agent"),
+      commit: (result, label) => editor.commitPatch(result, label, "agent"),
       comment: (anchor, author, body) => editor.comment(anchor, author, body, "agent"),
       reply: (id, author, body) => editor.reply(id, author, body, "agent"),
       resolve: (id, resolved) => editor.resolve(id, resolved, "agent"),

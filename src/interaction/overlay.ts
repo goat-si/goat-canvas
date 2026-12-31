@@ -2,12 +2,12 @@ import { isLocked } from "../core/tree.ts";
 import { type Camera, type Point, type Rect, unionRects } from "../renderer/camera.ts";
 import type { Stage } from "../renderer/stage.ts";
 import type { Editor } from "../state/editor.ts";
+import { gripOffset, measureSpacing, type SpacingHandle } from "./spacing.ts";
 import { computeDistanceRedlines, type DistanceRedline, screenRectToCanvas, type SnapGuideLine } from "./snapGuides.ts";
 
 export const HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
 export type Handle = (typeof HANDLES)[number];
 export type Side = "top" | "right" | "bottom" | "left";
-const SIDES: readonly Side[] = ["top", "right", "bottom", "left"];
 const PULSE_MS = 1800;
 const GUIDE_COLOR = "var(--danger, #f24822)";
 const BADGE_STYLE = "position:absolute;top:0;left:0;padding:1px 4px;border-radius:3px;background:var(--danger,#f24822);color:var(--on-solid);font:600 12px/16px var(--font,system-ui,sans-serif);font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none;z-index:4";
@@ -68,10 +68,10 @@ export class Overlay {
   private readonly redlineEls: HTMLDivElement[] = [];
   private readonly redlineExts: HTMLDivElement[] = [];
   private readonly redlineBadges: HTMLDivElement[] = [];
-  private readonly pads = new Map<Side, HTMLDivElement>();
-  private readonly gaps: HTMLDivElement[] = [];
+  private readonly spacing: HTMLDivElement[] = [];
+  private spacingCount = 0;
   private readonly pulses = new Map<HTMLDivElement, string>();
-  private readonly followers = new Map<HTMLElement, () => void>();
+  private readonly followers = new Map<HTMLElement, () => (() => void) | undefined>();
   private hoverId: string | null = null;
   private marked: readonly string[] | null = null;
   private snapGuides: readonly SnapGuideLine[] = [];
@@ -98,7 +98,6 @@ export class Overlay {
       this.frameBox.append(element);
     }
     this.size = box(root, "ov-size");
-    for (const side of SIDES) this.pads.set(side, box(root, `ov-pad ov-pad-${side === "top" || side === "bottom" ? "y" : "x"}`, { pad: side }));
     this.marquee = box(root, "ov-marquee");
     this.drop = box(root, "ov-drop");
   }
@@ -140,9 +139,9 @@ export class Overlay {
     return this.cameraOf();
   }
 
-  /** Keeps `element` in place next to a layer. `write` runs after every change of the camera or the layout. */
-  follow(element: HTMLElement, write: () => void): () => void {
-    this.followers.set(element, write);
+  /** Keeps `element` in place next to a layer. Read all anchors before moving any of them. */
+  follow(element: HTMLElement, measure: () => (() => void) | undefined): () => void {
+    this.followers.set(element, measure);
     this.invalidate();
     return () => this.followers.delete(element);
   }
@@ -176,26 +175,6 @@ export class Overlay {
     return rect.width === 0 && rect.height === 0 ? null : this.toLocal(rect);
   }
 
-  gapHandles(id: string): GapHandle[] {
-    const element = this.stage.styledElementOf(id);
-    if (!element) return [];
-    const style = getComputedStyle(element);
-    if (!style.display.includes("flex")) return [];
-    const axis = style.flexDirection.startsWith("row") ? "x" : "y";
-    const rects = [...element.children].filter((child) => getComputedStyle(child).position !== "absolute").map((child) => this.toLocal(child.getBoundingClientRect())).filter((rect) => rect.width + rect.height > 0).sort((a, b) => a[axis] - b[axis]);
-    const found: GapHandle[] = [];
-    for (let i = 1; i < rects.length; i += 1) {
-      const a = rects[i - 1]!;
-      const b = rects[i]!;
-      const start = axis === "x" ? a.x + a.width : a.y + a.height;
-      const between = b[axis] - start;
-      const cross = axis === "x" ? { top: Math.max(a.y, b.y), end: Math.min(a.y + a.height, b.y + b.height) } : { top: Math.max(a.x, b.x), end: Math.min(a.x + a.width, b.x + b.width) };
-      if (between < -1 || cross.end <= cross.top) continue;
-      found.push({ axis, rect: axis === "x" ? { x: start, y: cross.top, width: between, height: cross.end - cross.top } : { x: cross.top, y: start, width: cross.end - cross.top, height: between } });
-    }
-    return found;
-  }
-
   destroy(): void {
     cancelAnimationFrame(this.frame);
     this.root.replaceChildren();
@@ -209,15 +188,22 @@ export class Overlay {
     const validRects = rects.filter((rect): rect is Rect => rect !== null);
     const single = ids.length === 1 && !this.marked ? ids[0]! : null;
     const multi = ids.length > 1 && !this.marked;
+    const rect = single ? rects[0] ?? null : multi ? unionRects(validRects) : null;
+    const locked = single ? isLocked(doc, single) : multi ? ids.every((id) => isLocked(doc, id)) : false;
+    const spacing = single && rect && !locked && !editingId && tool === "select" && (!this.busy || this.root.dataset.spacing)
+      ? this.readSpacing(single, rect) : [];
+    const hover = this.hoverId && !this.busy && !ids.includes(this.hoverId) && !editingId ? this.rectOf(this.hoverId) : null;
+    // A pulse can outlive the start of a drag. Late geometry reads here used to
+    // force a style calculation after drawing the selection on every move.
+    const pulses = Array.from(this.pulses, ([element, id]) => ({ element, rect: this.rectOf(id) }));
+    const followers = Array.from(this.followers.values(), (measure) => measure());
     ids.forEach((_id, i) => {
       this.outlines[i] ??= box(this.root, "ov-outline");
       place(this.outlines[i], rects[i] ?? null);
     });
     for (const spare of this.outlines.slice(ids.length)) hide(spare);
-    place(this.hover, this.hoverId && !this.busy && !ids.includes(this.hoverId) && !editingId ? this.rectOf(this.hoverId) : null);
+    place(this.hover, hover);
 
-    const rect = single ? rects[0] ?? null : multi ? unionRects(validRects) : null;
-    const locked = single ? isLocked(doc, single) : multi ? ids.every((id) => isLocked(doc, id)) : false;
     place(this.frameBox, rect && !editingId ? rect : null);
     this.frameBox.classList.toggle("is-locked", locked);
     this.frameBox.classList.toggle("is-group", multi);
@@ -229,20 +215,14 @@ export class Overlay {
       const caption = `${Math.round(rect.width / zoom)} × ${Math.round(rect.height / zoom)}`;
       if (this.size.textContent !== caption) this.size.textContent = caption;
       this.size.style.transform = `translate(${rect.x + rect.width / 2}px, ${rect.y + rect.height + 6}px) translateX(-50%)`;
-      if (single) {
-        const element = this.stage.elementOf(single);
-        if (element) this.placeSpacing(single, rect, element, locked || Boolean(editingId) || tool !== "select");
-        else this.hideSpacing();
-      } else {
-        this.hideSpacing();
-      }
-    } else this.hideSpacing();
+    }
+    this.placeSpacing(rect, spacing);
 
-    this.renderSnapGuides();
+    if (!this.busy) this.renderSnapGuides();
     this.updateRedlines(rect, ids, Boolean(editingId));
 
-    for (const [element, id] of this.pulses) place(element, this.rectOf(id));
-    for (const write of this.followers.values()) write();
+    for (const pulse of pulses) place(pulse.element, pulse.rect);
+    for (const write of followers) write?.();
   };
 
   private renderSnapGuides(): void {
@@ -373,35 +353,49 @@ export class Overlay {
     for (const spare of this.redlineExts.slice(extIndex)) hide(spare);
   }
 
-  private hideSpacing(): void {
-    for (const pad of this.pads.values()) hide(pad);
-    for (const gap of this.gaps) hide(gap);
+  private readSpacing(id: string, rect: Rect): SpacingHandle[] {
+    const node = this.editor.state.doc.nodes[id];
+    if (!node || node.tag === "svg" || rect.width < 48 || rect.height < 40) return [];
+    const element = this.stage.styledElementOf(id);
+    if (!element || (!node.children.length && !node.styles.display?.includes("flex"))) return [];
+    return measureSpacing(element, rect, this.zoom(), this.viewport.getBoundingClientRect());
   }
 
-  private placeSpacing(id: string, rect: Rect, element: Element, off: boolean): void {
-    const styled = this.stage.styledElementOf(id) ?? element;
-    const node = this.editor.state.doc.nodes[id];
-    if (off || !node || node.children.length === 0 || node.tag === "svg" || (this.busy && !this.root.dataset.spacing) || rect.width < 60 || rect.height < 40) {
-      this.hideSpacing();
-      return;
+  private placeSpacing(bounds: Rect | null, handles: SpacingHandle[]): void {
+    let count = 0;
+    if (bounds) for (const handle of handles) {
+      const { rect, side, axis, value } = handle;
+      const x = rect.x + rect.width / 2;
+      const y = rect.y + rect.height / 2;
+      if (!containsPoint(bounds, { x, y })) continue;
+      let band = this.spacing[count++];
+      if (!band) {
+        band = box(this.root, "ov-spacing");
+        band.append(document.createElement("div"));
+        this.spacing.push(band);
+      }
+      place(band, rect);
+      const grip = band.firstElementChild as HTMLElement;
+      const offset = gripOffset(handle, bounds, handles);
+      grip.style.left = `${offset.x}px`;
+      grip.style.top = `${offset.y}px`;
+      grip.className = `ov-${side ? "pad" : "gap"} ov-grip-${axis}`;
+      if (side) {
+        delete grip.dataset.gap;
+        grip.dataset.pad = side;
+      } else {
+        delete grip.dataset.pad;
+        grip.dataset.gap = axis;
+      }
+      grip.dataset.value = value;
     }
-    const style = getComputedStyle(styled);
-    const zoom = this.zoom();
-    for (const side of SIDES) {
-      const value = Number.parseFloat(style.getPropertyValue(`padding-${side}`)) * zoom;
-      const horizontal = side === "top" || side === "bottom";
-      const depth = Math.max(value, 0);
-      const pad = this.pads.get(side)!;
-      place(pad, horizontal
-        ? { x: rect.x, y: side === "top" ? rect.y : rect.y + rect.height - depth, width: rect.width, height: depth }
-        : { x: side === "left" ? rect.x : rect.x + rect.width - depth, y: rect.y, width: depth, height: rect.height });
+    for (let i = count; i < this.spacingCount; i++) {
+      const band = this.spacing[i]!;
+      hide(band);
+      const grip = band.firstElementChild as HTMLElement;
+      delete grip.dataset.gap;
+      delete grip.dataset.pad;
     }
-    const gaps = this.gapHandles(id);
-    gaps.forEach((gap, i) => {
-      this.gaps[i] ??= box(this.root, "ov-gap");
-      if (this.gaps[i].dataset.gap !== gap.axis) this.gaps[i].dataset.gap = gap.axis;
-      place(this.gaps[i], gap.rect);
-    });
-    for (const spare of this.gaps.slice(gaps.length)) hide(spare);
+    this.spacingCount = count;
   }
 }

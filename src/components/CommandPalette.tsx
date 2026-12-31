@@ -44,7 +44,7 @@ export function CommandPalette() {
     <Modal label="Insert or run a command" className="palette" onClose={close}>
       <div className="palette-search">
         <Icon name="search" />
-        <input data-autofocus="" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-activedescendant={active ? `command-${active.id}` : undefined} aria-label="Search blocks, artboards and actions" placeholder="Insert a block, an artboard, or run a command" spellCheck={false} autoComplete="off" value={query}
+        <input data-autofocus="" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-activedescendant={active ? `command-${active.id}` : undefined} aria-label="Search blocks, artboards and actions" placeholder="Blocks, artboards, commands" spellCheck={false} autoComplete="off" value={query}
           onChange={(event) => {
             setQuery(event.target.value);
             setAt(0);

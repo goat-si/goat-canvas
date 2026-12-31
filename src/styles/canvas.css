@@ -35,17 +35,26 @@
 .is-small .ov-handle::after { inset: 3px; }
 .viewport[data-busy] .ov-handle::after { opacity: 0; }
 
-.ov-pad::before, .ov-gap::before { content: ""; position: absolute; inset: 0; background: var(--select); opacity: 0; }
-.ov-pad::after, .ov-gap::after { content: ""; position: absolute; top: 50%; left: 50%; pointer-events: auto; background: var(--select); border-radius: 2px; opacity: 0.55; }
-.ov-pad-y::after { width: 24px; height: 4px; translate: -50% -50%; }
-.ov-pad-x::after { width: 4px; height: 24px; translate: -50% -50%; }
-.ov-gap[data-gap="x"]::after { width: 3px; height: min(24px, 70%); translate: -50% -50%; }
-.ov-gap[data-gap="y"]::after { width: min(24px, 70%); height: 3px; translate: -50% -50%; }
-.ov-pad-y, .ov-gap[data-gap="y"] { cursor: ns-resize; }
-.ov-pad-x, .ov-gap[data-gap="x"] { cursor: ew-resize; }
-.ov-pad:hover::before, .ov-gap:hover::before { opacity: 0.12; }
-.ov-pad:hover::after, .ov-gap:hover::after { opacity: 1; }
-.overlay[data-spacing="padding"] .ov-pad::before, .overlay[data-spacing="gap"] .ov-gap::before { opacity: 0.14; }
+/* Only the grip receives input. The measured band can be empty, or span an entire design. */
+.ov-box { z-index: 2; }
+.ov-spacing:has(> :hover, > [data-active]) { z-index: 1; background: color-mix(in srgb, var(--solid) 13%, transparent); }
+.ov-spacing > div { position: absolute; display: grid; place-items: center; translate: -50% -50%; pointer-events: auto; }
+.ov-grip-x { width: 16px; height: 24px; cursor: ew-resize; }
+.ov-grip-y { width: 24px; height: 16px; cursor: ns-resize; }
+.ov-spacing > div::before {
+  content: ""; border-radius: 4px; background: var(--solid);
+  box-shadow: 0 0 0 1px var(--on-solid), var(--shadow-key);
+}
+.ov-grip-x::before { width: 4px; height: 18px; }
+.ov-grip-y::before { width: 18px; height: 4px; }
+.ov-gap::before { outline: var(--hairline-width) solid var(--on-solid); outline-offset: -2px; }
+.ov-spacing > div:is(:hover, [data-active])::before { scale: 1.2; }
+.ov-spacing > div:is(:hover, [data-active])::after {
+  content: attr(data-value); position: absolute; top: 50%; left: 50%; translate: -50% calc(-100% - 16px);
+  padding: 1px 6px; border-radius: 4px; background: var(--solid); color: var(--on-solid); box-shadow: var(--shadow-key);
+  font-size: 12px; font-weight: 600; line-height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none;
+}
+.viewport[data-busy] .ov-spacing > div { pointer-events: none; }
 
 .ov-pulse { box-shadow: 0 0 0 2px var(--agent), 0 0 0 6px color-mix(in srgb, var(--agent) 28%, transparent); border-radius: 2px; animation: pulse 1.8s ease-out both; }
 .ov-pulse span { position: absolute; left: -2px; bottom: 100%; margin-bottom: 6px; padding: 1px 6px; border-radius: 4px; background: var(--agent); color: var(--panel); font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
@@ -126,7 +135,7 @@
   .tools .icon-button { width: 44px; height: 44px; }
   .selection-bar { bottom: 72px; }
   .toasts { bottom: 146px; }
-  .ov-handle { width: 32px; height: 32px; margin: -16px; }
+  .ov-nw, .ov-ne, .ov-sw, .ov-se { width: 32px; height: 32px; margin: -16px; }
   .ov-handle::after { inset: 12px; }
 }
 @media (pointer: coarse) and (max-width: 520px), (max-width: 420px) {

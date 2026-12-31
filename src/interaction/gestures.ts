@@ -1,10 +1,12 @@
+import { splitTopLevel } from "../core/css.ts";
 import { isLocked, topMost } from "../core/tree.ts";
 import type { ArtboardFrame, LayerPatchOp, StyleInput } from "../core/types.ts";
 import { type Point, type Rect, toCanvas, unionRects } from "../renderer/camera.ts";
 import type { CanvasView } from "./canvasView.ts";
+import { dragTransform } from "./dragTransform.ts";
 import { canHold, type DropTarget, findDrop, flowAxis, moveOps } from "./drop.ts";
 import { containsPoint, type Handle, intersects, type Side } from "./overlay.ts";
-import { collectSnapTargets, computeMoveSnap, computeResizeSnap, screenRectToCanvas, type SnapTarget } from "./snapGuides.ts";
+import { collectSnapTargets, computeResizeSnap, prepareMoveSnap, screenRectToCanvas, type SnapTarget } from "./snapGuides.ts";
 
 export interface PointerState {
   /** Browser window coordinates. */
@@ -43,15 +45,15 @@ export interface GroupMemberSnapshot {
 
 const round = Math.round;
 const between = (a: Point, b: Point): Rect => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) });
-function moveDelta(start: PointerState, pointer: PointerState, zoom: number, bounds: Rect | null, targets: readonly SnapTarget[]) {
+function moveDelta(start: PointerState, pointer: PointerState, zoom: number, bounds: Rect | null, snapTo: ReturnType<typeof prepareMoveSnap> | undefined) {
   const dx = (pointer.client.x - start.client.x) / zoom;
   const dy = (pointer.client.y - start.client.y) / zoom;
   const lockAxis = pointer.shift ? (Math.abs(dx) >= Math.abs(dy) ? "x" : "y") : undefined;
   const x = lockAxis === "y" ? 0 : dx;
   const y = lockAxis === "x" ? 0 : dy;
-  if (!bounds) return { x, y, guides: [] as const };
+  if (!bounds || !snapTo) return { x, y, guides: [] as const };
   const candidate = { ...bounds, x: bounds.x + x, y: bounds.y + y };
-  const snap = computeMoveSnap(candidate, targets, { zoom, lockAxis, bypass: Boolean(pointer.alt || pointer.meta || pointer.ctrl) });
+  const snap = snapTo(candidate, { zoom, lockAxis, bypass: Boolean(pointer.alt || pointer.meta || pointer.ctrl) });
   return { x: x + snap.dx, y: y + snap.dy, guides: snap.guides };
 }
 
@@ -168,7 +170,7 @@ export function moveFramesGesture(view: CanvasView, ids: readonly string[], star
   const { doc, pageId } = view.editor.state;
   const frames = ids.map((id) => doc.frames[id]).filter((frame): frame is ArtboardFrame => Boolean(frame));
   const originBounds = unionRects(frames.map((frame) => ({ x: frame.x, y: frame.y, width: frame.width, height: frame.height })));
-  const snapTargets = collectSnapTargets(doc, pageId, frames.map((frame) => frame.id), () => null);
+  const snapTargets = prepareMoveSnap(collectSnapTargets(doc, pageId, frames.map((frame) => frame.id), () => null));
 
   const solveDelta = (pointer: PointerState) => moveDelta(start, pointer, view.camera.camera.z, originBounds, snapTargets);
 
@@ -207,25 +209,28 @@ export function moveLayersGesture(view: CanvasView, selection: readonly string[]
   const parts = ids.map((id) => {
     const element = view.stage.styledElementOf(id)!;
     const style = getComputedStyle(element);
+    const free = style.position === "absolute";
+    const { suffix, overrides } = dragTransform(style);
+    if (!free) overrides.opacity = "0.55";
     return {
       id,
       renderer: view.stage.rendererFor(id)!,
-      free: style.position === "absolute",
+      free, suffix, overrides,
       left: Number.parseFloat(style.left) || 0,
       top: Number.parseFloat(style.top) || 0,
-      canvasRect: rectOfCanvas(id),
+      canvasRect: free ? rectOfCanvas(id) : null,
     };
   });
   const free = parts.filter((part) => part.free);
   const flow = parts.filter((part) => !part.free).map((part) => part.id);
   const freeBounds = unionRects(free.map((part) => part.canvasRect).filter((rect): rect is Rect => rect !== null));
   // A click only selects. Measure siblings once the pointer actually starts a drag.
-  let snapTargets: ReturnType<typeof collectSnapTargets> | undefined;
+  let snapTargets: ReturnType<typeof prepareMoveSnap> | undefined;
 
   let drop: DropTarget | null = null;
   const solveDelta = (pointer: PointerState) => {
-    if (freeBounds) snapTargets ??= collectSnapTargets(doc, pageId, free.map((part) => part.id), rectOfCanvas);
-    return moveDelta(start, pointer, view.camera.camera.z, freeBounds, snapTargets ?? []);
+    if (freeBounds) snapTargets ??= prepareMoveSnap(collectSnapTargets(doc, pageId, free.map((part) => part.id), rectOfCanvas));
+    return moveDelta(start, pointer, view.camera.camera.z, freeBounds, snapTargets);
   };
   const clear = () => {
     for (const { id, renderer } of parts) renderer.restore(id);
@@ -236,14 +241,16 @@ export function moveLayersGesture(view: CanvasView, selection: readonly string[]
     cursor: "grabbing",
     move(pointer) {
       const { x, y, guides } = solveDelta(pointer);
-      const translated = { translate: `${round(x)}px ${round(y)}px` };
-      const lifted = { translate: `${x}px ${y}px`, opacity: "0.55" };
-      for (const part of parts) part.renderer.preview(part.id, part.free ? translated : lifted);
-      view.overlay.setSnapGuides(guides);
-      if (flow.length > 0) {
-        drop = findDrop(doc, view.stage, view.overlay, pointer.client, flow);
-        view.overlay.setDrop(drop?.line ?? null, drop?.parentRect ?? null);
+      // Hit testing and sibling measurements must finish before any preview or guide writes.
+      if (flow.length) drop = findDrop(doc, view.stage, view.overlay, pointer.client, flow);
+      const translated = `translate3d(${round(x)}px, ${round(y)}px, 0)`;
+      const lifted = flow.length ? `translate3d(${x}px, ${y}px, 0)` : "";
+      for (const part of parts) {
+        part.overrides.transform = (part.free ? translated : lifted) + part.suffix;
+        part.renderer.preview(part.id, part.overrides);
       }
+      view.overlay.setSnapGuides(guides);
+      if (flow.length) view.overlay.setDrop(drop?.line ?? null, drop?.parentRect ?? null);
       view.overlay.invalidate();
     },
     end(commit, moved, pointer) {
@@ -421,9 +428,10 @@ export function spacingGesture(view: CanvasView, id: string, what: { readonly si
   const computed = getComputedStyle(element);
   const zoom = view.camera.camera.z;
   const own = view.editor.state.doc.nodes[id]!.styles;
-  const gapName = "gap" in what && own[what.gap === "x" ? "column-gap" : "row-gap"] !== undefined ? (what.gap === "x" ? "column-gap" : "row-gap") : "gap";
+  const axis = "gap" in what && what.gap === "x" ? "column-gap" : "row-gap";
+  const separate = own["row-gap"] !== undefined || own["column-gap"] !== undefined || splitTopLevel(own.gap ?? "", " ").length === 2;
   const read = (name: string) => Number.parseFloat(computed.getPropertyValue(name)) || 0;
-  const from = "side" in what ? read(`padding-${what.side}`) : read(what.gap === "x" ? "column-gap" : "row-gap");
+  const from = "side" in what ? read(`padding-${what.side}`) : read(axis);
   const opposite: Record<Side, Side> = { top: "bottom", bottom: "top", left: "right", right: "left" };
   const styles = ({ client, shift, alt }: PointerState): Record<string, string> => {
     const dx = (client.x - start.client.x) / zoom;
@@ -431,7 +439,7 @@ export function spacingGesture(view: CanvasView, id: string, what: { readonly si
     const amount = "side" in what ? { left: dx, right: -dx, top: dy, bottom: -dy }[what.side] : what.gap === "x" ? dx : dy;
     const step = shift ? 8 : 1;
     const value = `${Math.max(0, round((from + amount) / step) * step)}px`;
-    if (!("side" in what)) return { [gapName]: value };
+    if (!("side" in what)) return { [separate ? axis : "gap"]: value };
     return { [`padding-${what.side}`]: value, ...(alt ? { [`padding-${opposite[what.side]}`]: value } : {}) };
   };
   view.overlay.root.dataset.spacing = "side" in what ? "padding" : "gap";

@@ -1,6 +1,6 @@
 /** The JSON Schema subset these tools need. `checkArgs` in engine.ts enforces it. */
 export interface Schema {
-  readonly type?: "object" | "string" | "number" | "integer" | "boolean" | "array";
+  readonly type?: "object" | "string" | "number" | "integer" | "boolean" | "array" | readonly ["string", "null"];
   readonly description?: string;
   readonly properties?: Readonly<Record<string, Schema>>;
   readonly required?: readonly string[];
@@ -24,6 +24,11 @@ export const NAMESPACE = "app.goat_canvas";
 const text = (description: string): Schema => ({ type: "string", description });
 const object = (properties: Record<string, Schema>, required: readonly string[] = []): Schema => ({ type: "object", properties, ...(required.length > 0 ? { required } : {}), additionalProperties: false });
 const target = text("Artboard or layer ID");
+
+const expectedRev: Schema = {
+  description: "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict",
+};
+const index: Schema = { type: "integer", description: "Place among the parent's children, counted without the moved layer" };
 
 export const TOOLS: readonly ToolDefinition[] = [
   {
@@ -66,10 +71,12 @@ export const TOOLS: readonly ToolDefinition[] = [
           type: "object",
           required: ["op"],
           properties: {
-            op: { type: "string", enum: ["insert", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete"] },
+            op: { type: "string", enum: ["insert", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete", "create_component", "instantiate_component", "detach_instance", "set_link"] },
             nodeId: text("Layer or artboard ID. Every op except insert needs it"),
-            parentId: text("insert, move, duplicate: the new parent layer. A page ID makes or moves an artboard"),
-            index: { type: "integer", description: "insert, move: place among the parent's children, counted without the moved layer" },
+            parentId: text("Parent layer for insert, move, duplicate or instantiate_component. A page ID places an artboard"),
+            index,
+            linkToArtboardId: { type: ["string", "null"], description: "set_link: destination artboard ID, or null to remove the link" },
+            transition: { type: "string", enum: ["instant", "fade", "slide"], description: "set_link: navigation effect (default instant)" },
             node: { type: "object", description: "insert: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}" },
             styles: { type: "object", description: "update_style: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size" },
             attrs: { type: "object", description: "update_attrs: attributes. null removes one" },
@@ -80,7 +87,7 @@ export const TOOLS: readonly ToolDefinition[] = [
           },
         },
       },
-      expectedRev: { description: "The rev you read: a number if the ops touch one artboard, or {artboardId: rev}. A stale rev applies nothing and answers conflict" },
+      expectedRev,
       label: text("Name of the undo step"),
     }, ["ops"]),
   },
@@ -115,5 +122,21 @@ export const TOOLS: readonly ToolDefinition[] = [
       pageId: text("list: only this page"),
       includeResolved: { type: "boolean", default: false },
     }),
+  },
+  {
+    name: "create_component",
+    description: "Make a layer or artboard a reusable component. Its ID becomes the master ID.",
+    readOnly: false,
+    inputSchema: object({ nodeId: target, expectedRev }, ["nodeId"]),
+  },
+  {
+    name: "instantiate_component",
+    description: "Insert a linked instance of a master. Edit its layers to override text, fill or visibility. Returns the new ID in createdIds.",
+    readOnly: false,
+    inputSchema: object({
+      nodeId: text("Master component ID"),
+      parentId: text("Destination container ID, or a page ID for a new artboard instance"),
+      index, expectedRev,
+    }, ["nodeId", "parentId"]),
   },
 ];

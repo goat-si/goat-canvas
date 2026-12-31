@@ -80,8 +80,8 @@ jobs:
             if (manifest.mcp?.namespace !== `app.${manifest.slug}`) {
               throw new Error("mcp.namespace must match app.<slug>");
             }
-            if (!Array.isArray(manifest.mcp?.tools) || manifest.mcp.tools.length !== 8) {
-              throw new Error("mcp.tools must declare all 8 tools");
+            if (!Array.isArray(manifest.mcp?.tools) || manifest.mcp.tools.length !== 10) {
+              throw new Error("mcp.tools must declare all 10 tools");
             }
             for (const tool of manifest.mcp.tools) {
               if (typeof tool.name !== "string" || !tool.name) throw new Error("tool.name missing");

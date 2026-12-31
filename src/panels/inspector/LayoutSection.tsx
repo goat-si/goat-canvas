@@ -3,6 +3,7 @@ import { isVoidTag } from "../../core/sanitizer.ts";
 import type { ArtboardFrame, LayerPatchOp } from "../../core/types.ts";
 import type { Rect } from "../../renderer/camera.ts";
 import { type Bench, px } from "../useBench.ts";
+import { AlignmentPicker } from "./AlignmentPicker.tsx";
 import { ArrangeBar } from "./ArrangeBar.tsx";
 import { LengthField } from "./LengthField.tsx";
 
@@ -41,7 +42,7 @@ function placeFreely({ editor, view, doc, nodes }: Bench): void {
 }
 
 export function LayoutSection({ bench }: { bench: Bench }) {
-  const { doc, nodes, frame, read, set, put } = bench;
+  const { doc, nodes, frame, read, set } = bench;
   const free = read("position") === "absolute";
   const flex = read("display").includes("flex");
   const direction = read("display") === MIXED || (flex && read("flex-direction") === MIXED) ? MIXED : flex ? (read("flex-direction").startsWith("column") ? "column" : "row") : "off";
@@ -69,13 +70,7 @@ export function LayoutSection({ bench }: { bench: Bench }) {
       {container && (
         <Section title="Auto layout">
           <Segments label="Direction" value={direction} options={[{ value: "off", label: "Off" }, { value: "row", label: "Row" }, { value: "column", label: "Column" }]} onChange={setDirection} />
-          {flex && (
-            <>
-              <Segments label="Align" value={read("align-items") || "stretch"} options={[{ value: "flex-start", label: "Start" }, { value: "center", label: "Center" }, { value: "flex-end", label: "End" }, { value: "stretch", label: "Fill" }]} onChange={put("align-items", "Align")} />
-              <Segments label="Distribute" value={read("justify-content") || "flex-start"} options={[{ value: "flex-start", label: "Start" }, { value: "center", label: "Center" }, { value: "flex-end", label: "End" }, { value: "space-between", label: "Space" }]} onChange={put("justify-content", "Justify")} />
-              <div className="grid-2"><LengthField bench={bench} property="gap" label="Gap" short="Gap" /></div>
-            </>
-          )}
+          {flex && <AlignmentPicker bench={bench} />}
         </Section>
       )}
     </>

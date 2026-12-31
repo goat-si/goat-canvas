@@ -53,6 +53,38 @@ describe("DocSync", () => {
     vi.restoreAllMocks();
   });
 
+  it("propagates a master across frame keys, preserving the local override without watcher writes", async () => {
+    const cells = new MemoryCells();
+    const writer = await new Client(cells, "writer").open(sampleDoc());
+    const watcher = await new Client(cells, "watcher").open();
+    const echoes = vi.spyOn(watcher.storage, "set");
+    writer.edit([
+      { op: "create_component", nodeId: "row" },
+      { op: "instantiate_component", nodeId: "row", parentId: "side" },
+    ]);
+    await settle();
+    const id = writer.doc.nodes.side!.children[0]!;
+    const [a, b] = watcher.doc.nodes[id]!.children;
+    expect(watcher.doc.nodes[id]!.instanceOf).toBe("row");
+    writer.edit([text(a!, "Only here")]);
+    await settle();
+    const saves = vi.spyOn(writer.storage, "set");
+    writer.edit([text("a", "Master"), text("b", "Everywhere"), { op: "set_link", nodeId: "a", linkToArtboardId: "side", transition: "slide" }]);
+    await settle();
+    expect(saves.mock.calls.map(([key]) => key).sort()).toEqual(["canvas/frame/hero", "canvas/frame/side"]);
+    for (const [, , options] of saves.mock.calls) expect(options!.expectedRev).toBeGreaterThan(0);
+    const fresh = await new Client(cells, "fresh").open();
+    for (const client of [watcher, fresh]) {
+      expect(client.doc.nodes[a!]).toMatchObject({ text: "Only here", sourceId: "a", overrides: ["text"], linkToArtboardId: "side", transition: "slide" });
+      expect(client.doc.nodes[b!]!.text).toBe("Everywhere");
+      expect(client.doc.nodes.a!.text).toBe("Master");
+      expect(treeProblems(client.doc)).toEqual([]);
+    }
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(echoes).not.toHaveBeenCalled();
+    expect(copies(cells)).toEqual([]);
+  });
+
   it("restores the document after a reload and writes only what changed", async () => {
     const cells = new MemoryCells();
     const one = await new Client(cells, "one").open(sampleDoc());

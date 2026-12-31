@@ -16,11 +16,11 @@ core  <-  storage, renderer, mcp  <-  state  <-  interaction  <-  components, pa
 CanvasDoc
   pages     ordered list of { id, name, frameIds }
   frames    id -> { id, pageId, x, y, width, height, rev }
-  nodes     id -> { id, tag, name, parentId, children, styles, attrs, text?, hidden?, locked?, moves?, edits? }
+  nodes     id -> { id, tag, name, parentId, children, styles, attrs, text?, hidden?, locked?, moves?, edits?, component?, instanceOf?, sourceId?, overrides?, linkToArtboardId?, transition? }
   comments  id -> { id, pageId, frameId?, nodeId?, u, v, x, y, resolved, messages }
 ```
 
-An artboard is a frame record and a root layer that **share one ID**. All nine patch ops therefore work on artboards too:
+An artboard is a frame record and a root layer that **share one ID**. Artboard operations use that ID.
 
 | Op on an artboard ID | Effect |
 |---|---|
@@ -38,6 +38,34 @@ Rules of the patch engine (`core/patch.ts`):
 - A layer holds either text or child layers. Mixed content becomes `span` layers.
 - Each batch raises `rev` of every artboard it touched. `patch_layers` compares it with `expectedRev`: a number when the batch
   touches one artboard, or a map from artboard ID to number.
+
+### Linked components and navigation
+
+See the [v1 field and operation contract](M0-CONTRACTS.md#wave-2-additions). Instances store ordinary
+layers with their own IDs. `core/components.ts` reconciles them by source ID before patch settlement,
+so incremental rendering, search, comments and selection use the same tree. A master change can
+affect several frame revisions, but each rises at most once per batch. The MCP engine prepares
+the batch once, verifies the affected revisions and passes that exact result to the editor or file
+host. The file lock covers refresh through commit. Storage still uses independent per-key CAS.
+
+Readers join the available frame records before resolving component links. A missing master leaves
+the last saved instance visible. Later composition can resolve it without making a watcher write.
+A local master deletion explicitly detaches its instances. Duplication and recovery remap internal
+references, and recovery verifies the remapped metadata before dismissing the saved copy.
+
+Frame records can arrive out of order. An unmatched source layer or an existing text override that
+cannot hold the master's new children leaves that instance intact. Other artboards remain editable.
+Only an explicit change to a previously present source removes its counterpart. When fresh loading
+projects a newer master onto an older instance, the source revision contributes to the destination's
+public revision. Even numbers in the upper half of the safe integer range identify those temporary
+projections. Authored revisions skip those numbers. Clients must echo the revision they read.
+The stored key's CAS token stays separate. Relinking during undo preserves edits
+made while detached as overrides.
+
+`core/reactComponents.ts` groups linked occurrences by master, generating props only where values
+differ. HTML uses the concrete tree. Present uses a separate inert frame renderer with keyboard
+buttons over visible links. The artboard and buttons share the same fit transform. Preview state is
+local to the modal and never moves the editor camera or selection.
 
 ## Undo that respects other writers
 
@@ -116,6 +144,10 @@ size limit, against these rules. `SYNC_SEEDS=2000 pnpm exec vitest run tests/sto
 
 A pointer gesture writes to DOM elements inside one `requestAnimationFrame` and never to React state. On release it
 commits one patch batch, which is one undo step. The camera, selection outlines, handles and pins are positioned the same way.
+
+The flex grips share the resize gesture lifecycle, including cancellation. Dragging a free layer
+uses `translate3d` ahead of its existing transforms. A move measures snap targets once and reuses
+their anchors. The overlay reads selection, pulse and comment positions before writing them.
 
 ## Agents
 

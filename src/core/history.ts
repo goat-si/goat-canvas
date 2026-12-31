@@ -1,4 +1,6 @@
 import { settle } from "./patch.ts";
+import { detachInstance, insideMaster, instanceRoot, localEdit, reconcileComponents } from "./components.ts";
+import { applyOverrides, changedFields, withOverrides } from "./versions.ts";
 import { sameList, sameNode, shallowEqual, subtreeIds } from "./tree.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 
@@ -28,6 +30,13 @@ const samePlace = (a: ArtboardFrame, b: ArtboardFrame) => shallowEqual({ ...a, r
 export function diffDocs(before: CanvasDoc, after: CanvasDoc, label: string): HistoryEntry | null {
   const nodes = pairs(before.nodes, after.nodes, sameNode);
   const frames = pairs(before.frames, after.frames, samePlace);
+  // Detachment need not change the dimensions, but undo still needs their
+  // baseline to distinguish a later resize from an inherited master size.
+  for (const [id, [a, b]] of nodes) {
+    if (a?.instanceOf !== b?.instanceOf && before.frames[id] && after.frames[id]) {
+      frames.set(id, [before.frames[id], after.frames[id]]);
+    }
+  }
   const pages = before.pages === after.pages ? null : ([before.pages, after.pages] as const);
   return nodes.size + frames.size > 0 || pages ? { label, nodes, frames, pages } : null;
 }
@@ -40,12 +49,32 @@ function mergeFields<T extends object>(to: T, from: T, current: T, nested: reado
   const next: Record<string, unknown> = {};
   for (const key of new Set([...Object.keys(a), ...Object.keys(b), ...Object.keys(c)])) {
     let value: unknown;
-    if (nested.includes(key)) value = mergeFields(a[key] as object, b[key] as object, c[key] as object);
+    if ((key === "linkToArtboardId" || key === "transition") &&
+      (c.linkToArtboardId !== b.linkToArtboardId || c.transition !== b.transition)) value = c[key];
+    else if (nested.includes(key)) value = mergeFields(a[key] as object, b[key] as object, c[key] as object);
     else if (key === "children") value = sameList(c[key] as string[], b[key] as string[]) ? a[key] : c[key];
     else value = Object.is(c[key], b[key]) ? a[key] : c[key];
     if (value !== undefined) next[key] = value;
   }
   return next as T;
+}
+
+function mergeLayer(to: LayerNode, from: LayerNode, current: LayerNode): LayerNode {
+  const merged = mergeFields(to, from, current, ["styles", "attrs"]);
+  if ((to.instanceOf || to.sourceId) && !from.instanceOf && !from.sourceId) {
+    // An edit made while detached has no override marker yet. Carry the value
+    // and its new marker together before following the master again.
+    const newer = localEdit({ ...from, overrides: to.overrides }, current);
+    return withOverrides(merged, newer.overrides ?? to.overrides ?? []);
+  }
+  if (!to.overrides && !from.overrides && !current.overrides) return merged;
+  const newer = new Set(changedFields(from, current));
+  if (newer.has("linkToArtboardId") || newer.has("transition")) newer.add("linkToArtboardId").add("transition");
+  const keep = (current.overrides ?? []).filter((key) => newer.has(key) || !from.overrides?.includes(key));
+  // An inherited value can follow a master edit between undo and redo. An override still replaces it.
+  const restore = (to.overrides ?? []).filter((key) => !keep.includes(key) && !newer.has(`overrides.${key}`));
+  const values = applyOverrides(applyOverrides(merged, withOverrides(current, keep)), withOverrides(to, restore));
+  return withOverrides(values, merged.instanceOf || merged.sourceId ? [...keep, ...restore] : []);
 }
 
 /** Makes `children` and the page lists agree with `parentId` and `pageId`, which are the authority. */
@@ -88,16 +117,47 @@ export function replay(doc: CanvasDoc, entry: HistoryEntry, direction: "back" | 
   for (const [id, pair] of entry.nodes) {
     const [to, from] = order(pair);
     const current = nodes[id];
+    // Moving a layer and undoing the move puts it back, but its move counter
+    // stays newer. Only an outstanding content or placement edit blocks removal.
+    if (!to && from && current && (from.instanceOf || from.sourceId || from.component ||
+      current.instanceOf || current.sourceId || current.component) && !sameNode(from, { ...current, moves: from.moves })) {
+      return { doc: null, reason: "a linked layer has changed since" };
+    }
+    if (to && (to.instanceOf || to.sourceId) && from && !from.instanceOf && !from.sourceId &&
+      (!current || current.tag !== from.tag || current.component !== from.component || current.instanceOf || current.sourceId ||
+        !sameList(current.children, from.children) || (to.sourceId && current.parentId !== from.parentId))) {
+      return { doc: null, reason: "the detached layers have been rearranged since" };
+    }
     if (to === undefined) delete nodes[id];
     else if (from === undefined) nodes[id] = current ?? to;
-    else if (current) nodes[id] = sameNode(current, from) ? to : mergeFields(to, from, current, ["styles", "attrs"]);
+    else if (current) nodes[id] = sameNode(current, from) ? to : mergeLayer(to, from, current);
   }
   for (const [id, pair] of entry.frames) {
     const [to, from] = order(pair);
     const current = frames[id];
     if (to === undefined) delete frames[id];
     else if (from === undefined) frames[id] = current ?? to;
-    else if (current) frames[id] = { ...mergeFields(to, from, current), rev: current.rev };
+    else if (current) {
+      let next = { ...mergeFields(to, from, current), rev: current.rev };
+      const root = nodes[id];
+      if (root?.instanceOf) {
+        // Frame dimensions live on the artboard, but their override markers live on its root.
+        const overrides = new Set(root.overrides);
+        for (const axis of ["width", "height"] as const) {
+          const key = `styles.${axis}`;
+          const local = doc.nodes[id]?.overrides?.includes(key);
+          const relinking = !doc.nodes[id]?.instanceOf;
+          if ((local || relinking) && current[axis] !== from[axis]) overrides.add(key);
+          else if (!local && overrides.has(key)) next = { ...next, [axis]: to[axis] };
+        }
+        nodes[id] = withOverrides(root, overrides);
+      }
+      frames[id] = next;
+    }
+  }
+  for (const node of Object.values(nodes)) {
+    const master = node.instanceOf;
+    if (master && doc.nodes[master]?.component && !nodes[master]?.component) detachInstance(nodes, node.id);
   }
   let pages = doc.pages;
   if (entry.pages) {
@@ -112,8 +172,14 @@ export function replay(doc: CanvasDoc, entry: HistoryEntry, direction: "back" | 
   for (const [id, pair] of entry.nodes) {
     const [to, from] = order(pair);
     if (to && !from && !repaired.nodes[id]) return { doc: null, reason: "the place it belongs to no longer exists" };
+    // A single step can detach and move or promote a layer. Judge the final
+    // parent chain, after the whole transaction has been replayed.
+    const node = repaired.nodes[id];
+    if (node?.instanceOf && (insideMaster(repaired, id) || (node.parentId && instanceRoot(repaired, node.parentId)))) {
+      return { doc: null, reason: "the new parent would nest linked components" };
+    }
   }
-  const { doc: next, changed } = settle(doc, repaired);
+  const { doc: next, changed } = settle(doc, reconcileComponents(repaired, { before: doc }));
   return { doc: { ...next, pages: repaired.pages }, changed };
 }
 

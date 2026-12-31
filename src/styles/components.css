@@ -1,0 +1,10 @@
+.inspector-head:has(> .icon-button) > div { flex: 1; }
+.menu.component-menu { position: fixed; inset: auto; border: 0; margin: 0; color: var(--ink); width: min(260px, calc(100vw - 12px)); }
+.menu.component-menu button { justify-content: flex-start; gap: 8px; min-height: 34px; }
+.menu.component-menu .icon { margin: 0; }
+.component-origin { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--ink-2); }
+.component-origin .icon { flex: none; }
+.component-origin strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-weight: 600; }
+.override-status { display: flex; align-items: center; gap: 6px; color: var(--ink-2); }
+.override-status label { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; }
+.override-status span { margin-left: auto; color: var(--ink-3); }

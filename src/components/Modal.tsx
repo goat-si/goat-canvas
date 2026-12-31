@@ -1,5 +1,5 @@
 import { isImeKey } from "../interaction/ime.ts";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 
 const HELD = ["keydown", "copy", "cut", "paste"] as const;
 const hold = (event: Event) => event.stopPropagation();
@@ -11,7 +11,7 @@ const hold = (event: Event) => event.stopPropagation();
 export function Modal({ label, className, onClose, children }: { label: string; className: string; onClose: () => void; children: ReactNode }) {
   const element = useRef<HTMLDialogElement>(null);
   const converting = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = element.current!;
     const before = document.activeElement;
     dialog.showModal();
@@ -29,7 +29,10 @@ export function Modal({ label, className, onClose, children }: { label: string; 
         converting.current = event.key === "Escape" && isImeKey(event.nativeEvent);
       }}
       onCancel={(event) => {
-        if (converting.current) event.preventDefault();
+        // Native close is queued. Release the keyboard guard in this same commit
+        // so a shortcut immediately following Escape reaches the editor.
+        event.preventDefault();
+        if (!converting.current) onClose();
         converting.current = false;
       }}
       onClose={(event) => event.target === event.currentTarget && !event.currentTarget.open && onClose()}

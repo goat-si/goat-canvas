@@ -136,3 +136,68 @@ test("renders, selects and drags among 512 layers without rewriting other artboa
   await page.getByPlaceholder("Search layers").fill("Tile 313");
   await expect(tree.locator('[data-row="tile-313"]')).toBeInViewport();
 });
+
+test("free previews preserve authored transforms through cancel and release", async ({ page }) => {
+  await open(page);
+  const id = "tilted";
+  const styles = {
+    position: "absolute", left: 40, top: 40, width: 120, height: 80, background: "#3355ff",
+    transform: "rotate(12deg) scale(0.8)", translate: "10% 6px", opacity: "0.8", rotate: "20deg", scale: "1.2 0.9",
+  };
+  await tool(page, "patch_layers", { ops: [{ op: "insert", parentId: "demo-pricing", node: { id, tag: "div", styles } }] });
+  const target = layer(page, id);
+  const start = await box(target);
+  const read = () => target.evaluate(({ style }: HTMLElement) => ({
+    transform: style.transform, translate: style.translate, opacity: style.opacity, left: style.left, top: style.top,
+    rotate: style.rotate, scale: style.scale,
+  }));
+  const authored = await read();
+  expect(authored).toMatchObject({ transform: styles.transform, translate: styles.translate, opacity: styles.opacity, rotate: styles.rotate, scale: styles.scale });
+  for (const cancel of [true, false]) {
+    await page.mouse.move(start.cx, start.cy);
+    await page.mouse.down();
+    await page.mouse.move(start.cx + 62, start.cy + 32, { steps: 5 });
+    const preview = await box(target);
+    const moving = await read();
+    expect(moving.transform).toMatch(/^translate3d\(/);
+    expect(moving).toMatchObject({ translate: authored.translate, opacity: authored.opacity, left: authored.left, top: authored.top });
+    expect(preview.width).toBeCloseTo(start.width, 1);
+    expect(preview.height).toBeCloseTo(start.height, 1);
+    expect(preview.x - start.x).toBeCloseTo(62, -1);
+    expect(preview.y - start.y).toBeCloseTo(32, -1);
+    if (cancel) await page.keyboard.press("Escape");
+    await page.mouse.up();
+    const end = await box(target);
+    expect(end.x).toBeCloseTo(cancel ? start.x : preview.x, 1);
+    expect(end.y).toBeCloseTo(cancel ? start.y : preview.y, 1);
+    const { left, top } = await stylesOf(page, id);
+    expect(await read()).toEqual(cancel ? authored : { ...authored, left, top });
+  }
+});
+
+test("moving an SVG drawing keeps its presentation transform and child geometry", async ({ page }) => {
+  await open(page);
+  const id = "drawing";
+  const node = {
+    id, tag: "svg", attrs: { transform: "scale(0.75)" },
+    styles: { position: "absolute", left: 40, top: 40, width: 120, height: 80 },
+    children: [{ tag: "rect", attrs: { width: 120, height: 80, fill: "#3355ff" } }],
+  };
+  await tool(page, "patch_layers", { ops: [{ op: "insert", parentId: "demo-pricing", node }] });
+  const drawing = layer(page, id);
+  const rect = drawing.locator("rect");
+  const start = await box(rect);
+  await page.mouse.move(start.cx, start.cy);
+  await page.mouse.down();
+  await page.mouse.move(start.cx + 48, start.cy + 24, { steps: 4 });
+  const preview = await box(rect);
+  expect(await drawing.evaluate((el: SVGElement) => el.style.transform)).toMatch(/^translate3d\(/);
+  expect(preview.width).toBeCloseTo(start.width, 1);
+  expect(preview.x - start.x).toBeCloseTo(48, -1);
+  await page.mouse.up();
+  await expect(drawing).toHaveAttribute("transform", node.attrs.transform);
+  expect(await drawing.evaluate((el: SVGElement) => el.style.transform)).toBe("");
+  const end = await box(rect);
+  expect(end.x).toBeCloseTo(preview.x, 1);
+  expect(end.y).toBeCloseTo(preview.y, 1);
+});

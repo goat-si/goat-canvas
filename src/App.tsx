@@ -8,7 +8,9 @@ import { CommentLayer } from "./components/CommentLayer.tsx";
 import { ImportDialog } from "./components/ImportDialog.tsx";
 import { addArtboard } from "./components/insert.ts";
 import { ConflictBar, Dialog, Toasts } from "./components/Notices.tsx";
+import { PresentPreview } from "./components/Preview.tsx";
 import { SelectionBar } from "./components/SelectionBar.tsx";
+import { Shortcuts } from "./components/Shortcuts.tsx";
 import { TemplateGallery } from "./components/TemplateGallery.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { CanvasView } from "./interaction/canvasView.ts";
@@ -18,6 +20,7 @@ import { RightPanel } from "./panels/RightPanel.tsx";
 import { type Editor, NARROW, type Phase, SHEET } from "./state/editor.ts";
 import { AppProvider, useApp, useEditor } from "./state/useEditor.ts";
 import "./styles/palette.css";
+import "./styles/prototype.css";
 
 export function App({ editor, onRetry }: { editor: Editor; onRetry: () => void }) {
   const phase = useSyncExternalStore(editor.subscribe, () => editor.state.phase);
@@ -51,8 +54,8 @@ function finishTyping(): boolean {
 function listenToAppKeys(view: CanvasView): () => void {
   const { editor } = view;
   const onKey = (event: KeyboardEvent) => {
-    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || isImeKey(event) || editor.state.dialog) return;
     const { modal } = editor.state;
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || isImeKey(event) || editor.state.dialog) return;
     if (event.key.toLowerCase() === "k") {
       if (modal && modal !== "palette") return;
       view.text.finish();
@@ -148,6 +151,8 @@ function Minimap() {
 function OpenModal() {
   const modal = useEditor((state) => state.modal);
   if (modal === "templates") return <TemplateGallery />;
+  if (modal === "present") return <PresentPreview />;
+  if (modal === "shortcuts") return <Shortcuts />;
   return modal === "palette" ? <CommandPalette /> : modal === "import" ? <ImportDialog /> : null;
 }
 

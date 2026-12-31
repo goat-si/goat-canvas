@@ -2,6 +2,9 @@ import type { ReactNode } from "react";
 
 /** One grid (16), one line (1.5), square geometry. */
 const PATHS = {
+  play: <path d="M4 2.5 13 8l-9 5.5z" />,
+  component: <path d="m8 1 2.5 2.5L8 6 5.5 3.5zM3.5 5.5 6 8l-2.5 2.5L1 8zM12.5 5.5 15 8l-2.5 2.5L10 8zM8 10l2.5 2.5L8 15l-2.5-2.5z" />,
+  instance: <path d="m8 1.5 6.5 6.5L8 14.5 1.5 8z" />,
   select: <path d="M3.5 2.5 12.5 7 8.6 8.6 7 12.5z" />,
   hand: <path d="M5 8V4a1 1 0 0 1 2 0v3-4.5a1 1 0 0 1 2 0V7 3.5a1 1 0 0 1 2 0V8 5.500a1 1 0 0 1 2 0V9.500a4.500 4.500 0 0 1-4.500 4.500C6 14 5 13 4 11L2.700 8.700a1 1 0 0 1 1.700-1z" />,
   frame: <path d="M4.500 1.500v13M11.500 1.500v13M1.500 4.500h13M1.500 11.500h13" />,

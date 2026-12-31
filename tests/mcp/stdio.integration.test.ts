@@ -107,7 +107,7 @@ describe("mcp-server raw stdio JSON-RPC integration", () => {
     expect(pong.result).toEqual({});
     expect(harness.strayMessages).toEqual([]);
 
-    // 3. tools/list (all 8 tools with readOnly + MCP annotations.readOnlyHint)
+    // 3. tools/list (all 10 tools with readOnly + MCP annotations.readOnlyHint)
     const listed = await harness.request(3, "tools/list");
     expect(listed.error).toBeUndefined();
     expect(listed.result.tools).toHaveLength(TOOLS.length);

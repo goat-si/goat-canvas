@@ -22,7 +22,7 @@ const ALIGN = [
   { value: "right", label: "Right", icon: <Icon name="textRight" /> }, { value: "justify", label: "Justify", icon: <Icon name="textJustify" /> },
 ];
 
-function TextContent({ bench: { editor, first } }: { bench: Bench }) {
+export function TextContent({ bench: { editor, first } }: { bench: Bench }) {
   const [draft, setDraft] = useState<string | null>(null);
   const editing = useRef<{ start: Bench["doc"]; text: string } | null>(null);
   const id = first.id;
@@ -59,13 +59,13 @@ function TextContent({ bench: { editor, first } }: { bench: Bench }) {
   );
 }
 
-export function TypeSection({ bench }: { bench: Bench }) {
+export function TypeSection({ bench, showContent = true }: { bench: Bench; showContent?: boolean }) {
   const { nodes, first, read, now, put, scrub } = bench;
   const isText = nodes.length === 1 && first.text !== undefined && first.children.length === 0;
   const lineHeight = now("line-height", (style) => (style.lineHeight === "normal" ? "Auto" : String(Math.round((Number.parseFloat(style.lineHeight) / Number.parseFloat(style.fontSize)) * 100) / 100)));
   return (
     <Section title="Text">
-      {isText && <TextContent bench={bench} />}
+      {showContent && isText && <TextContent bench={bench} />}
       <ColorField label="Text color" value={read("color")} fallback={now("color")} onPreview={scrub("color")} onCommit={put("color", "Text color")} />
       <Select label="Font" value={read("font-family")} options={FONTS} other={(value) => value.split(",")[0]!.replace(/["']/g, "")} onChange={put("font-family", "Font")} />
       <Select label="Weight" value={read("font-weight")} options={WEIGHTS} onChange={put("font-weight", "Weight")} />

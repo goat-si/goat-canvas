@@ -1,4 +1,6 @@
 import { BASELINE_CSS, baselineFor, effectiveStyles, INHERITED, ROOT_STYLES } from "./baseline.ts";
+import { reconcileComponents } from "./components.ts";
+import { reactComponents, type ReactComponent } from "./reactComponents.ts";
 import { repairTree } from "./history.ts";
 import { createDoc } from "./pages.ts";
 import { parseComment, parseFrame, parseIndex, serializeComment, serializeFrame, serializeIndex } from "./records.ts";
@@ -144,9 +146,11 @@ ${body}
 
 const camel = (name: string) => name.replace(/-([a-z])/g, (_all, letter: string) => letter.toUpperCase());
 
+const jsxName = (name: string) => RENAMED[name] ?? (/^(aria|data)-/.test(name) ? name : camel(name));
+
 function jsxAttr(name: string, value: string): string {
   if (BOOLEAN.has(name)) return ` ${RENAMED[name] ?? name}`;
-  const key = RENAMED[name] ?? (/^(aria|data)-/.test(name) ? name : camel(name));
+  const key = jsxName(name);
   if (NUMERIC.has(name) && /^\d+$/.test(value)) return ` ${key}={${value}}`;
   return /["\\&{}\n]/.test(value) ? ` ${key}={${JSON.stringify(value)}}` : ` ${key}="${value}"`;
 }
@@ -174,22 +178,50 @@ export function exportReactTailwind(doc: CanvasDoc, id: string): string {
   };
   collect(top);
   const tokens = Object.fromEntries(usedTokens(values, doc.tokens).map((name) => [`--${name}`, referencesToVars(doc.tokens![name]!)]));
-  const write = (node: LayerNode, depth: number, compact: boolean): string => {
-    const pad = compact ? "" : "  ".repeat(depth);
+  const classesOf = (node: LayerNode) => {
     const own = styleTokensToVars(node === top ? topStyles(doc, node, {}) : effectiveStyles(node), doc.tokens);
     const styles = Object.fromEntries(Object.entries(own).map(([name, value]) => [name, scopeValue(name, value, root)]));
-    const classes = [...toTailwind(styles), ...(node === top ? toTailwind(tokens) : [])].join(" ");
-    const className = classes ? (/["\\]/.test(classes) ? ` className={${JSON.stringify(classes)}}` : ` className="${classes}"`) : "";
-    const attrs = exportAttrs(doc, node, root).map(([name, value]) => jsxAttr(name, value)).join("");
+    return [...toTailwind(styles), ...(node === top ? toTailwind(tokens) : [])].join(" ");
+  };
+  const attrsOf = (node: LayerNode) => Object.fromEntries(exportAttrs(doc, node, root).map(([name, value]) =>
+    [jsxName(name), BOOLEAN.has(name) ? true : NUMERIC.has(name) && /^\d+$/.test(value) ? Number(value) : value]));
+  const calls = new Map<string, string>();
+  const write = (node: LayerNode, depth: number, compact: boolean, template?: ReactComponent): string => {
+    const pad = compact ? "" : "  ".repeat(depth);
+    const call = calls.get(node.id);
+    if (!template && call) return pad + call;
+    const classes = classesOf(node);
+    const styleProp = template?.prop(node, "ClassName", classesOf);
+    const className = styleProp ? ` className={${styleProp}}` : classes ? jsxAttr("className", classes) : "";
+    const attrProp = template?.prop(node, "Attrs", attrsOf);
+    const attrs = attrProp ? ` {...${attrProp}}` : exportAttrs(doc, node, root).map(([name, value]) => jsxAttr(name, value)).join("");
     const open = `<${node.tag}${node.tag === "button" ? ' type="button"' : ""}${attrs}${className}`;
-    const children = visibleChildren(doc, node);
-    if (isVoidTag(node.tag) || (children.length === 0 && !node.text)) return `${pad}${open} />`;
-    if (children.length === 0) return node.tag === "textarea" ? `${pad}${open} defaultValue={${JSON.stringify(node.text)}} />` : `${pad}${open}>${jsxText(node.text!)}</${node.tag}>`;
     const tight = compact || inlineRun(doc, node);
-    const inner = children.map((child) => write(child, depth + 1, tight)).join(tight ? "" : "\n");
+    const children: string[] = [];
+    for (const id of node.children) {
+      const child = doc.nodes[id]!;
+      const visible = template?.prop(child, "Visible", (copy) => !copy.hidden);
+      if (visible) {
+        const indent = tight ? "" : "  ".repeat(depth + 1);
+        children.push(`${indent}{${visible} && (${write(child, depth + 1, true, template)})}`);
+      } else if (!child.hidden) children.push(write(child, depth + 1, tight, template));
+    }
+    if (children.length === 0) {
+      const textProp = template?.prop(node, "Text", (copy) => copy.text ?? "");
+      if (isVoidTag(node.tag) || (!node.text && !textProp)) return `${pad}${open} />`;
+      if (node.tag === "textarea") return `${pad}${open} defaultValue={${textProp ?? JSON.stringify(node.text)}} />`;
+      return `${pad}${open}>${textProp ? `{${textProp}}` : jsxText(node.text!)}</${node.tag}>`;
+    }
+    const inner = children.join(tight ? "" : "\n");
     return tight ? `${pad}${open}>${inner}</${node.tag}>` : `${pad}${open}>\n${inner}\n${pad}</${node.tag}>`;
   };
-  return `export function ${componentName(top.name)}() {\n  return (\n${write(top, 2, false)}\n  );\n}\n`;
+  const definitions = reactComponents(doc, top, componentName).map((template) => {
+    const body = write(template.master, 2, false, template);
+    for (const [id, call] of template.calls()) calls.set(id, call);
+    return template.define(body);
+  });
+  const main = `export function ${componentName(top.name)}() {\n  return (\n${write(top, 2, false)}\n  );\n}`;
+  return [main, ...definitions].join("\n\n") + "\n";
 }
 
 export const CANVAS_FILE_FORMAT = "goatcanvas";
@@ -296,5 +328,5 @@ export function parseCanvasFile(text: string): CanvasFileResult {
     ...createDoc(index.name), pages, comments, frames: Object.fromEntries(frames.map((frame) => [frame.id, frame])), nodes: Object.fromEntries(nodes.map((node) => [node.id, node])),
     ...(Object.keys(tokens).length > 0 ? { tokens } : {}),
   });
-  return { doc, errors: [], dropped };
+  return { doc: reconcileComponents(doc), errors: [], dropped };
 }
