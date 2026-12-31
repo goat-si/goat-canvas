@@ -72,6 +72,13 @@ local to the modal and never moves the editor camera or selection.
 A history entry holds the records that one step changed, before and after. Undo is a three-way merge per record and per
 field. A field someone else changed since keeps their value, so undo never removes an agent's edit. `parentId` is authoritative and `children` lists are repaired after a merge.
 
+Studio stores token kinds in the names of ordinary v1 string values. The prefixes are `color-`,
+`spacing-`, `radius-` and `font-`. Existing unprefixed tokens remain usable. A rename rewrites
+references using the token resolver's grammar, including aliases and SVG paint. It settles changed
+layers together to advance frame revisions without creating new instance overrides. History checks
+both names before replaying a rename and refuses to remove a token needed by a newer binding.
+The Code panel's document-wide `@theme` format is local UI state. It leaves the MCP formats unchanged.
+
 ## Untrusted content
 
 Agents, pasted HTML and stored records are all untrusted. `core/html.ts` tokenises text into a plain tree without a DOM.
@@ -83,7 +90,7 @@ SVG IDs and their references are prefixed per artboard when a tree is rendered o
 The offline prototype follows a stricter resource policy than ordinary HTML. `core/prototypeExport.ts`
 walks visible layers in page order, checks tags, attributes and styles, resolves tokens and permits
 only scoped SVG references and embedded raster resources. Link destinations become page-local indexes.
-The file stores artwork in a JSON block with angle brackets escaped at the HTML boundary.
+The file stores artwork in a JSON block with less-than signs escaped at the HTML boundary.
 `core/prototypePlayer.ts` creates inert artwork and positions separate buttons over its links.
 The content security policy permits the fixed player and stylesheet by nonce.
 

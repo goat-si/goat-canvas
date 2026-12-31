@@ -89,12 +89,31 @@ covering the source, the destination and any existing artboard changed by propag
 
 ## Studio controls
 
+Use **한국어** or **EN** in the top bar to change the editor language and the default language for
+starter templates. Choosing a different language in the gallery changes the templates only. These
+preferences stay in this browser. In a sandbox without local storage they last for the current visit.
+
 Open the command palette with ⌘K or Ctrl+K and choose **Import HTML**. The preview lists unsupported classes and
 removed markup. Inline CSS and supported Tailwind utilities become editable layers at the chosen artboard width.
 
 Use the lower-right minimap to pan. Toggle the dot grid from the zoom menu or with ⌘' or Ctrl+'. With a layer or
-artboard selected, the Design panel offers 1×, 2× and 3× PNG and vector SVG exports. The Code tab shows React
-and Tailwind or HTML. SVG represents supported shapes and text. For exact browser styling, use PNG.
+artboard selected, the Design panel offers 1×, 2× and 3× PNG and vector SVG exports. The Code tab shows
+React + Tailwind, HTML and the document's Tailwind theme. SVG represents supported shapes and text.
+For exact browser styling, use PNG.
+
+### Share values with tokens
+
+1. Under **Design → Tokens**, click **+** and choose **Color**, **Spacing**, **Radius** or **Font**.
+   Enter a name and a CSS value, then click **Add**. For example, a color named `brand` with value
+   `#0b6b45` can also be referenced as `$color-brand` in another token.
+2. Select a layer and click a binding such as **Fill**, **Text**, **Border**, **Gap** or **Padding**.
+   Editing the token previews the change across artboards. Press Enter to commit or Escape to cancel.
+   Rename it in place to update references, including those in components, as one undo step. To delete
+   a token, replace its bindings and aliases first.
+3. For a text layer, check **Contrast** for the ratio and AA and AAA results at the rendered text size.
+   Background images, gradients and effects can prevent a reliable reading.
+4. Select **Code → @theme** to copy or save `theme.css` for Tailwind v4. This works with no selection.
+   The `read_code` MCP tool continues to export React + Tailwind and HTML.
 
 ### Reuse a component
 
@@ -126,13 +145,19 @@ Select a flex container and drag a spacing grip to edit padding or the gap. Zoom
 overlap the resize handles. Shift snaps to 8 px increments. Alt mirrors padding to the opposite side.
 Pick a position in the 3 × 3 grid to align the contents.
 
+Select at least three artboards or free layers. **Distribute across** and **Distribute down** equalize
+gaps along one axis. **Auto tidy-up** uses the wider or taller span, centers items across that direction
+and leaves at least 16 px between them. For a single flex row or column, select all its items to space
+them along the flow. Tidy also centers them across the flow. Undo restores the arrangement in one step.
+
 Select a layer, choose an artboard under **Prototype → Link to**, then choose **Instant**, **Fade** or
 **Slide**. **No destination** removes the link. **Present** starts on the selected artboard or the first
 visible one on the page. Choose **Fit** or **100%** to inspect the design at its actual size. Click a blank
 area to flash the links or press **H** to keep them visible. Left and right step through artboards, and
 Escape returns to editing. Press **?** for shortcuts in English and Korean.
 
-To share a walkthrough, select a layer and choose **Export Interactive Prototype (.html)** under **Export**.
+To share a walkthrough, click the download button in Present or select a layer and choose
+**Export Interactive Prototype (.html)** under **Export**.
 Open `prototype.html` in a browser, even offline. The file starts at the first visible artboard on the
 current page. It includes that page's other visible artboards, local links, transitions, arrow navigation
 and link hints. Links to other pages and external websites stay out of the file. A sandboxed host may
