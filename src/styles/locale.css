@@ -14,7 +14,7 @@
 .locale-switch:hover { border-color: var(--ink-3); color: var(--ink); }
 .locale-switch:active { box-shadow: var(--shadow-well); }
 @media (pointer: coarse), (max-width: 420px) {
-  .locale-switch { min-width: 44px; height: 44px; }
+  .locale-switch { min-width: 44px; height: 44px; padding: 0 4px; }
 }
 
 /* Studio typography stays outside the artboards' shadow roots. */

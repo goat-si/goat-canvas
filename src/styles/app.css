@@ -165,6 +165,8 @@ kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; 
   .zoom-value { height: 44px; }
 }
 @media (pointer: coarse) and (max-width: 520px), (max-width: 420px) {
+  .top-bar { gap: 2px; padding: 0 4px; }
+  .top-start, .top-end { gap: 0; }
   .top-bar .icon-button, .zoom-value, .command-field { min-width: 44px; }
   .command-field { padding-inline: 2px; }
 }
