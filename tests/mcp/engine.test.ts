@@ -31,7 +31,7 @@ describe("the eight tools", () => {
     expect(layers).toHaveLength(1);
     expect(layers[0]).toMatchObject({ text: "Choose Team", frameId: "demo-pricing", path: "Pricing card / Card" });
     const read = await call(engine, "read_layers", { id: "demo-pricing", depth: 1 });
-    expect(read.layer.children[0]).toMatchObject({ name: "Card", childCount: 4 });
+    expect(read.layer.children[1]).toMatchObject({ name: "Card", childCount: 4 });
     expect((await call(engine, "read_layers", { id: layers[0].id, format: "html" })).html).toMatch(/^<button type="button" style="/);
     editor.select([layers[0].id]);
     expect((await call(engine, "read_selection")).selection).toEqual([expect.objectContaining({ id: layers[0].id, kind: "layer", frameName: "Pricing card" })]);

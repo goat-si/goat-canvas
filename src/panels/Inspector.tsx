@@ -1,11 +1,10 @@
 import { useMemo, useState } from "react";
-import { ColorField, Field, IconButton, MIXED, Section, Segments, Select } from "../components/controls.tsx";
+import { ColorField, Field, MIXED, Section, Segments, Select } from "../components/controls.tsx";
 import { MONO, SANS } from "../core/baseline.ts";
 import { exportInlineHtml, exportReactTailwind } from "../core/codegen.ts";
 import { isVoidTag } from "../core/sanitizer.ts";
 import type { CanvasDoc, LayerPatchOp, StyleInput } from "../core/types.ts";
 import { copyCode, exportPng } from "../interaction/clipboard.ts";
-import { sendToChat } from "../interaction/chat.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 
 export const PRESETS = [
@@ -94,8 +93,8 @@ export function Inspector() {
   const lengthField = (property: string, label: string, short: string) => (
     <Field label={label} short={short} value={shorten(read(property))} placeholder={now(property)} step={1} parse={length(property)} onCommit={put(property, label)} />
   );
-  const color = (property: string, label: string, name: string) => (
-    <ColorField label={label} value={read(property)} fallback={computed?.getPropertyValue(property)} onPreview={preview(property)} onCommit={put(property, name)} />
+  const color = (property: string, label: string, name: string, inherits = false) => (
+    <ColorField label={label} value={read(property)} fallback={inherits ? computed?.getPropertyValue(property) : undefined} onPreview={preview(property)} onCommit={put(property, name)} />
   );
   const flex = read("display").includes("flex");
   const column = read("flex-direction").startsWith("column");
@@ -131,7 +130,6 @@ export function Inspector() {
     <div className="inspector" key={selection.join()}>
       <header className="inspector-head">
         <div><h2 title={first.name}>{nodes.length === 1 ? first.name : `${nodes.length} layers`}</h2>{nodes.length === 1 && <p>{frame ? "Artboard" : `<${first.tag}>`}</p>}</div>
-        <IconButton icon="send" label="Send to GOAT Chat" onClick={() => void sendToChat(editor)} />
       </header>
 
       <Section title="Layout">
@@ -176,13 +174,13 @@ export function Inspector() {
 
       <Section title="Fill">
         {color("background-color", "Fill", "Fill")}
-        <Field label="Layer opacity" value={read("opacity") === MIXED ? MIXED : read("opacity") ? String(Math.round(Number(read("opacity")) * 100)) : ""} placeholder="100" step={1} parse={(text) => (text === "" ? "" : Number.isFinite(Number.parseFloat(text)) ? String(Math.min(100, Math.max(0, Number.parseFloat(text)))) : null)} onCommit={(value) => set({ opacity: value === "" || value === "100" ? null : String(Number(value) / 100) }, "Opacity")} />
+        <Field label="Opacity" value={read("opacity") === MIXED ? MIXED : read("opacity") ? String(Math.round(Number(read("opacity")) * 100)) : ""} placeholder="100" step={1} parse={(text) => (text === "" ? "" : Number.isFinite(Number.parseFloat(text)) ? String(Math.min(100, Math.max(0, Number.parseFloat(text)))) : null)} onCommit={(value) => set({ opacity: value === "" || value === "100" ? null : String(Number(value) / 100) }, "Opacity")} />
       </Section>
 
       {!drawing && (
         <Section title="Text">
           {isText && nodes.length === 1 && <label className="text-content"><span className="sr-only">Text content</span><textarea key={first.text} defaultValue={first.text} rows={2} spellCheck={false} onBlur={(event) => event.currentTarget.value !== first.text && editor.edit([{ op: "update_text", nodeId: id, text: event.currentTarget.value }], "Edit text")} /></label>}
-          {color("color", "Text color", "Text color")}
+          {color("color", "Text color", "Text color", true)}
           <Select label="Font" value={read("font-family")} options={FONTS} onChange={put("font-family", "Font")} />
           <Select label="Weight" value={read("font-weight")} options={WEIGHTS} onChange={put("font-weight", "Weight")} />
           <div className="grid-2">

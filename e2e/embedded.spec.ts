@@ -98,7 +98,7 @@ test("runs in GOAT's sandbox: an agent's patch shows at once, pulses and is stor
   await expect.poll(() => page.evaluate(() => (window as any).host.cells.get("canvas/frame/demo-pricing").value)).toContain("Agent was here");
   expect(await call(page, "patch_layers", { expectedRev: rev, ops: [{ op: "delete", nodeId: id }] })).toMatchObject({ ok: false, code: "conflict" });
   const shot = await call(page, "screenshot", { id: "demo-pricing" });
-  expect(shot.value).toMatchObject({ width: 420, height: 560, mimeType: "image/png" });
+  expect(shot.value).toMatchObject({ width: 1280, height: 600, mimeType: "image/png" });
 });
 
 test("takes a change that arrives through storage.onChange and points it out", async ({ page }) => {

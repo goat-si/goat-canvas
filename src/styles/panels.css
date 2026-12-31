@@ -3,6 +3,7 @@
 .panel.is-right { grid-area: right; width: 272px; border-left: 0.5px solid var(--line-strong); }
 .panel h2 { font-size: 12px; font-weight: 600; color: var(--ink); }
 .panel-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.panel-body, .tree, .code, .pages ul { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .count { color: var(--ink-3); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .empty { padding: 16px; color: var(--ink-2); }
 .empty .button { margin-top: 10px; }
@@ -66,7 +67,7 @@
 .field input::placeholder { color: var(--ink-3); opacity: 1; }
 .field input:disabled { opacity: 0.5; }
 .field.is-invalid input { border-color: var(--danger); outline: 1px solid var(--danger); }
-.field-label { flex: 0 0 76px; color: var(--ink-2); }
+.field-label { flex: 0 0 62px; color: var(--ink-2); }
 .field:has(> .field-short) { position: relative; }
 .field-short { position: absolute; left: 8px; color: var(--ink-3); font-size: 12px; pointer-events: none; }
 .field-short + input { padding-left: calc(8px + var(--short, 1.6em)); text-align: right; }
@@ -75,7 +76,7 @@
 
 .segments-row { display: flex; align-items: center; }
 .segments { flex: 1; display: flex; gap: 1px; min-width: 0; padding: 2px; border-radius: 7px; background: var(--well); box-shadow: var(--shadow-well), 0 0 0 0.5px var(--line); }
-.segments button { flex: 1; min-width: 0; height: 24px; padding: 0 4px; border: 0; border-radius: 5px; background: transparent; color: var(--ink-2); font-size: 12px; }
+.segments button { flex: 1 1 auto; min-width: 0; height: 24px; padding: 0 5px; border: 0; border-radius: 5px; background: transparent; color: var(--ink-2); font-size: 12px; }
 .segments button:hover { color: var(--ink); }
 .segments button[aria-pressed="true"] { background: var(--raised); box-shadow: var(--shadow-key), 0 0 0 0.5px var(--line-strong); color: var(--ink); font-weight: 550; }
 
@@ -83,7 +84,6 @@
 .swatch { position: relative; width: 28px; height: 28px; border-radius: var(--radius); overflow: hidden; box-shadow: inset 0 0 0 0.5px var(--line-strong); background: linear-gradient(var(--swatch), var(--swatch)), repeating-conic-gradient(#c8cacd 0 25%, #fff 0 50%) 0 0 / 10px 10px; }
 .swatch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
 .swatch:focus-within { outline: 2px solid var(--select); outline-offset: 1px; }
-.color-field .field-short:has(span:empty) { display: none; }
 .color-field .field:nth-child(2) input { padding-left: 8px; text-align: left; font-family: var(--mono); font-size: 12px; }
 .color-field .field:nth-child(3) .field-short { left: auto; right: 8px; }
 .color-field .field:nth-child(3) input { padding: 0 22px 0 6px; }

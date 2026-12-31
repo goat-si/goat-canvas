@@ -79,7 +79,7 @@ export class CanvasView {
   private view() {
     return { width: this.viewport.clientWidth, height: this.viewport.clientHeight };
   }
-  private readonly insets = { top: 72, right: 48, bottom: 88, left: 48 };
+  private readonly insets = { top: 56, right: 40, bottom: 128, left: 40 };
 
   fitPage(animate = false): void {
     const bounds = unionRects(this.pageRects());

@@ -35,7 +35,7 @@ const change = (kind: string, title: string, source: string, last = false) =>
   ]);
 
 function hero(): LayerTreeInput {
-  return el("section", "SaaS hero", { left: 0, top: 0, width: 1280, height: 860, background: "#ffffff", color: INK, ...stack(0) }, [
+  return el("section", "SaaS hero", { left: 0, top: 0, width: 1280, height: 800, background: "#ffffff", color: INK, ...stack(0) }, [
     el("header", "Top bar", row(32, { padding: "0 56px", height: 72, "border-bottom": `1px solid ${LINE}` }), [
       logo(),
       el("nav", "Links", row(28, { flex: 1, "padding-left": 24, "font-size": 15, color: MUTED }), [
@@ -77,10 +77,14 @@ const included = (text: string) =>
   ]);
 
 function pricing(): LayerTreeInput {
-  return el("section", "Pricing card", { left: 1360, top: 0, width: 420, height: 560, background: SOFT, color: INK, ...stack(0, { "justify-content": "center" }), padding: 32 }, [
-    el("div", "Card", stack(20, { background: "#ffffff", border: `1px solid ${LINE}`, "border-radius": 16, padding: 28, "box-shadow": "0 1px 2px rgba(21, 24, 28, 0.06)" }), [
+  return el("section", "Pricing card", { left: 0, top: 940, width: 1280, height: 600, background: SOFT, color: INK, ...row(96), padding: "0 56px" }, [
+    el("div", "Pricing pitch", stack(16, { flex: 1 }), [
+      el("h2", "Pricing headline", { "font-size": 48, "font-weight": 680, "line-height": 1.08, "letter-spacing": "-0.03em", "max-width": 560 }, "Pay for the people who write, not for the ones who read"),
+      el("p", "Pricing lead", { "font-size": 19, color: MUTED, "max-width": 480 }, "Everyone in your company can follow a draft and comment on it. Only editors need a seat."),
+    ]),
+    el("div", "Card", stack(20, { width: 420, "flex-shrink": 0, background: "#ffffff", border: `1px solid ${LINE}`, "border-radius": 16, padding: 32, "box-shadow": "0 1px 2px rgba(21, 24, 28, 0.06)" }), [
       el("div", "Plan", stack(6), [
-        el("h2", "Plan name", { "font-size": 20, "font-weight": 650 }, "Team"),
+        el("h3", "Plan name", { "font-size": 20, "font-weight": 650 }, "Team"),
         el("p", "Plan summary", { "font-size": 15, color: MUTED }, "For one product and the people who ship it."),
       ]),
       el("div", "Price", row(8, { "align-items": "baseline" }), [
@@ -102,11 +106,11 @@ const update = (title: string, body: string) =>
   ]);
 
 function mobile(): LayerTreeInput {
-  return el("section", "Mobile review", { left: 1860, top: 0, width: 390, height: 844, background: "#ffffff", color: INK, ...stack(0) }, [
+  return el("section", "Mobile review", { left: 1360, top: 0, width: 390, height: 844, background: "#ffffff", color: INK, ...stack(0) }, [
     el("header", "App bar", row(12, { padding: "20px 20px 12px" }), [logo()]),
     el("div", "Content", stack(4, { flex: 1, padding: "16px 20px" }), [
       el("p", "Status", { "font-size": 15, "font-weight": 600, color: GREEN }, "Ready for you to review"),
-      el("h1", "Release title", { "font-size": 32, "font-weight": 680, "line-height": 1.12, "letter-spacing": "-0.025em" }, "What is new in version 4.2"),
+      el("h1", "Release title", { "font-size": 32, "font-weight": 680, "line-height": 1.12, "letter-spacing": "-0.025em" }, "What is new in 4.2"),
       el("div", "Updates", stack(0, { "margin-top": 12, "border-top": `1px solid ${LINE}` }), [
         update("Invite teammates from the project page", "Open a project, choose Share and add an email address."),
         update("Exports keep your order", "CSV and PDF files now follow the order you see in the table."),

@@ -93,7 +93,7 @@ test("makes a PNG at 1x and 2x with the real picture in it", async ({ page }) =>
     const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Save PNG" }).click()]);
     expect(download.suggestedFilename()).toBe(scale === 1 ? "pricing-card.png" : "pricing-card@2x.png");
     const data = await readFile(await download.path());
-    expect([data.readUInt32BE(16), data.readUInt32BE(20)]).toEqual([420 * scale, 560 * scale]);
+    expect([data.readUInt32BE(16), data.readUInt32BE(20)]).toEqual([1280 * scale, 600 * scale]);
   }
   const button = await find(page, "Choose Team", "button");
   const shot = await tool(page, "screenshot", { id: button.id, scale: 2 });

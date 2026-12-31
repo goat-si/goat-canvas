@@ -44,9 +44,9 @@ export function Field({ label, short, value, placeholder, disabled, parse = (tex
   };
   return (
     <div className={`field${invalid ? " is-invalid" : ""}`}>
-      <label htmlFor={id} className={short ? "field-short" : "field-label"} title={label}>
-        <span aria-hidden={short ? true : undefined}>{short ?? label}</span>
-        {short && <span className="sr-only">{label}</span>}
+      <label htmlFor={id} className={short === undefined ? "field-label" : "field-short"} title={label}>
+        <span aria-hidden={short === undefined ? undefined : true}>{short ?? label}</span>
+        {short !== undefined && <span className="sr-only">{label}</span>}
       </label>
       <input
         id={id} type="text" value={shown} disabled={disabled} spellCheck={false} autoComplete="off" aria-invalid={invalid || undefined}
@@ -140,7 +140,7 @@ export function ColorField({ label, value, fallback, onPreview, onCommit }: {
         <input ref={picker} type="color" aria-label={`${label} picker`} value={color?.hex ?? "#000000"} onChange={(event) => onPreview(formatColor({ hex: event.target.value, alpha: latest.current.alpha }))} />
       </span>
       <Field
-        label={`${label} value`} short="" value={value === MIXED ? MIXED : value ? (color ? color.hex : value) : ""} placeholder={value ? undefined : "None"}
+        label={`${label} value`} short="" value={value === MIXED ? MIXED : value ? (color ? color.hex : value) : ""} placeholder={fallback === undefined ? "None" : "Inherited"}
         parse={(text) => {
           if (text === "") return "";
           const typed = parseColor(/^[0-9a-f]{3,8}$/i.test(text) ? `#${text}` : text);
