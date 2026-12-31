@@ -65,7 +65,7 @@ describe("the stdio server, driven by the official MCP client", () => {
 
 describe("manifests", () => {
   it("describe exactly the tools that exist, within the limits of the contract", () => {
-    expect(manifest.mcp.tools).toEqual(TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })));
+    expect(manifest.mcp.tools).toEqual(TOOLS.map(({ name, description, readOnly, inputSchema }) => ({ name, description, readOnly, inputSchema })));
     for (const app of [manifest, level2]) {
       expect(app).toMatchObject({ schemaVersion: 1, mcp: { namespace: `app.${app.slug}` } });
       expect(app.id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
@@ -73,7 +73,7 @@ describe("manifests", () => {
       expect(app.ui.slots).toContain(app.ui.defaultSlot);
       expect(Object.keys(app.permissions).sort()).toEqual(["bots", "composerChip", "externalAcp", "localAgent", "network", "storage"]);
     }
-    expect(manifest).toMatchObject({ level: 1, runtime: { entry: "dist/index.html", bundleMaxBytes: 33554432, wasm: false } });
+    expect(manifest).toMatchObject({ level: 1, minGoatVersion: "0.1.5", runtime: { entry: "dist/index.html", bundleMaxBytes: 33554432, wasm: false } });
     expect(level2).toMatchObject({ level: 2, runtime: { sidecar: { command: expect.stringMatching(/^[\w.-]+$/), args: expect.any(Array), idleTimeoutSecs: expect.any(Number) } } });
   });
 });

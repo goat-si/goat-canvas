@@ -13,6 +13,8 @@ export interface StoredValue {
 export interface WriteOptions {
   /** The revision this write is based on. 0 means that the key must not exist yet. */
   readonly expectedRev?: number;
+  /** Ask the host to automatically save the losing payload under `conflict/<key>/<ms>` on conflict (HTTP 409). */
+  readonly keepConflict?: boolean;
 }
 
 export interface CanvasStorage {
@@ -33,11 +35,28 @@ export interface CanvasStorage {
 
 export const conflictError = () => new Error("conflict");
 
+const VALID_CONFLICT_KEY = /^conflict\/[^\u0000-\u001f\\]+\/\d+$/;
+
+export function conflictCopyKeyOf(error: unknown): string | null {
+  if (typeof error === "object" && error !== null) {
+    const candidate = (error as { conflictKey?: unknown; copyKey?: unknown }).conflictKey
+      ?? (error as { conflictKey?: unknown; copyKey?: unknown }).copyKey;
+    if (typeof candidate === "string" && VALID_CONFLICT_KEY.test(candidate) && !candidate.includes("..")) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 export function errorCode(error: unknown): string {
   if (typeof error === "object" && error !== null) {
-    const { code, message } = error as { code?: unknown; message?: unknown };
+    const { code, status, message } = error as { code?: unknown; status?: unknown; message?: unknown };
+    if (status === 409 || code === "HTTP_409" || code === "conflict") return "conflict";
     if (typeof code === "string" && code) return code;
-    if (typeof message === "string" && message) return message;
+    if (typeof message === "string" && message) {
+      if (/\b409\b/.test(message) && /conflict/i.test(message)) return "conflict";
+      return message;
+    }
   }
   return "storage_failed";
 }

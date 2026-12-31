@@ -30,7 +30,12 @@ export async function answer(engine: McpEngine, request: RpcRequest): Promise<Rp
     case "ping":
       return reply({});
     case "tools/list":
-      return reply({ tools: engine.tools });
+      return reply({
+        tools: engine.tools.map((tool) => ({
+          ...tool,
+          annotations: { readOnlyHint: tool.readOnly },
+        })),
+      });
     case "tools/call": {
       const name = request.params?.name;
       return typeof name === "string" ? reply(await callForMcp(engine, name, request.params?.arguments)) : fail(-32602, "name is missing");

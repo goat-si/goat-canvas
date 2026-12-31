@@ -1,0 +1,304 @@
+import { repairTree } from "../core/history.ts";
+import { createId, isId } from "../core/ids.ts";
+import { createDoc } from "../core/pages.ts";
+import { CONFLICT_PREFIX, FRAME_PREFIX, parseFrame } from "../core/records.ts";
+import type { ArtboardFrame, CanvasDoc, LayerNode } from "../core/types.ts";
+import { type CanvasStorage, conflictCopyKeyOf, errorCode, type WriteOptions } from "./types.ts";
+
+export interface ConflictCopyInfo {
+  readonly copyKey: string;
+  readonly sourceKey: string;
+  readonly frameId: string | null;
+  readonly timestamp: number;
+  readonly name: string | null;
+}
+
+export interface RestoreConflictOptions {
+  /** Place restored copy side-by-side (default, non-destructive) or replace the frame in place. */
+  readonly mode?: "side-by-side" | "replace";
+  /** Delete the conflict copy after restoring it (default: true). */
+  readonly dismiss?: boolean;
+  /** Optional suffix for side-by-side restored artboard name. Default: " (your version)". */
+  readonly nameSuffix?: string;
+}
+
+export interface RestoreConflictResult {
+  readonly doc: CanvasDoc;
+  readonly frameId: string;
+  readonly copyKey: string;
+  readonly dismissed: boolean;
+}
+
+const MAX_OFFLINE_QUEUE = 64;
+
+function assertConflictKey(copyKey: string): void {
+  if (
+    copyKey.includes("..")
+    || copyKey.includes("\\")
+    || /[\u0000-\u001f]/.test(copyKey)
+    || parseConflictKey(copyKey) === null
+  ) {
+    throw new Error("invalid_conflict_key");
+  }
+}
+
+/** Parses `conflict/<sourceKey>/<ms>` into structured metadata, or null if malformed. */
+export function parseConflictKey(copyKey: string): Omit<ConflictCopyInfo, "name"> | null {
+  if (!copyKey.startsWith(CONFLICT_PREFIX)) return null;
+  const rest = copyKey.slice(CONFLICT_PREFIX.length);
+  const slash = rest.lastIndexOf("/");
+  if (slash <= 0 || slash === rest.length - 1) return null;
+  const sourceKey = rest.slice(0, slash);
+  const rawStamp = rest.slice(slash + 1);
+  if (!/^\d+$/.test(rawStamp)) return null;
+  const timestamp = Number(rawStamp);
+  if (!Number.isSafeInteger(timestamp)) return null;
+  const frameId = sourceKey.startsWith(FRAME_PREFIX) ? sourceKey.slice(FRAME_PREFIX.length) : null;
+  return { copyKey, sourceKey, frameId: frameId && isId(frameId) ? frameId : null, timestamp };
+}
+
+/** Lists stored conflict copies newest-first, optionally filtered to one artboard frameId. */
+export async function listConflictCopies(storage: CanvasStorage, frameId?: string): Promise<ConflictCopyInfo[]> {
+  const prefix = frameId ? `${CONFLICT_PREFIX}${FRAME_PREFIX}${frameId}/` : CONFLICT_PREFIX;
+  const keys = await storage.keys(prefix);
+  const parsed = keys
+    .map((key) => parseConflictKey(key))
+    .filter((entry): entry is Omit<ConflictCopyInfo, "name"> => entry !== null && (!frameId || entry.frameId === frameId))
+    .sort((a, b) => b.timestamp - a.timestamp);
+  return Promise.all(parsed.map(async (entry) => {
+    let name: string | null = null;
+    if (entry.frameId) {
+      try {
+        const stored = await storage.getWithRev(entry.copyKey);
+        const frame = stored ? parseFrame(stored.value) : null;
+        name = frame ? (frame.nodes[frame.frame.id]?.name ?? null) : null;
+      } catch {
+        name = null;
+      }
+    }
+    return { ...entry, name };
+  }));
+}
+
+/** Restores a conflict copy into `doc` (side-by-side by default so neither version is lost) and optionally dismisses the copy. */
+export async function restoreConflictCopy(
+  storage: CanvasStorage,
+  doc: CanvasDoc,
+  copyKey: string,
+  options: RestoreConflictOptions = {},
+): Promise<RestoreConflictResult> {
+  assertConflictKey(copyKey);
+  const stored = await storage.getWithRev(copyKey);
+  const parsed = stored ? parseFrame(stored.value) : null;
+  if (!parsed) throw new Error("conflict_copy_unreadable");
+
+  const mode = options.mode ?? "side-by-side";
+  const pageId = doc.pages.some((page) => page.id === parsed.frame.pageId)
+    ? parsed.frame.pageId
+    : (doc.pages[0]?.id ?? createDoc().pages[0]!.id);
+
+  let nextDoc: CanvasDoc;
+  let restoredFrameId: string;
+
+  if (mode === "replace" && doc.frames[parsed.frame.id]) {
+    restoredFrameId = parsed.frame.id;
+    const existing = doc.frames[restoredFrameId]!;
+    const nextNodes: Record<string, LayerNode> = { ...doc.nodes };
+    // Remove old subtree nodes belonging exclusively to this frame.
+    const queue = [restoredFrameId];
+    while (queue.length > 0) {
+      const current = queue.pop()!;
+      const node = nextNodes[current];
+      if (!node) continue;
+      for (const child of node.children) queue.push(child);
+      delete nextNodes[current];
+    }
+    // Remap any non-root ID that now collides with another artboard/node so unrelated frames are never corrupted.
+    const idMap = new Map<string, string>();
+    const used = new Set<string>([...Object.keys(nextNodes), ...Object.keys(doc.frames), ...Object.keys(parsed.nodes)]);
+    for (const id of Object.keys(parsed.nodes)) {
+      if (id === restoredFrameId) {
+        idMap.set(id, id);
+      } else if (nextNodes[id] || doc.frames[id]) {
+        let fresh = createId("layer");
+        while (used.has(fresh)) fresh = createId("layer");
+        used.add(fresh);
+        idMap.set(id, fresh);
+      } else {
+        idMap.set(id, id);
+      }
+    }
+    for (const [oldId, node] of Object.entries(parsed.nodes)) {
+      const newId = idMap.get(oldId)!;
+      const isRoot = oldId === restoredFrameId;
+      nextNodes[newId] = {
+        ...node,
+        id: newId,
+        parentId: isRoot ? null : (node.parentId ? (idMap.get(node.parentId) ?? restoredFrameId) : restoredFrameId),
+        children: node.children.map((child) => idMap.get(child)).filter((child): child is string => Boolean(child)),
+      };
+    }
+    const nextFrame: ArtboardFrame = {
+      ...parsed.frame,
+      pageId,
+      rev: Math.max(existing.rev, parsed.frame.rev) + 1,
+    };
+    nextDoc = repairTree({
+      ...doc,
+      frames: { ...doc.frames, [restoredFrameId]: nextFrame },
+      nodes: nextNodes,
+    });
+  } else {
+    // Non-destructive side-by-side clone with fresh non-colliding IDs.
+    const idMap = new Map<string, string>();
+    const allocate = (prefix: string) => {
+      let candidate = createId(prefix);
+      while (doc.nodes[candidate] || doc.frames[candidate] || [...idMap.values()].includes(candidate)) {
+        candidate = createId(prefix);
+      }
+      return candidate;
+    };
+    for (const id of Object.keys(parsed.nodes)) {
+      idMap.set(id, allocate(id === parsed.frame.id ? "frame" : "layer"));
+    }
+    restoredFrameId = idMap.get(parsed.frame.id)!;
+    const existing = doc.frames[parsed.frame.id];
+    const suffix = options.nameSuffix ?? " (your version)";
+    const nextNodes: Record<string, LayerNode> = { ...doc.nodes };
+    for (const [oldId, node] of Object.entries(parsed.nodes)) {
+      const newId = idMap.get(oldId)!;
+      const isRoot = oldId === parsed.frame.id;
+      nextNodes[newId] = {
+        ...node,
+        id: newId,
+        name: isRoot ? `${node.name}${suffix}` : node.name,
+        parentId: isRoot ? null : (node.parentId ? (idMap.get(node.parentId) ?? restoredFrameId) : restoredFrameId),
+        children: node.children.map((child) => idMap.get(child)).filter((child): child is string => Boolean(child)),
+      };
+    }
+    const nextFrame: ArtboardFrame = {
+      ...parsed.frame,
+      id: restoredFrameId,
+      pageId,
+      x: existing ? existing.x : parsed.frame.x,
+      y: existing ? existing.y + existing.height + 80 : parsed.frame.y,
+      rev: 1,
+    };
+    const pages = doc.pages.map((page) =>
+      page.id === pageId ? { ...page, frameIds: [...page.frameIds, restoredFrameId] } : page,
+    );
+    nextDoc = repairTree({
+      ...doc,
+      pages,
+      frames: { ...doc.frames, [restoredFrameId]: nextFrame },
+      nodes: nextNodes,
+    });
+  }
+
+  let dismissed = false;
+  if (options.dismiss !== false) {
+    dismissed = await dismissConflictCopy(storage, copyKey);
+  }
+  return { doc: nextDoc, frameId: restoredFrameId, copyKey, dismissed };
+}
+
+/** Permanently deletes a single conflict copy key (`conflict/...`). Refuses non-conflict keys. */
+export async function dismissConflictCopy(storage: CanvasStorage, copyKey: string): Promise<boolean> {
+  assertConflictKey(copyKey);
+  return storage.delete(copyKey);
+}
+
+export interface QueuedWrite {
+  readonly key: string;
+  readonly value: string | null;
+  readonly expectedRev?: number;
+  readonly keepConflict?: boolean;
+  readonly queuedAt: number;
+}
+
+export interface ReplayOutcome {
+  readonly applied: number;
+  readonly conflicts: readonly { readonly key: string; readonly conflictKey: string | null }[];
+  readonly failed: readonly { readonly key: string; readonly code: string }[];
+  readonly remaining: number;
+}
+
+/**
+ * Bounded, key-coalescing offline write queue. Keeps the newest pending write per key up to `maxEntries`
+ * (default 64) and replays them in FIFO order with optimistic `expectedRev` + `keepConflict: true`.
+ */
+export class OfflineWriteQueue {
+  readonly maxEntries: number;
+  private readonly entries = new Map<string, QueuedWrite>();
+  private evictedCount = 0;
+
+  constructor(maxEntries = MAX_OFFLINE_QUEUE) {
+    if (!Number.isInteger(maxEntries) || maxEntries < 1) throw new Error("invalid_max_entries");
+    this.maxEntries = maxEntries;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get evicted(): number {
+    return this.evictedCount;
+  }
+
+  pendingKeys(): string[] {
+    return [...this.entries.keys()];
+  }
+
+  enqueue(key: string, value: string | null, options?: WriteOptions): void {
+    const existing = this.entries.get(key);
+    if (existing) {
+      // Preserve earliest expectedRev if caller omitted it on coalesced follow-up, else use newest.
+      const expectedRev = options?.expectedRev ?? existing.expectedRev;
+      const keepConflict = options?.keepConflict ?? existing.keepConflict ?? (expectedRev !== undefined);
+      this.entries.delete(key);
+      this.entries.set(key, { key, value, ...(expectedRev !== undefined ? { expectedRev } : {}), keepConflict, queuedAt: Date.now() });
+      return;
+    }
+    if (this.entries.size >= this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest !== undefined) {
+        this.entries.delete(oldest);
+        this.evictedCount += 1;
+      }
+    }
+    const expectedRev = options?.expectedRev;
+    const keepConflict = options?.keepConflict ?? (expectedRev !== undefined);
+    this.entries.set(key, { key, value, ...(expectedRev !== undefined ? { expectedRev } : {}), keepConflict, queuedAt: Date.now() });
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  async replay(storage: CanvasStorage): Promise<ReplayOutcome> {
+    let applied = 0;
+    const conflicts: { key: string; conflictKey: string | null }[] = [];
+    const failed: { key: string; code: string }[] = [];
+    for (const [key, item] of [...this.entries]) {
+      const options: WriteOptions | undefined = item.expectedRev === undefined
+        ? undefined
+        : { expectedRev: item.expectedRev, keepConflict: item.keepConflict ?? true };
+      try {
+        if (item.value === null) await storage.delete(key, options);
+        else await storage.set(key, item.value, options);
+        if (this.entries.get(key) === item) this.entries.delete(key);
+        applied += 1;
+      } catch (error) {
+        const code = errorCode(error);
+        if (code === "conflict") {
+          const conflictKey = conflictCopyKeyOf(error);
+          if (this.entries.get(key) === item) this.entries.delete(key);
+          conflicts.push({ key, conflictKey });
+        } else {
+          failed.push({ key, code });
+        }
+      }
+    }
+    return { applied, conflicts, failed, remaining: this.entries.size };
+  }
+}

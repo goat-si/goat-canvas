@@ -1,78 +1,128 @@
 # GOAT Canvas
 
-A design canvas whose artboards are real HTML and CSS. It runs in any browser, and inside GOAT it is the first official app
-of the GOAT Apps Platform. MIT licensed and written from scratch.
+Clean-room MIT HTML/CSS visual UI design canvas — runs standalone in any modern browser or inside **GOAT** (`minGoatVersion: 0.1.5`) as a Level 1 sandboxed app with optimistic revision sync, composer chips, and Everywhere ACP/MCP tools.
 
-- **What you draw is what you ship.** Each artboard is a real page in its own shadow root. Copy it as React + Tailwind or HTML.
-- **People and agents edit the same canvas.** Eight tools let an agent read, change and look at a design. What it changed lights up.
-- **Two writers never lose work.** Undo keeps the other side's edits. If two people change one artboard at once, both versions stay.
+- **Real HTML & CSS artboards.** Every artboard renders inside its own Shadow DOM root and exports cleanly to React + Tailwind or inline-CSS HTML.
+- **People and agents edit together.** Eight typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, screenshot (`1x`/`2x`/`3x`), export code, and comment live with visual pulse feedback.
+- **Zero lost writes.** Optimistic revisioning (`expectedRev`, `0` on first create) with `keepConflict: true` preserves competing HTTP 409 writes under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
+- **Zero network, single-file bundle.** `vite build` inlines all JS/CSS into a single `dist/index.html` (< 2 MiB, well under GOAT's 32 MiB cap) that runs under strict CSP (`default-src 'none'`).
 
-## Start
+---
+
+## Standalone Quickstart
+
+Requirements: **Node.js >= 22.18** and **pnpm**.
 
 ```sh
 pnpm install
-pnpm dev            # open the printed address
+pnpm dev            # start local dev server
 ```
 
-| Command | What it does |
+| Command | Purpose |
 |---|---|
-| `pnpm typecheck` | TypeScript |
-| `pnpm test` | Unit tests: patch engine, sanitizer, undo, export, storage, tools |
-| `pnpm build` | Writes `dist/index.html`, one file that holds everything |
-| `pnpm test:e2e` | Builds, then drives the built page in Chromium. First time: `pnpm exec playwright install chromium` |
+| `pnpm typecheck` | Strict TypeScript verification (`tsc --noEmit`) |
+| `pnpm test` | Unit tests: core patch/sanitizer/codegen, storage & conflict recovery, MCP engine, stdio JSON-RPC integration, and bundle freshness |
+| `pnpm build` | Builds single-file `dist/index.html` |
+| `pnpm test:e2e` | Builds and runs Playwright Chromium E2E matrix (first run: `pnpm exec playwright install chromium`). Supports `PLAYWRIGHT_PORT=<port>` |
+| `pnpm mcp -- --doc design.json --demo` | Starts the standalone stdio MCP server against a local canvas file |
 
-`dist/index.html` is committed, because GOAT installs an app from a commit and does not build it. Run `pnpm build` before you
-commit a change to `src/`. `pnpm test` fails when the two do not match.
+> `dist/index.html` is committed because GOAT installs Level 1 apps directly from a pinned Git commit without executing a build step. Always run `pnpm build` before committing `src/` changes (`tests/bundle.test.ts` enforces exact parity).
 
-## On the canvas
+---
+
+## 1-Click GOAT Import (SHA-Pinned)
+
+GOAT Apps v1 (`goat-app.json`) installs directly from GitHub pinned to an exact 40-character commit SHA (`INV-03`). Code and manifest come from GitHub; all design documents stay strictly local in GOAT Host KV storage (`INV-02`, `permissions.network: false`).
+
+1. Open **GOAT** (`v0.1.5+`) → **Apps** → **Import from GitHub**.
+2. Enter repository `goat-si/goat-canvas` and pin the desired 40-character commit SHA (or select a release tag resolved to its immutable SHA).
+3. Review the manifest permissions (`storage`, `composerChip`, `localAgent`; `network`, `bots`, and `externalAcp` default OFF) and click **Install**.
+4. Open **GOAT Canvas** from the **Right Dock**, **Rail**, or **Tab** slot.
+
+---
+
+## MCP Tools (`app.goat_canvas.*`)
+
+All eight tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mcp/schemas.ts`, synced 1:1 with `goat-app.json`):
+
+| Tool | `readOnly` | Purpose | Key Arguments |
+|---|---|---|---|
+| `list_frames` | `true` | List pages and artboard frames with geometry and `rev` | `pageId?` (`"all"` for every page) |
+| `read_layers` | `true` | Read a layer subtree (`tree`) or sanitized inline `html` | `id`, `format?` (`"tree"\|"html"`), `depth?` (`0–48`) |
+| `find_layers` | `true` | Search layers by text/name, tag, or frame | `query?`, `tag?`, `frameId?`, `limit?` (`1–200`) |
+| `patch_layers` | `false` | Atomically apply patch ops as one undo step with optimistic `expectedRev` | `ops[]` (`insert`, `update_style`, `update_text`, `update_attrs`, `rename`, `toggle`, `move`, `duplicate`, `delete`), `expectedRev?`, `label?` |
+| `read_selection` | `true` | Read currently selected frame/layer IDs (composer chips) | *(none)* |
+| `screenshot` | `true` | Render PNG data URL of a frame or layer at `1x`, `2x`, or `3x` | `id`, `scale?` (`1\|2\|3`, default `1`) |
+| `read_code` | `true` | Export clean React + Tailwind or inline-CSS HTML | `id`, `format?` (`"react"\|"html"`, default `"react"`) |
+| `comments` | `false` | List, add, reply to, resolve, or reopen canvas comment pins | `action?` (`"list"\|"add"\|"reply"\|"resolve"\|"reopen"`), `id?`, `commentId?`, `body?`, `author?`, `pageId?`, `includeResolved?` |
+
+`patch_layers` is all-or-nothing: any invalid op or stale `expectedRev` applies zero mutations and returns a structured `ToolError` (`invalid_args`, `not_found`, `conflict`, etc.). Successful calls return `{ applied, created, createdIds, changed, dropped, frames, rev, summary }`, where `dropped[]` lists any unsafe HTML/CSS stripped by the sanitizer.
+
+### Agent Access Surfaces
+
+| Surface | Transport |
+|---|---|
+| `window.goat.tools.handle` | GOAT Host live tool relay (`app.goat_canvas.*`, contract 2.3) |
+| `window.__GOAT_APP_MCP__.call(name, args)` | Same-page scripts & E2E verification |
+| `postMessage` JSON-RPC 2.0 (`tools/list`, `tools/call`) | Same-origin window or GOAT parent shell only |
+| `node mcp-server/index.ts --doc design.json` | Stdio MCP server for IDEs & CLI agents (requires Node >= 22.18; Chrome/Chromium/Edge or `CHROME_PATH` for `screenshot`) |
+
+```json
+{
+  "mcpServers": {
+    "goat-canvas": {
+      "command": "node",
+      "args": ["/path/to/goat-canvas/mcp-server/index.ts", "--doc", "/path/to/design.json"]
+    }
+  }
+}
+```
+
+---
+
+## Storage Sync & Conflict Recovery
+
+- **Inside GOAT:** Uses `window.goat.storage` with `getWithRev`, `onChange`, and optimistic `set(key, value, { expectedRev, keepConflict: true })` (including `expectedRev: 0` on first create). On HTTP 409 conflicts, the losing payload is preserved under `conflict/<key>/<ms>`.
+- **Standalone browser:** Uses IndexedDB with identical revision rules and cross-tab `BroadcastChannel` sync (falling back to in-memory storage inside restricted sandboxes).
+- **Conflict & offline helpers (`src/storage/conflicts.ts`):** Provides `listConflictCopies`, `restoreConflictCopy` (non-destructive side-by-side or replace mode), `dismissConflictCopy`, and a bounded key-coalescing `OfflineWriteQueue` for replaying queued offline writes safely.
+
+---
+
+## Clean-Room Architecture
+
+Written 100% from scratch under the MIT license with a strict one-way dependency DAG:
+
+```text
+src/core        Pure document model, sanitizer, patch engine, history, codegen (zero DOM/React)
+   ▲
+src/storage     GOAT bridge v2 adapter, IndexedDB/memory adapters, optimistic sync, conflict/offline recovery
+src/renderer    Shadow DOM artboard renderer, camera controller, SVG-to-PNG snapshotter
+src/mcp         Schema registry, hardened tool engine, JSON-RPC 2.0 handler, GOAT/postMessage bridge
+   ▲
+src/state       Editor store & session wiring
+src/interaction 60fps pointer/drag engine, keyboard shortcuts, clipboard, chat composer chips
+src/components  Top bar, toolbar, overlays, notices, comments
+src/panels      Layers tree, Design inspector, Comments panel
+   ▲
+src/App.tsx     Root layout (Desktop, GOAT Right-Dock narrow, Mobile; Light & Dark themes)
+
+mcp-server/     Standalone Node.js stdio MCP server reusing src/core + src/mcp directly
+```
+
+### Canvas Shortcuts
 
 | Input | Action |
 |---|---|
-| Click, Shift click, drag on empty space | Select one, several, or everything in the rectangle |
-| Double click, or Enter | Edit text in place |
-| Drag | Move a layer to a new place in the flow, or a free layer to a new position |
-| Handles | Resize, change padding (Alt: both sides) and gap |
-| Wheel | A mouse wheel zooms, a trackpad scrolls, pinch or Cmd/Ctrl + wheel zooms. The zoom menu can fix one of them |
-| Space + drag, middle button | Move around |
-| Cmd/Ctrl + Z, Shift + Z, C, X, V, D, A | Undo, redo, copy, cut, paste, duplicate, select siblings |
-| Arrows, Shift + arrows | Nudge by 1 or 10 px. In the flow, swap with the neighbour |
-| Escape | Cancel a drag, or select the parent |
-| V H F R T C | Select, move around, artboard, box, text, comment |
-| Shift + 1, Shift + 2 | Fit all, fit the selection |
-| Cmd/Ctrl + Enter | Send the selection to GOAT Chat. Outside GOAT it is copied as text |
+| `V` `H` `F` `R` `T` `C` | Select, Hand, Artboard, Box, Text, Comment |
+| `Cmd/Ctrl + Z`, `Shift + Z` | Undo / Redo (3-way merge preserves agent edits) |
+| `Cmd/Ctrl + C / X / V / D / A` | Copy, Cut, Paste (sanitized HTML), Duplicate, Select siblings |
+| `Shift + 1` / `Shift + 2` | Fit all artboards / Fit selection |
+| `Arrows` / `Shift + Arrows` | Nudge 1 px / 10 px (or reorder in flow) |
+| `Space + drag` / Middle drag | Pan canvas |
+| `Cmd/Ctrl + Enter` | Attach selection chip to GOAT Chat (or copy summary standalone) |
 
-You can paste HTML. Scripts, event handlers, external addresses and other unsafe parts are removed, and the canvas says which.
+---
 
-## Agents
+## License
 
-| Door | For |
-|---|---|
-| `window.goat.tools.handle` | GOAT agents and bots, on the canvas that is open now ([contract 2.3](docs/M0-CONTRACTS.md)) |
-| `window.__GOAT_APP_MCP__.call(name, args)` | Scripts and tests in the same page |
-| `postMessage` with JSON-RPC 2.0 (`tools/list`, `tools/call`) | The page itself, and GOAT as its parent. Other pages are ignored |
-| `node mcp-server/index.ts --doc design.json` | IDEs and command line agents, on a document file |
-
-```json
-{ "mcpServers": { "goat-canvas": { "command": "node", "args": ["/path/to/goat-canvas/mcp-server/index.ts", "--doc", "/path/to/design.json"] } } }
-```
-
-Tools: `list_frames`, `read_layers`, `find_layers`, `patch_layers`, `read_selection`, `screenshot`, `read_code`, `comments`.
-`patch_layers` applies all of its ops or none, as one undo step. Send the `rev` you read as `expectedRev`: if the artboard has
-changed since, nothing is applied and the answer is `conflict`. The stdio server needs Node 22.18 or later, and an installed
-Chrome, Chromium or Edge for `screenshot`. It works on its own file, not on a canvas that is open in a browser.
-
-## Storage
-
-Inside GOAT, designs are stored through `window.goat.storage`. In a browser tab they are stored in IndexedDB, and open tabs
-follow each other. Nothing is sent over the network.
-
-A write names the revision it is based on (`expectedRev`, `0` for a key that must not exist yet). When someone else was faster,
-the local version is kept under `conflict/<key>/<time>`, the other version is shown, and a notice offers to put yours next to it.
-The newest 20 copies are kept.
-
-## Examples
-
-`examples/openpeach-level2/goat-app.json` shows the manifest of a Level 2 app: a local tool that GOAT runs as an MCP sidecar
-(`lazy_stdio`: started on the first call, stopped when idle).
-
-More: [architecture](docs/ARCHITECTURE.md), [platform contracts](docs/M0-CONTRACTS.md), [license](LICENSE).
+[MIT](LICENSE) · Additional design docs: [Architecture](docs/ARCHITECTURE.md), [Platform Contracts](docs/M0-CONTRACTS.md).

@@ -37,6 +37,7 @@ describe("the eight tools", () => {
     expect((await call(engine, "read_selection")).selection).toEqual([expect.objectContaining({ id: layers[0].id, kind: "layer", frameName: "Pricing card" })]);
     expect((await call(engine, "read_code", { id: "demo-mobile" })).code).toContain("export function MobileReview()");
     expect(await call(engine, "screenshot", { id: "demo-mobile", scale: 2 })).toMatchObject({ mimeType: "image/png", width: 2, scale: 2 });
+    expect(await call(engine, "screenshot", { id: "demo-mobile", scale: 3 })).toMatchObject({ mimeType: "image/png", width: 2, scale: 3 });
   });
 
   it("patches atomically, points out the change, and undoes it in one step", async () => {
@@ -47,6 +48,8 @@ describe("the eight tools", () => {
     expect(answer.rev).toEqual({ "demo-pricing": rev + 1 });
     expect(answer.dropped).toHaveLength(2);
     expect(answer.created).toHaveLength(1);
+    expect(answer.createdIds).toEqual(answer.created);
+    expect(answer.summary).toContain("Applied 2 ops");
     expect(pulses).toEqual([answer.changed]);
     expect(editor.state.history.past).toHaveLength(1);
     editor.undo();
@@ -64,8 +67,11 @@ describe("the eight tools", () => {
     expect(await failure(engine, "comments", { action: "resolve", commentId: "constructor" })).toMatchObject({ code: "not_found" });
     expect(await failure(engine, "patch_layers", { ops: [rename("demo-hero"), { op: "delete", nodeId: "nope" }] })).toMatchObject({ code: "not_found", details: { opIndex: 1 } });
     expect(await failure(engine, "patch_layers", { op: [] })).toMatchObject({ code: "invalid_args" });
+    expect(await failure(engine, "patch_layers", { ops: [] })).toMatchObject({ code: "invalid_args" });
+    expect(await failure(engine, "patch_layers", { ops: [{ op: "rename", nodeId: "demo-hero" }] })).toMatchObject({ code: "invalid_args", details: { opIndex: 0, field: "name" } });
+    expect(await failure(engine, "patch_layers", { expectedRev: -1, ops: [rename("demo-hero")] })).toMatchObject({ code: "invalid_args" });
     expect(await failure(engine, "read_layers", { id: "nope" })).toMatchObject({ code: "not_found" });
-    expect(await failure(engine, "screenshot", { id: "demo-hero", scale: 3 })).toMatchObject({ code: "invalid_args" });
+    expect(await failure(engine, "screenshot", { id: "demo-hero", scale: 4 })).toMatchObject({ code: "invalid_args" });
     expect(await failure(engine, "nope")).toMatchObject({ code: "unknown_tool" });
     expect(editor.state.doc).toBe(before);
     expect(await callForMcp(engine, "read_layers", { id: "nope" })).toMatchObject({ isError: true });
@@ -127,7 +133,7 @@ describe("the bridge", () => {
     await plain.send({ postMessage: vi.fn() }, "https://canvas.example", request);
     expect(plain.parent.postMessage).not.toHaveBeenCalled();
     await plain.send(plain.self, "https://canvas.example", request);
-    expect(plain.self.postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 1, result: { tools: TOOLS } }), "https://canvas.example");
+    expect(plain.self.postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 1, result: { tools: TOOLS.map((tool) => ({ ...tool, annotations: { readOnlyHint: tool.readOnly } })) } }), "https://canvas.example");
     const goat = fakeWindow({});
     openBridge(engine, goat.self);
     await goat.send(goat.parent, "goat2://app", { jsonrpc: "2.0", id: "a", method: "tools/call", params: { name: "list_frames" } });
