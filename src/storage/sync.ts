@@ -126,7 +126,15 @@ export class DocSync {
       return;
     }
     this.host.onStatus({ state: "unsaved" });
-    this.schedule(this.storage.saveDelayMs);
+    this.schedule(this.saveDelay());
+  }
+
+  /** Steady work on many artboards is spread over the minute. Else the budget runs out, and then nothing is stored for long. */
+  private saveDelay(): number {
+    const { saveDelayMs, writesPerMinute } = this.storage;
+    if (this.waitForBudget() > 0 || this.writes.length <= writesPerMinute / 4) return saveDelayMs;
+    const perWrite = (this.writes[0]! + 60_000 - Date.now()) / (writesPerMinute - this.writes.length);
+    return Math.max(saveDelayMs, this.pending().length * Math.max(60_000 / writesPerMinute, perWrite));
   }
 
   /** Saves now. Used when the page is about to go away. */

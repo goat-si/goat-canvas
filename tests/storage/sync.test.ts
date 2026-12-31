@@ -6,6 +6,7 @@ import { addPage, createDoc, deletePage, renamePage } from "../../src/core/pages
 import { serializeFrame } from "../../src/core/records.ts";
 import { resolveStyleTokens, resolveTokenValue } from "../../src/core/tokens.ts";
 import type { CanvasDoc, LayerPatchOp } from "../../src/core/types.ts";
+import { goatStorage } from "../../src/storage/goat.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { type ConflictNotice, DocSync, type SaveStatus } from "../../src/storage/sync.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
@@ -411,6 +412,29 @@ describe("DocSync", () => {
     await vi.advanceTimersByTimeAsync(61_000);
     expect(cells.cells.get("canvas/frame/hero")!.value).toContain("Edit 39");
     expect(client.statuses.at(-1)!.state).toBe("saved");
+  });
+
+  it.each([["one artboard", 1], ["six artboards at once", 6]])("stores steady work on %s within 5 seconds and inside its share of the host's 240 writes a minute", async (_what, boards) => {
+    const cells = new MemoryCells();
+    const { writesPerMinute, saveDelayMs } = goatStorage({} as GoatStorage);
+    const client = await new Client(cells, "one", (storage) => ({ ...storage, writesPerMinute, saveDelayMs })).open(sampleDoc());
+    const ids = Array.from({ length: boards }, (_, i) => "board-" + i);
+    client.edit(ids.map((id) => ({ op: "insert", parentId: "page-1", node: { id, tag: "div", name: "0", styles: { width: 300, height: 400 } } })));
+    await vi.advanceTimersByTimeAsync(61_000);
+    const writes = vi.spyOn(client.storage, "set");
+    let worst = 0;
+    let since = 0;
+    for (let tick = 0; tick < 900; tick += 1) {
+      if (tick % 10 === 0) {
+        client.edit(ids.map((nodeId) => ({ op: "rename", nodeId, name: String(tick) })));
+        since ||= Date.now();
+      }
+      await vi.advanceTimersByTimeAsync(100);
+      if (client.statuses.at(-1)!.state === "saved") since = 0;
+      if (since) worst = Math.max(worst, Date.now() - since);
+    }
+    expect(worst).toBeLessThanOrEqual(5000);
+    expect(writes.mock.calls.length).toBeLessThanOrEqual(180);
   });
 
   it("says that an artboard is not saved when it is too large or the host refuses, and recovers", async () => {

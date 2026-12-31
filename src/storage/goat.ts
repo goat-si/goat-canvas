@@ -42,7 +42,8 @@ export function goatStorage(bridge: GoatStorage): CanvasStorage {
     kind: "goat",
     optimistic,
     maxValueBytes: 256 * KIB,
-    writesPerMinute: 24,
+    // The host takes 240 a minute from all windows of the app, so two of them fit.
+    writesPerMinute: 110,
     saveDelayMs: 900,
     async getWithRev(key) {
       if (host.getWithRev) return (await host.getWithRev(key)) ?? null;
