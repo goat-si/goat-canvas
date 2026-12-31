@@ -133,18 +133,61 @@ describe("panels", () => {
     editor.sync.start();
     const start = editor.state.doc;
     editor.patch([{ op: "delete", nodeId: "title" }], "Delete", "agent");
-    vi.spyOn(storage, "set").mockRejectedValueOnce(new Error("quota_exceeded"));
+    const write = storage.set;
+    vi.spyOn(storage, "set").mockImplementationOnce(async (...args) => {
+      await write(...args);
+      throw new Error("storage_timeout");
+    });
     editor.commitText(start, "title", "Unpublished draft");
     await editor.sync.flush();
-    expect(editor.state.drafts[0]).toMatchObject({ error: "quota_exceeded", text: "Unpublished draft" });
+    expect(editor.state.drafts[0]).toMatchObject({ error: "storage_timeout", text: "Unpublished draft" });
     await editor.saveDraft(editor.state.drafts[0]!);
     expect(editor.state.drafts).toHaveLength(0);
+    expect(await storage.keys("conflict/")).toHaveLength(1);
     expect(editor.state.doc.nodes.title).toBeUndefined();
     const notice = editor.state.conflicts[0]!;
     expect((await storage.getWithRev(notice.copyKey))?.value).toContain("Unpublished draft");
     await editor.resolveConflict(notice, "discard");
     expect(await storage.keys("conflict/")).toEqual([]);
     editor.sync.stop();
+  });
+  it("reuses the exact saved restore after reload and keeps the draft across an undo racing cleanup", async () => {
+    const storage = memoryStorage();
+    const key = "conflict/canvas/frame/hero/42";
+    const value = serializeFrame(sampleDoc(), "hero")!;
+    await storage.set(key, value);
+    const load = async () => {
+      const editor = new Editor(sampleDoc());
+      editor.sync = new DocSync(storage, {
+        getDoc: () => editor.state.doc, adopt: (doc, ids) => editor.adopt(doc, ids),
+        onStatus: (status) => editor.set({ status }), onConflict: (notice) => editor.addConflict(notice),
+      });
+      const result = await editor.sync.load();
+      if (!result.empty) editor.load(result.doc);
+      editor.sync.start();
+      await editor.discoverConflicts();
+      return editor;
+    };
+    const first = await load();
+    vi.spyOn(storage, "delete").mockRejectedValueOnce(new Error("storage_timeout"));
+    await first.resolveConflict(first.state.conflicts[0]!, "restore");
+    first.sync!.stop();
+    const next = await load();
+    const remove = storage.delete;
+    await next.resolveConflict(next.state.conflicts[0]!, "restore");
+    expect(Object.keys(next.state.doc.frames)).toHaveLength(3);
+    expect(await storage.getWithRev(key)).toBeNull();
+    const second = "conflict/canvas/frame/hero/43";
+    await storage.set(second, value);
+    await next.discoverConflicts();
+    storage.delete = async (key, options) => {
+      if (key === second) next.undo();
+      return remove(key, options);
+    };
+    await next.resolveConflict(next.state.conflicts[0]!, "restore");
+    expect((await storage.getWithRev(second))?.value).toBe(value);
+    expect(next.state.conflicts).toHaveLength(1);
+    next.sync!.stop();
   });
   it("forgets the cleared panels once another one is opened", () => {
     at(1440);

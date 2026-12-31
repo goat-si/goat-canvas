@@ -28,6 +28,7 @@ export interface ArtboardFrame {
   readonly height: number;
   /** Rises with every content change. Agents send it back as `expectedRev`. */
   readonly rev: number;
+  readonly restoredFrom?: string;
 }
 
 export interface CanvasPage {

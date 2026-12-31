@@ -1,5 +1,7 @@
 import { repairTree } from "../core/history.ts";
 import { createId, isId } from "../core/ids.ts";
+import { cleanName } from "../core/sanitizer.ts";
+import { shallowEqual, subtreeIds } from "../core/tree.ts";
 import { createDoc } from "../core/pages.ts";
 import { CONFLICT_PREFIX, FRAME_PREFIX, parseFrame } from "../core/records.ts";
 import type { ArtboardFrame, CanvasDoc, LayerNode } from "../core/types.ts";
@@ -11,6 +13,7 @@ export interface ConflictCopyInfo {
   readonly frameId: string | null;
   readonly timestamp: number;
   readonly name: string | null;
+  readonly copyRev?: number;
 }
 
 export interface RestoreConflictOptions {
@@ -28,8 +31,10 @@ export interface RestoreConflictResult {
   readonly copyKey: string;
   readonly dismissed: boolean;
   readonly copyRev: number;
+  readonly copyValue: string;
 }
 
+export const COPY_SUFFIX = " (your version)";
 const MAX_OFFLINE_QUEUE = 64;
 
 function assertConflictKey(copyKey: string): void {
@@ -67,17 +72,10 @@ export async function listConflictCopies(storage: CanvasStorage, frameId?: strin
     .filter((entry): entry is Omit<ConflictCopyInfo, "name"> => entry !== null && (!frameId || entry.frameId === frameId))
     .sort((a, b) => b.timestamp - a.timestamp);
   return Promise.all(parsed.map(async (entry) => {
-    let name: string | null = null;
-    if (entry.frameId) {
-      try {
-        const stored = await storage.getWithRev(entry.copyKey);
-        const frame = stored ? parseFrame(stored.value) : null;
-        name = frame?.frame.id === entry.frameId ? frame.nodes[frame.frame.id]?.name ?? null : null;
-      } catch {
-        name = null;
-      }
-    }
-    return { ...entry, name };
+    const stored = entry.frameId ? await storage.getWithRev(entry.copyKey) : null;
+    const frame = stored ? parseFrame(stored.value) : null;
+    const name = frame && frame.frame.id === entry.frameId ? frame.nodes[frame.frame.id]?.name ?? null : null;
+    return { ...entry, name, copyRev: stored?.rev };
   }));
 }
 
@@ -93,6 +91,20 @@ function placeCopy(doc: CanvasDoc, frame: ArtboardFrame, pageId: string) {
   return { left, top };
 }
 
+export function matchesCopy(doc: CanvasDoc, id: string, record: NonNullable<ReturnType<typeof parseFrame>>, suffix: string): boolean {
+  const frame = doc.frames[id]!;
+  if (frame.width !== record.frame.width || frame.height !== record.frame.height) return false;
+  const source = subtreeIds(record.nodes, record.frame.id);
+  const target = subtreeIds(doc.nodes, id);
+  return target.length === source.length && target.every((item, i) => {
+    const a = doc.nodes[item]!;
+    const b = record.nodes[source[i]!]!;
+    return a.tag === b.tag && a.name === (i ? b.name : cleanName(b.name + suffix)) && a.text === b.text
+      && a.locked === b.locked && a.hidden === b.hidden && a.children.length === b.children.length
+      && shallowEqual(a.attrs, b.attrs) && shallowEqual(a.styles, b.styles);
+  });
+}
+
 /** Restores a conflict copy into `doc` (side-by-side by default so neither version is lost) and optionally dismisses the copy. */
 export async function restoreConflictCopy(
   storage: CanvasStorage,
@@ -106,6 +118,9 @@ export async function restoreConflictCopy(
   if (!stored || !parsed || parsed.frame.id !== parseConflictKey(copyKey)?.frameId) throw new Error("conflict_copy_unreadable");
 
   const mode = options.mode ?? "side-by-side";
+  const suffix = options.nameSuffix ?? COPY_SUFFIX;
+  const previous = mode === "side-by-side" && Object.values(doc.frames).find((frame) =>
+    frame.restoredFrom === copyKey && matchesCopy(doc, frame.id, parsed, suffix));
   const pageId = doc.pages.some((page) => page.id === parsed.frame.pageId)
     ? parsed.frame.pageId
     : (doc.pages[0]?.id ?? createDoc().pages[0]!.id);
@@ -113,7 +128,10 @@ export async function restoreConflictCopy(
   let nextDoc: CanvasDoc;
   let restoredFrameId: string;
 
-  if (mode === "replace" && doc.frames[parsed.frame.id]) {
+  if (previous) {
+    restoredFrameId = previous.id;
+    nextDoc = doc;
+  } else if (mode === "replace" && doc.frames[parsed.frame.id]) {
     restoredFrameId = parsed.frame.id;
     const existing = doc.frames[restoredFrameId]!;
     const nextNodes: Record<string, LayerNode> = { ...doc.nodes };
@@ -176,7 +194,6 @@ export async function restoreConflictCopy(
     }
     restoredFrameId = idMap.get(parsed.frame.id)!;
     const { left, top } = placeCopy(doc, parsed.frame, pageId);
-    const suffix = options.nameSuffix ?? " (your version)";
     const nextNodes: Record<string, LayerNode> = { ...doc.nodes };
     for (const [oldId, node] of Object.entries(parsed.nodes)) {
       const newId = idMap.get(oldId)!;
@@ -184,7 +201,7 @@ export async function restoreConflictCopy(
       nextNodes[newId] = {
         ...node,
         id: newId,
-        name: isRoot ? `${node.name}${suffix}` : node.name,
+        name: isRoot ? cleanName(node.name + suffix) : node.name,
         parentId: isRoot ? null : (node.parentId ? (idMap.get(node.parentId) ?? restoredFrameId) : restoredFrameId),
         children: node.children.map((child) => idMap.get(child)).filter((child): child is string => Boolean(child)),
       };
@@ -192,6 +209,7 @@ export async function restoreConflictCopy(
     const nextFrame: ArtboardFrame = {
       ...parsed.frame,
       id: restoredFrameId,
+      restoredFrom: copyKey,
       pageId,
       x: left, y: top,
       rev: 1,
@@ -211,7 +229,7 @@ export async function restoreConflictCopy(
   if (options.dismiss !== false) {
     dismissed = await dismissConflictCopy(storage, copyKey, stored.rev);
   }
-  return { doc: nextDoc, frameId: restoredFrameId, copyKey, copyRev: stored.rev, dismissed };
+  return { doc: nextDoc, frameId: restoredFrameId, copyKey, copyRev: stored.rev, copyValue: stored.value, dismissed };
 }
 
 /** Permanently deletes a single conflict copy key (`conflict/...`). Refuses non-conflict keys. */

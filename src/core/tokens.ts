@@ -10,7 +10,7 @@ export type TokenMap = Readonly<Record<string, string>>;
 const NAME = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
 /** Quoted text and url() come first, so that a dollar sign inside them stays text. */
 const REFERENCE = /"[^"]*"|'[^']*'|url\([^()]*\)|\$([A-Za-z][A-Za-z0-9-]*)/g;
-const MAX_TOKENS = 1000;
+export const MAX_TOKENS = 1000;
 /** How many tokens may refer to one another in a row. */
 const MAX_CHAIN = 100;
 

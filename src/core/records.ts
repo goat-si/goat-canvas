@@ -4,7 +4,7 @@ import { mergeRecord, sanitizeStyles } from "./css.ts";
 import { repairTree } from "./history.ts";
 import { MAX_FRAME, MAX_LAYERS, MIN_FRAME } from "./patch.ts";
 import { cleanName, cleanText, isAllowedTag, isContainerTag, isSvgTag, isVoidTag, sanitizeAttrs } from "./sanitizer.ts";
-import { sanitizeTokens, type TokenMap } from "./tokens.ts";
+import { MAX_TOKENS, sanitizeTokens, type TokenMap } from "./tokens.ts";
 import { sameNode, shallowEqual, subtreeIds } from "./tree.ts";
 import { mergeVersions, parseEdits, sameEdits, splitText } from "./versions.ts";
 import type { ArtboardFrame, CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
@@ -41,7 +41,10 @@ function indexTokens(input: unknown) {
   const tokens = sanitizeTokens(input);
   return Object.keys(tokens).length ? { tokens } : {};
 }
-export const serializeIndex = ({ tokens, ...index }: IndexRecord) => JSON.stringify({ v: 1, ...index, ...indexTokens(tokens) });
+export function serializeIndex({ tokens, ...index }: IndexRecord): string {
+  if (tokens && Object.keys(tokens).length > MAX_TOKENS) throw new Error("too_many_tokens");
+  return JSON.stringify({ v: 1, ...index, ...indexTokens(tokens) });
+}
 export const serializeComment = (comment: CanvasComment) => JSON.stringify({ v: 1, comment });
 
 type Raw = Record<string, unknown>;
@@ -94,9 +97,12 @@ export function parseFrame(text: string, dropped: string[] = []): FrameRecord | 
       delete nodes[node.id];
     }
   }
+  const restoredFrom = typeof raw.frame.restoredFrom === "string" && /^conflict\/canvas\/frame\/[A-Za-z0-9_-]{1,64}\/\d+$/.test(raw.frame.restoredFrom)
+    ? raw.frame.restoredFrom : undefined;
   const frame: ArtboardFrame = {
     id, pageId: raw.frame.pageId, x: number(raw.frame.x, 0), y: number(raw.frame.y, 0), width: size(raw.frame.width, 1440),
     height: size(raw.frame.height, 900), rev: Math.max(0, Math.trunc(number(raw.frame.rev, 0))),
+    ...(restoredFrom ? { restoredFrom } : {}),
   };
   const whole = repairTree({ ...createDoc(), pages: [{ id: frame.pageId, name: "", frameIds: [id] }], frames: { [id]: frame }, nodes });
   return whole.frames[id] ? { frame, nodes: whole.nodes } : null;

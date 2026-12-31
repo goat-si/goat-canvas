@@ -1,3 +1,4 @@
+import { rootIdOf } from "../core/tree.ts";
 import {
   type Camera, type DotGridOptions, dotGridStyle, type Point, type Rect, unionRects, wheelZoomFactor, wheelZooms,
 } from "../renderer/camera.ts";
@@ -132,7 +133,8 @@ export class CanvasView {
   private sync(): void {
     const { doc, pageId, editingId } = this.editor.state;
     if (this.dotGrid !== this.editor.state.dotGrid) this.setDotGrid(this.editor.state.dotGrid);
-    if (this.text.active && (!editingId || !canEditText(doc, editingId) || !doc.pages.find((page) => page.id === pageId)?.frameIds.includes(this.stage.rendererFor(editingId)?.frameId ?? ""))) {
+    if (this.text.active && (!editingId || !canEditText(doc, editingId)
+      || rootIdOf(doc, editingId) !== this.stage.rendererFor(editingId)?.frameId || pageId !== this.pageId)) {
       this.text.finish();
       return this.sync();
     }

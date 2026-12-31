@@ -34,9 +34,11 @@ export class ConflictCopies {
     this.send = send;
   }
 
-  async reuse(id: string, copyKey: string, value: string): Promise<void> {
+  async adopt(id: string, copyKey: string, value: string): Promise<void> {
     if (parseConflictKey(copyKey)?.sourceKey !== id) return;
-    const found = await withTimeout(this.storage.getWithRev(copyKey));
+    // Let the next write confirm the server copy by revision if its first read lost the reply.
+    this.open.set(id, { copyKey, rev: 0, sent: [value, null] });
+    const found = await withTimeout(this.storage.getWithRev(copyKey)).catch(() => null);
     if (found?.value === value) this.open.set(id, { copyKey, rev: found.rev, sent: [value] });
   }
 
@@ -45,6 +47,9 @@ export class ConflictCopies {
   }
   keyOf(id: string): string {
     return this.open.get(id)!.copyKey;
+  }
+  revOf(id: string): number {
+    return this.open.get(id)?.rev ?? 0;
   }
   /** Ends this replacement. The next conflict of the same artboard gets a copy of its own. */
   finish(ids: Iterable<string>): void {
@@ -70,8 +75,13 @@ export class ConflictCopies {
       } catch (error) {
         if (errorCode(error) !== "conflict") throw error;
         const there = await withTimeout(this.storage.getWithRev(copy.copyKey));
-        if (there && before.includes(there.value)) copy.rev = there.rev;
-        else Object.assign(copy, { copyKey: fresh(), rev: 0 });
+        if (there && before.includes(there.value)) {
+          copy.rev = there.rev;
+          if (there.value === value) {
+            copy.sent.push(value);
+            return;
+          }
+        } else Object.assign(copy, { copyKey: fresh(), rev: 0, sent: [] });
       }
     }
   }

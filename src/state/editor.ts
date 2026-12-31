@@ -44,6 +44,7 @@ export interface TextDialog {
 export type Phase = { readonly name: "loading" } | { readonly name: "ready" } | { readonly name: "failed"; readonly detail: string };
 
 interface PendingDraft {
+  readonly ticket: object;
   readonly doc: CanvasDoc;
   readonly id: string;
   readonly text: string;
@@ -86,7 +87,6 @@ export class Editor {
   onPulse: (ids: readonly string[]) => void = () => {};
   sync: DocSync | null = null;
   private readonly recovering = new Set<string>();
-  private readonly restored = new Map<string, { frameId: string; copyRev: number }>();
   private readonly listeners = new Set<() => void>();
   private toastId = 0;
   /** The panels of a wide window, for when a narrow one gets wide again. */
@@ -312,7 +312,7 @@ export class Editor {
       this.edit([{ op: "update_text", nodeId: id, text }], "Edit text");
       return;
     }
-    void this.saveDraft({ doc: start, id, text });
+    void this.saveDraft({ doc: start, id, text, ticket: {} });
   }
 
   async saveDraft(draft: PendingDraft): Promise<void> {
@@ -322,7 +322,7 @@ export class Editor {
       if (!this.sync) throw new Error("Storage is unavailable");
       const result = applyLayerPatches(draft.doc, [{ op: "update_text", nodeId: draft.id, text: draft.text }]);
       if (result.doc.nodes[draft.id]?.text !== draft.text) throw new Error("Copy your text before closing this window");
-      await this.sync.saveDraft(result.doc, draft.id);
+      await this.sync.saveDraft(result.doc, draft.id, draft.ticket);
       this.set({ drafts: this.state.drafts.filter((item) => item !== pending) });
     } catch (error) {
       const failed = { ...draft, error: error instanceof Error ? error.message : "Storage is unavailable" };
@@ -334,33 +334,29 @@ export class Editor {
     if (!this.sync) return;
     try {
       const copies = await withTimeout(listConflictCopies(this.sync.storage));
-      for (const { copyKey, frameId, name } of copies) {
-        if (frameId && name && !this.state.conflicts.some((item) => item.copyKey === copyKey)) this.addConflict({ copyKey, frameId, name });
+      for (const { copyKey, frameId, name, copyRev } of copies) {
+        if (frameId && name && !this.state.conflicts.some((item) => item.copyKey === copyKey)) this.addConflict({ copyKey, frameId, name, copyRev });
       }
     } catch {
       this.toast("Could not check saved copies", { tone: "error", action: { label: "Retry", run: () => void this.discoverConflicts() } });
     }
   }
 
-  async resolveConflict({ copyKey }: ConflictNotice, action: "restore" | "discard"): Promise<void> {
+  async resolveConflict({ copyKey, copyRev }: ConflictNotice, action: "restore" | "discard"): Promise<void> {
     const sync = this.sync;
     if (!sync || this.recovering.has(copyKey) || !this.state.conflicts.some((item) => item.copyKey === copyKey)) return;
     this.recovering.add(copyKey);
     try {
-      let entry = this.restored.get(copyKey);
       if (action === "restore") {
-        if (!entry || !this.state.doc.frames[entry.frameId]) {
-          const before = this.state.doc;
-          const { doc, frameId, copyRev } = await withTimeout(restoreConflictCopy(sync.storage, before, copyKey, { dismiss: false }));
-          if (before !== this.state.doc) throw new Error("The canvas changed. Try again");
-          entry = { frameId, copyRev };
-          this.restored.set(copyKey, entry);
-          this.changePages(doc, "Restore version", { pageId: doc.frames[frameId]!.pageId, selection: [frameId] });
-        }
-        if (!(await sync.confirmRestore(entry.frameId))) throw new Error("The restored artboard has not been saved. The copy is still available");
+        const before = this.state.doc;
+        const result = await withTimeout(restoreConflictCopy(sync.storage, before, copyKey, { dismiss: false }));
+        if (before !== this.state.doc) throw new Error("The canvas changed. Try again");
+        const { doc, frameId } = result;
+        this.changePages(doc, "Restore version", { pageId: doc.frames[frameId]!.pageId, selection: [frameId] });
+        await sync.finishRestore(result);
+      } else {
+        await withTimeout(dismissConflictCopy(sync.storage, copyKey, copyRev));
       }
-      await withTimeout(dismissConflictCopy(sync.storage, copyKey, entry?.copyRev));
-      this.restored.delete(copyKey);
       this.set({ conflicts: this.state.conflicts.filter((item) => item.copyKey !== copyKey) });
     } catch (error) {
       this.toast("The conflict copy was kept", { detail: error instanceof Error ? error.message : undefined, tone: "error" });

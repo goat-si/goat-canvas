@@ -143,28 +143,61 @@ function removeTree(draft: Draft, nodeId: string): void {
   for (const id of subtreeIds(draft.nodes, nodeId)) delete draft.nodes[id];
 }
 
-function applyOp(context: Context, op: LayerPatchOp): void {
+const pageAt = (draft: Draft, id: unknown) => draft.pages.find((item) => item.id === id);
+
+function duplicate(context: Context, op: Extract<LayerPatchOp, { op: "duplicate" }>): void {
   const { draft } = context;
-  const page = (id: unknown) => draft.pages.find((item) => item.id === id);
-  switch (op.op) {
-    case "insert": {
-      const target = page(op.parentId);
-      const parent = target ? null : containerAt(context, op.parentId);
-      const clean = sanitizeInput(op.node, context.dropped);
-      if (clean.length === 0) fail(context, "invalid_op", "nothing is left of the inserted layer after removing disallowed content");
-      clean.forEach((node, offset) => {
-        const index = op.index === undefined ? undefined : op.index + offset;
-        if (target) {
-          context.created.push(insertFrame(context, node, page(target.id)!, index));
-          return;
-        }
-        const id = claimId(context, node.id, "n");
-        plant(context, node, parent!.id, id);
-        setChildren(draft, parent!.id, insertAt(draft.nodes[parent!.id]!.children, id, index));
-        context.created.push(id);
-      });
+
+  const node = nodeAt(context, op.nodeId);
+  const frame = draft.frames[node.id];
+  if (frame) {
+    const target = op.parentId ? pageAt(draft, op.parentId) : pageAt(draft, frame.pageId);
+    if (!target) fail(context, "invalid_target", "an artboard can only be copied to a page");
+    const id = context.newId("f");
+    copyTree(context, node.id, null, id);
+    draft.nodes[id] = { ...draft.nodes[id]!, name: cleanName(`${node.name} copy`) };
+    const place = target.id === frame.pageId ? { x: frame.x + frame.width + FRAME_GAP, y: frame.y } : {};
+    const { restoredFrom: _source, ...artboard } = frame;
+    draft.frames[id] = { ...artboard, ...place, id, pageId: target.id, rev: 0 };
+    const at = target.frameIds.indexOf(frame.id);
+    setPage(draft, target.id, insertAt(target.frameIds, id, at < 0 ? undefined : at + 1));
+    context.created.push(id);
+    return;
+  }
+  const parent = op.parentId ? containerAt(context, op.parentId) : draft.nodes[node.parentId!]!;
+  if (isInside(live(draft), parent.id, node.id)) fail(context, "invalid_target", "a layer cannot be copied into itself");
+  const id = context.newId("n");
+  copyTree(context, node.id, parent.id, id);
+  const at = parent.children.indexOf(node.id);
+  setChildren(draft, parent.id, insertAt(parent.children, id, at < 0 ? undefined : at + 1));
+  context.created.push(id);
+}
+
+function insert(context: Context, op: Extract<LayerPatchOp, { op: "insert" }>): void {
+  const { draft } = context;
+
+  const target = pageAt(draft, op.parentId);
+  const parent = target ? null : containerAt(context, op.parentId);
+  const clean = sanitizeInput(op.node, context.dropped);
+  if (clean.length === 0) fail(context, "invalid_op", "nothing is left of the inserted layer after removing disallowed content");
+  clean.forEach((node, offset) => {
+    const index = op.index === undefined ? undefined : op.index + offset;
+    if (target) {
+      context.created.push(insertFrame(context, node, pageAt(draft, target.id)!, index));
       return;
     }
+    const id = claimId(context, node.id, "n");
+    plant(context, node, parent!.id, id);
+    setChildren(draft, parent!.id, insertAt(draft.nodes[parent!.id]!.children, id, index));
+    context.created.push(id);
+  });
+}
+
+function applyOp(context: Context, op: LayerPatchOp): void {
+  const { draft } = context;
+
+  switch (op.op) {
+    case "insert": return insert(context, op);
     case "update_style": {
       const node = nodeAt(context, op.nodeId);
       if (!op.styles || typeof op.styles !== "object") fail(context, "invalid_op", "styles is missing");
@@ -213,11 +246,11 @@ function applyOp(context: Context, op: LayerPatchOp): void {
     case "move": {
       const node = nodeAt(context, op.nodeId);
       const frame = draft.frames[node.id];
-      const target = page(op.parentId);
+      const target = pageAt(draft, op.parentId);
       if (frame) {
         if (!target) fail(context, "invalid_target", "an artboard can only move to a page");
-        setPage(draft, frame.pageId, page(frame.pageId)?.frameIds.filter((id) => id !== frame.id) ?? []);
-        setPage(draft, target.id, insertAt(page(target.id)!.frameIds, frame.id, op.index));
+        setPage(draft, frame.pageId, pageAt(draft, frame.pageId)?.frameIds.filter((id) => id !== frame.id) ?? []);
+        setPage(draft, target.id, insertAt(pageAt(draft, target.id)!.frameIds, frame.id, op.index));
         draft.frames[frame.id] = { ...frame, pageId: target.id };
         return;
       }
@@ -229,36 +262,12 @@ function applyOp(context: Context, op: LayerPatchOp): void {
       draft.nodes[node.id] = { ...draft.nodes[node.id]!, parentId: parent.id };
       return;
     }
-    case "duplicate": {
-      const node = nodeAt(context, op.nodeId);
-      const frame = draft.frames[node.id];
-      if (frame) {
-        const target = op.parentId ? page(op.parentId) : page(frame.pageId);
-        if (!target) fail(context, "invalid_target", "an artboard can only be copied to a page");
-        const id = context.newId("f");
-        copyTree(context, node.id, null, id);
-        draft.nodes[id] = { ...draft.nodes[id]!, name: cleanName(`${node.name} copy`) };
-        const place = target.id === frame.pageId ? { x: frame.x + frame.width + FRAME_GAP, y: frame.y } : {};
-        draft.frames[id] = { ...frame, ...place, id, pageId: target.id, rev: 0 };
-        const at = target.frameIds.indexOf(frame.id);
-        setPage(draft, target.id, insertAt(target.frameIds, id, at < 0 ? undefined : at + 1));
-        context.created.push(id);
-        return;
-      }
-      const parent = op.parentId ? containerAt(context, op.parentId) : draft.nodes[node.parentId!]!;
-      if (isInside(live(draft), parent.id, node.id)) fail(context, "invalid_target", "a layer cannot be copied into itself");
-      const id = context.newId("n");
-      copyTree(context, node.id, parent.id, id);
-      const at = parent.children.indexOf(node.id);
-      setChildren(draft, parent.id, insertAt(parent.children, id, at < 0 ? undefined : at + 1));
-      context.created.push(id);
-      return;
-    }
+    case "duplicate": return duplicate(context, op);
     case "delete": {
       const node = nodeAt(context, op.nodeId);
       const frame = draft.frames[node.id];
       if (frame) {
-        setPage(draft, frame.pageId, page(frame.pageId)?.frameIds.filter((id) => id !== frame.id) ?? []);
+        setPage(draft, frame.pageId, pageAt(draft, frame.pageId)?.frameIds.filter((id) => id !== frame.id) ?? []);
         delete draft.frames[frame.id];
       } else detach(draft, node);
       removeTree(draft, node.id);

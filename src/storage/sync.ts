@@ -4,10 +4,13 @@ import {
   COMMENT_PREFIX, FRAME_PREFIX, INDEX_KEY, type IndexRecord, mergePageLists, mergeTokens, parseComment, parseFrame, parseIndex,
   serializeComment, serializeFrame, serializeIndex,
 } from "../core/records.ts";
+import { MAX_TOKENS } from "../core/tokens.ts";
 import { rootIdOf, subtreeIds } from "../core/tree.ts";
 import { createAuthor, lostEdits } from "../core/versions.ts";
 import type { CanvasDoc, CanvasPage, LayerNode } from "../core/types.ts";
 import { ConflictCopies, THEIRS, withTimeout } from "./conflictCopies.ts";
+import { completeRestore } from "./restore.ts";
+import type { RestoreConflictResult } from "./conflicts.ts";
 import { type CanvasStorage, conflictCopyKeyOf, errorCode, type StorageChange } from "./types.ts";
 
 export type SaveState = "saved" | "saving" | "unsaved" | "error";
@@ -19,6 +22,7 @@ export interface ConflictNotice {
   readonly frameId: string;
   readonly name: string;
   readonly copyKey: string;
+  readonly copyRev?: number;
 }
 export interface SyncHost {
   getDoc(): CanvasDoc;
@@ -27,12 +31,7 @@ export interface SyncHost {
   onStatus(status: SaveStatus): void;
   onConflict(notice: ConflictNotice): void;
 }
-export interface LoadResult {
-  readonly doc: CanvasDoc;
-  /** True after a successful listing without any record. Only then may a first document be written. */
-  readonly empty: boolean;
-  readonly problems: readonly string[];
-}
+export type LoadResult = Awaited<ReturnType<typeof readDocument>>["result"];
 
 const PROBLEMS: Readonly<Record<string, string>> = {
   value_too_large: "is too large to save. Remove or shrink an image",
@@ -71,6 +70,7 @@ export class DocSync {
   /** The newest change of each key that still has to be looked at. */
   private readonly news = new Map<string, StorageChange>();
   private readonly copies: ConflictCopies;
+  private readonly drafts = new WeakMap<object, ConflictCopies>();
   private readonly author = createAuthor();
   private started = false;
   private stopped = false;
@@ -133,7 +133,7 @@ export class DocSync {
     });
   }
 
-  async saveDraft(doc: CanvasDoc, nodeId: string): Promise<void> {
+  async saveDraft(doc: CanvasDoc, nodeId: string, ticket: object): Promise<void> {
     const frameId = rootIdOf(doc, nodeId);
     const value = frameId && serializeFrame(doc, frameId);
     if (!frameId || !value) throw new Error("Missing artboard");
@@ -142,9 +142,10 @@ export class DocSync {
       if (this.stopped || !this.started) throw new Error("Storage is closed");
       if (byteLength(value) > this.storage.maxValueBytes) throw new Error("The artboard is too large");
       if (this.waitForBudget() > 0) throw new Error("Write limit reached. Try again in a minute");
-      const drafts = new ConflictCopies(this.storage, (copy, data, rev) => this.write(copy, data, rev));
+      const drafts = this.drafts.get(ticket) ?? new ConflictCopies(this.storage, (copy, data, rev) => this.write(copy, data, rev));
+      this.drafts.set(ticket, drafts);
       await drafts.write(key, value);
-      this.host.onConflict({ copyKey: drafts.keyOf(key), frameId, name: this.nameOf(doc, key) });
+      this.host.onConflict({ copyKey: drafts.keyOf(key), copyRev: drafts.revOf(key), frameId, name: this.nameOf(doc, key) });
       await drafts.prune().catch((error) => this.fail(error));
     });
     // The caller retains and reports failed drafts. Later saves must not inherit the rejection.
@@ -152,12 +153,15 @@ export class DocSync {
     return work;
   }
 
-  async confirmRestore(frameId: string): Promise<boolean> {
+  async finishRestore(result: RestoreConflictResult): Promise<void> {
     await this.flush();
-    const doc = this.host.getDoc();
+    const { frameId } = result;
     const slot = this.slots.get(FRAME_PREFIX + frameId);
-    return Boolean(!this.stopped && doc.frames[frameId] && slot?.ref === doc.frames[frameId]
-      && slot.value === serializeFrame(doc, frameId) && this.index?.pages.some((page) => page.frameIds.includes(frameId)));
+    if (this.stopped || !slot?.record || slot.ref !== this.host.getDoc().frames[frameId]
+      || !this.index?.pages.some((page) => page.frameIds.includes(frameId))) {
+      throw new Error("The restored artboard could not be saved. Try again");
+    }
+    await completeRestore(this.storage, result, () => this.host.getDoc());
   }
 
   private enqueue(work: () => Promise<void>): Promise<void> {
@@ -209,6 +213,7 @@ export class DocSync {
 
   private indexNeedsSave(survey: Survey): boolean {
     const { doc } = survey;
+    if (doc.tokens && Object.keys(doc.tokens).length > MAX_TOKENS) return true;
     const next = this.indexFor(doc, survey);
     if (this.index && next.deletedFrames.some((id) => this.index!.deletedAt?.[id] !== next.deletedAt![id])) return true;
     if (this.indexRef?.pages === doc.pages && this.indexRef.name === doc.name && this.indexRef.tokens === doc.tokens) return false;
@@ -218,7 +223,7 @@ export class DocSync {
 
   private dependsOn(key: string, survey: Survey): Refusal["because"][number] {
     const { doc, guests } = survey;
-    return [key, key === INDEX_KEY ? this.valueOf(doc, key, survey) : this.recordOf(doc, key), (guests.get(key) ?? []).map((node) => node.id).join()];
+    return [key, key === INDEX_KEY ? JSON.stringify(this.indexFor(doc, survey)) : this.recordOf(doc, key), (guests.get(key) ?? []).map((node) => node.id).join()];
   }
   private stillRefused({ because }: Refusal, survey: Survey): boolean {
     return because.every(([key, record, guests]) => {
@@ -308,6 +313,10 @@ export class DocSync {
       this.host.onStatus({ state: "saving" });
       const { doc } = survey;
       const ref = this.recordOf(doc, key);
+      if (key === INDEX_KEY && doc.tokens && Object.keys(doc.tokens).length > MAX_TOKENS) {
+        this.refuse(key, survey, "More than 1,000 design tokens. Remove some to save the page list");
+        continue;
+      }
       const value = this.valueOf(doc, key, survey);
       const slot = this.slots.get(key) ?? { rev: 0, value: null, ref: null };
       if (value !== null && byteLength(value) > this.storage.maxValueBytes) {
@@ -320,7 +329,7 @@ export class DocSync {
         const code = errorCode(error);
         if (code === "conflict") {
           const copy = conflictCopyKeyOf(error);
-          if (copy && value && key.startsWith(FRAME_PREFIX)) await this.copies.reuse(key, copy, value);
+          if (copy && value && key.startsWith(FRAME_PREFIX)) await this.copies.adopt(key, copy, value);
           await this.conflict(survey, key, value, ref);
         } else if (code === "value_too_large") this.refuse(key, survey);
         else {
@@ -426,7 +435,7 @@ export class DocSync {
       if (behind.length === 0) {
         if (!allowed()) return [];
         this.apply(built);
-        const notices = [...wanted].filter(([id, value]) => value !== null && !id.endsWith(THEIRS)).map(([key]): ConflictNotice => ({ frameId: key.slice(FRAME_PREFIX.length), name: this.nameOf(doc, key), copyKey: this.copies.keyOf(key) }));
+        const notices = [...wanted].filter(([id, value]) => value !== null && !id.endsWith(THEIRS)).map(([key]): ConflictNotice => ({ frameId: key.slice(FRAME_PREFIX.length), name: this.nameOf(doc, key), copyKey: this.copies.keyOf(key), copyRev: this.copies.revOf(key) }));
         this.copies.finish(wanted.keys());
         for (const notice of notices) this.host.onConflict(notice);
         if (wanted.size > 0) await this.copies.prune();

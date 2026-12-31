@@ -84,6 +84,25 @@ describe("DocSync", () => {
     expect((await new Client(cells, "fresh").open()).doc.tokens).toBeUndefined();
   });
 
+  it("keeps all 1,001 tokens visible and reports a refused merge until the excess is removed", async () => {
+    const cells = new MemoryCells();
+    const base = Object.fromEntries(Array.from({ length: 999 }, (_, i) => ["t" + i, "2px"]));
+    const a = await new Client(cells, "a").open({ ...sampleDoc(), tokens: base });
+    const b = await new Client(cells, "b").open();
+    a.doc = { ...a.doc, tokens: { ...base, one: "1px" } };
+    b.doc = { ...b.doc, tokens: { ...base, two: "2px" } };
+    await a.sync.flush();
+    await b.sync.flush();
+    await settle();
+    expect(Object.keys(b.doc.tokens!)).toHaveLength(1001);
+    expect(b.statuses.at(-1)).toMatchObject({ state: "error", detail: expect.stringContaining("1,000") });
+    const { t0: _removed, ...tokens } = b.doc.tokens!;
+    b.doc = { ...b.doc, tokens };
+    await b.sync.flush();
+    expect(b.statuses.at(-1)).toEqual({ state: "saved" });
+    expect((await new Client(cells, "fresh").open()).doc.tokens).toEqual(tokens);
+  });
+
   it("shows another client's edit, names the changed layers and ignores its own echo", async () => {
     const cells = new MemoryCells();
     const one = await new Client(cells, "one").open(sampleDoc());
@@ -112,7 +131,7 @@ describe("DocSync", () => {
     const [key, cell] = copies(cells)[0]!;
     expect(key).toMatch(/^conflict\/canvas\/frame\/hero\/\d+$/);
     expect(cell.value).toContain("Mine");
-    expect(two.conflicts).toEqual([{ frameId: "hero", name: "Hero", copyKey: key }]);
+    expect(two.conflicts).toEqual([{ frameId: "hero", name: "Hero", copyKey: key, copyRev: cell.rev }]);
     // An agent that read the local rev must not be able to patch the adopted content with it.
     expect(two.doc.frames.hero!.rev).toBeGreaterThan(one.doc.frames.hero!.rev);
   });
