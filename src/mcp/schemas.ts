@@ -5,6 +5,8 @@ export interface Schema {
   readonly properties?: Readonly<Record<string, Schema>>;
   readonly required?: readonly string[];
   readonly items?: Schema;
+  readonly minItems?: number;
+  readonly minLength?: number;
   readonly enum?: readonly (string | number)[];
   readonly minimum?: number;
   readonly maximum?: number;
@@ -14,6 +16,7 @@ export interface Schema {
 export interface ToolDefinition {
   readonly name: string;
   readonly description: string;
+  readonly readOnly: boolean;
   readonly inputSchema: Schema;
 }
 
@@ -23,28 +26,45 @@ const object = (properties: Record<string, Schema>, required: readonly string[] 
 const target = text("Artboard or layer ID");
 
 export const TOOLS: readonly ToolDefinition[] = [
-  { name: "list_frames", description: "List artboard frames on the current or specified page.", inputSchema: object({ pageId: text("Page ID. Default: the open page. Use \"all\" for every page") }) },
   {
-    name: "read_layers", description: "Read the layer tree or sanitized HTML of a frame or layer.",
+    name: "list_frames",
+    description: "List artboard frames on the current or specified page.",
+    readOnly: true,
+    inputSchema: object({ pageId: text("Page ID. Default: the open page. Use \"all\" for every page") }),
+  },
+  {
+    name: "read_layers",
+    description: "Read the layer tree or sanitized HTML of a frame or layer.",
+    readOnly: true,
     inputSchema: object({
-      id: target, format: { type: "string", enum: ["tree", "html"], default: "tree" },
+      id: target,
+      format: { type: "string", enum: ["tree", "html"], default: "tree" },
       depth: { type: "integer", minimum: 0, maximum: 48, default: 8, description: "Levels of child layers in a tree" },
     }, ["id"]),
   },
   {
-    name: "find_layers", description: "Search layers by text, tag, or name across frames.",
+    name: "find_layers",
+    description: "Search layers by text, tag, or name across frames.",
+    readOnly: true,
     inputSchema: object({
-      query: text("Words to find in the name or text, upper and lower case alike"), tag: text("Only this tag, such as button"),
-      frameId: text("Only inside this artboard"), limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+      query: text("Words to find in the name or text, upper and lower case alike"),
+      tag: text("Only this tag, such as button"),
+      frameId: text("Only inside this artboard"),
+      limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
     }),
   },
   {
-    name: "patch_layers", description: "Atomically apply immutable layer patch operations with optimistic expectedRev check.",
+    name: "patch_layers",
+    description: "Atomically apply immutable layer patch operations with optimistic expectedRev check.",
+    readOnly: false,
     inputSchema: object({
       ops: {
-        type: "array", description: "Applied in order as one undo step. If one is invalid, none is applied",
+        type: "array",
+        minItems: 1,
+        description: "Applied in order as one undo step. If one is invalid, none is applied",
         items: {
-          type: "object", required: ["op"],
+          type: "object",
+          required: ["op"],
           properties: {
             op: { type: "string", enum: ["insert", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete"] },
             nodeId: text("Layer or artboard ID. Every op except insert needs it"),
@@ -53,7 +73,10 @@ export const TOOLS: readonly ToolDefinition[] = [
             node: { type: "object", description: "insert: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}" },
             styles: { type: "object", description: "update_style: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size" },
             attrs: { type: "object", description: "update_attrs: attributes. null removes one" },
-            text: text("update_text"), name: text("rename"), hidden: { type: "boolean", description: "toggle" }, locked: { type: "boolean", description: "toggle" },
+            text: text("update_text"),
+            name: text("rename"),
+            hidden: { type: "boolean", description: "toggle" },
+            locked: { type: "boolean", description: "toggle" },
           },
         },
       },
@@ -61,21 +84,36 @@ export const TOOLS: readonly ToolDefinition[] = [
       label: text("Name of the undo step"),
     }, ["ops"]),
   },
-  { name: "read_selection", description: "Read the currently selected frame/layer IDs (also attached as composer chips).", inputSchema: object({}) },
   {
-    name: "screenshot", description: "Render a PNG data URL snapshot of a frame or layer at 1x or 2x scale.",
-    inputSchema: object({ id: target, scale: { type: "integer", enum: [1, 2], default: 1 } }, ["id"]),
+    name: "read_selection",
+    description: "Read the currently selected frame/layer IDs (also attached as composer chips).",
+    readOnly: true,
+    inputSchema: object({}),
   },
   {
-    name: "read_code", description: "Export clean React+Tailwind or inline-CSS HTML for a frame or layer.",
+    name: "screenshot",
+    description: "Render a PNG data URL snapshot of a frame or layer at 1x, 2x, or 3x scale.",
+    readOnly: true,
+    inputSchema: object({ id: target, scale: { type: "integer", enum: [1, 2, 3], default: 1 } }, ["id"]),
+  },
+  {
+    name: "read_code",
+    description: "Export clean React+Tailwind or inline-CSS HTML for a frame or layer.",
+    readOnly: true,
     inputSchema: object({ id: target, format: { type: "string", enum: ["react", "html"], default: "react" } }, ["id"]),
   },
   {
-    name: "comments", description: "List, add, reply to, or resolve canvas comment pins.",
+    name: "comments",
+    description: "List, add, reply to, or resolve canvas comment pins.",
+    readOnly: false,
     inputSchema: object({
-      action: { type: "string", enum: ["list", "add", "reply", "resolve", "reopen"], default: "list" }, commentId: text("reply, resolve, reopen"),
-      id: text("add: the artboard or layer to pin to"), body: text("add, reply"), author: text("Name shown on the comment. Default: Agent"),
-      pageId: text("list: only this page"), includeResolved: { type: "boolean", default: false },
+      action: { type: "string", enum: ["list", "add", "reply", "resolve", "reopen"], default: "list" },
+      commentId: text("reply, resolve, reopen"),
+      id: text("add: the artboard or layer to pin to"),
+      body: text("add, reply"),
+      author: text("Name shown on the comment. Default: Agent"),
+      pageId: text("list: only this page"),
+      includeResolved: { type: "boolean", default: false },
     }),
   },
 ];

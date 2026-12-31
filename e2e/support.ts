@@ -45,14 +45,20 @@ export async function open(page: Page): Promise<void> {
   await saved(page);
 }
 
+const PORT = Number(process.env.PLAYWRIGHT_PORT || 4173);
+const ALLOWED_ORIGIN = new RegExp(`^(http://127\\.0\\.0\\.1:${PORT}/|data:|blob:)`);
+
 /** Every test fails on a console error, an uncaught exception, or a request that leaves the app's own address. */
 export const test = base.extend<{ watch: void }>({
   watch: [async ({ context }, use) => {
     const problems: string[] = [];
     context.on("console", (message) => message.type() === "error" && problems.push(`console: ${message.text()}`));
     context.on("weberror", (error) => problems.push(`exception: ${error.error().message}`));
+    context.on("page", (page) => {
+      page.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));
+    });
     context.on("request", (request) => {
-      if (!/^(http:\/\/127\.0\.0\.1:4173\/|data:|blob:)/.test(request.url())) problems.push(`request: ${request.url()}`);
+      if (!ALLOWED_ORIGIN.test(request.url())) problems.push(`request: ${request.url()}`);
     });
     await use();
     expect(problems).toEqual([]);

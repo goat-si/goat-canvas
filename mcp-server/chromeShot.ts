@@ -23,8 +23,10 @@ async function findChrome(): Promise<string> {
   throw new ToolError("needs_browser", "A screenshot of a document file needs Chrome, Chromium or Edge. Install one or set CHROME_PATH");
 }
 
+const MAX_SIDE = 8192;
+
 /** Draws with an installed browser, because this process has none. The page holds checked content and no script from it. */
-export async function chromeScreenshot(doc: CanvasDoc, id: string, scale: 1 | 2): Promise<{ dataUrl: string; width: number; height: number }> {
+export async function chromeScreenshot(doc: CanvasDoc, id: string, scale: 1 | 2 | 3): Promise<{ dataUrl: string; width: number; height: number }> {
   const chrome = await findChrome();
   const frameId = rootIdOf(doc, id)!;
   const frame = doc.frames[frameId]!;
@@ -43,6 +45,9 @@ export async function chromeScreenshot(doc: CanvasDoc, id: string, scale: 1 | 2)
       const [x, y, width, height] = JSON.parse(/<title>(\[[^<]*\])<\/title>/.exec(stdout)?.[1] ?? "[0,0,0,0]") as [number, number, number, number];
       if (!width || !height) throw new ToolError("screenshot_failed", "A hidden or empty layer has no picture");
       box = { x, y, width: Math.ceil(width), height: Math.ceil(height) };
+    }
+    if (box.width * scale > MAX_SIDE || box.height * scale > MAX_SIDE) {
+      throw new ToolError("screenshot_failed", `The image would be larger than ${MAX_SIDE} px on one side`);
     }
     await writeFile(page, html(`body{position:absolute;left:${-box.x}px;top:${-box.y}px}`));
     await start([`--screenshot=${picture}`], box.width, box.height);

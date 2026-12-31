@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Unit, Bundle & Playwright E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Unit, storage & stdio MCP tests
+        run: pnpm test
+
+      - name: Build single-file bundle
+        run: pnpm build
+
+      - name: Validate dist/index.html (<= 2 MiB) & goat-app.json schema
+        run: |
+          node --input-type=module -e '
+            import { readdirSync, readFileSync, statSync } from "node:fs";
+
+            const MAX_BUNDLE_BYTES = 2 * 1024 * 1024; // 2 MiB (GOAT cap is 32 MiB)
+            const distFiles = readdirSync("dist");
+            if (distFiles.length !== 1 || distFiles[0] !== "index.html") {
+              throw new Error(`Expected dist/ to contain only index.html, found: ${distFiles.join(", ")}`);
+            }
+            const bundleSize = statSync("dist/index.html").size;
+            if (bundleSize <= 0 || bundleSize > MAX_BUNDLE_BYTES) {
+              throw new Error(`dist/index.html size ${bundleSize} exceeds 2 MiB cap (${MAX_BUNDLE_BYTES})`);
+            }
+            const html = readFileSync("dist/index.html", "utf8");
+            if (/<(script|link|img)[^>]+(src|href)="(?!data:)/i.test(html)) {
+              throw new Error("dist/index.html references external network assets");
+            }
+
+            const manifest = JSON.parse(readFileSync("goat-app.json", "utf8"));
+            if (manifest.schemaVersion !== 1) throw new Error("schemaVersion must be 1");
+            if (!/^\d+\.\d+\.\d+$/.test(manifest.minGoatVersion ?? "")) throw new Error("minGoatVersion must be semver");
+            if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(manifest.id ?? "")) throw new Error("id must be kebab-case");
+            if (!/^[a-z0-9_]+$/.test(manifest.slug ?? "")) throw new Error("slug must be snake_case");
+            if (manifest.level !== 1) throw new Error("level must be 1");
+            if (manifest.runtime?.entry !== "dist/index.html") throw new Error("runtime.entry must be dist/index.html");
+            if (typeof manifest.runtime?.bundleMaxBytes !== "number" || manifest.runtime.bundleMaxBytes > 33554432) {
+              throw new Error("runtime.bundleMaxBytes must be <= 32 MiB");
+            }
+            if (!Array.isArray(manifest.ui?.slots) || !manifest.ui.slots.includes(manifest.ui.defaultSlot)) {
+              throw new Error("ui.defaultSlot must be listed in ui.slots");
+            }
+            if (manifest.mcp?.namespace !== `app.${manifest.slug}`) {
+              throw new Error("mcp.namespace must match app.<slug>");
+            }
+            if (!Array.isArray(manifest.mcp?.tools) || manifest.mcp.tools.length !== 8) {
+              throw new Error("mcp.tools must declare all 8 tools");
+            }
+            for (const tool of manifest.mcp.tools) {
+              if (typeof tool.name !== "string" || !tool.name) throw new Error("tool.name missing");
+              if (typeof tool.description !== "string" || !tool.description) throw new Error(`tool ${tool.name} description missing`);
+              if (typeof tool.readOnly !== "boolean") throw new Error(`tool ${tool.name} must declare boolean readOnly`);
+              if (tool.inputSchema?.type !== "object") throw new Error(`tool ${tool.name} inputSchema must be object`);
+            }
+            console.log(`Bundle OK: ${(bundleSize / 1024).toFixed(1)} KiB; manifest OK: ${manifest.id}@${manifest.version} (minGoatVersion ${manifest.minGoatVersion}, ${manifest.mcp.tools.length} tools)`);
+          '
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Playwright E2E suite
+        run: pnpm test:e2e
