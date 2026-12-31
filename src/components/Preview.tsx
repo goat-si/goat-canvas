@@ -42,7 +42,6 @@ function Slide({ doc, frame, actualSize, navigate }: SlideProps) {
     const host = art.current!;
     const board = host.parentElement!;
     const stage = board.parentElement!;
-    stage.scrollTo(0, 0);
     const renderer = new FrameRenderer(frame.id);
     host.replaceChildren(renderer.host);
     renderer.render(doc);
@@ -74,6 +73,7 @@ function Slide({ doc, frame, actualSize, navigate }: SlideProps) {
     };
     const resize = new ResizeObserver(fit);
     resize.observe(stage);
+    renderer.shadow.addEventListener("load", fit, true);
     for (const id of links) {
       const element = renderer.elementOf(id);
       if (element) resize.observe(element);
@@ -81,6 +81,7 @@ function Slide({ doc, frame, actualSize, navigate }: SlideProps) {
     fit();
     return () => {
       resize.disconnect();
+      renderer.shadow.removeEventListener("load", fit, true);
       renderer.host.remove();
     };
   }, [doc, frame, actualSize]);
@@ -115,6 +116,9 @@ export function PresentPreview() {
     setHints((shown) => !shown);
   };
   const stage = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    stage.current?.scrollTo(0, 0);
+  }, [frame?.id, actualSize]);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const pulse = () => {
