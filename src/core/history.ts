@@ -3,6 +3,7 @@ import { detachInstance, insideMaster, instanceRoot, localEdit, reconcileCompone
 import { applyOverrides, changedFields, withOverrides } from "./versions.ts";
 import { sameList, sameNode, shallowEqual, subtreeIds } from "./tree.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
+import type { TokenMap } from "./tokens.ts";
 
 type Pair<T> = readonly [before: T | undefined, after: T | undefined];
 
@@ -12,6 +13,7 @@ export interface HistoryEntry {
   readonly nodes: ReadonlyMap<string, Pair<LayerNode>>;
   readonly frames: ReadonlyMap<string, Pair<ArtboardFrame>>;
   readonly pages: readonly [readonly CanvasPage[], readonly CanvasPage[]] | null;
+  readonly tokens: Pair<TokenMap> | null;
 }
 
 function pairs<T>(before: Readonly<Record<string, T>>, after: Readonly<Record<string, T>>, same: (a: T, b: T) => boolean): Map<string, Pair<T>> {
@@ -38,7 +40,8 @@ export function diffDocs(before: CanvasDoc, after: CanvasDoc, label: string): Hi
     }
   }
   const pages = before.pages === after.pages ? null : ([before.pages, after.pages] as const);
-  return nodes.size + frames.size > 0 || pages ? { label, nodes, frames, pages } : null;
+  const tokens = before.tokens === after.tokens ? null : ([before.tokens, after.tokens] as const);
+  return nodes.size + frames.size > 0 || pages || tokens ? { label, nodes, frames, pages, tokens } : null;
 }
 
 /** Per key: goes back to `to` where the current value is still `from`, and keeps what someone else wrote since. */
@@ -164,7 +167,12 @@ export function replay(doc: CanvasDoc, entry: HistoryEntry, direction: "back" | 
     const [to, from] = direction === "back" ? entry.pages : ([entry.pages[1], entry.pages[0]] as const);
     pages = doc.pages === from ? to : mergePages(to, from, doc.pages);
   }
-  const repaired = repairTree({ ...doc, nodes, frames, pages });
+  let tokens = doc.tokens;
+  if (entry.tokens) {
+    const [to, from] = order(entry.tokens);
+    tokens = doc.tokens === from ? to : mergeTokens(to, from, doc.tokens);
+  }
+  const repaired = repairTree({ ...doc, nodes, frames, pages, tokens });
   const removed = new Set([...entry.nodes].filter(([, pair]) => order(pair)[0] === undefined).map(([id]) => id));
   for (const id in doc.nodes) {
     if (!repaired.nodes[id] && !removed.has(id)) return { doc: null, reason: "the layer it belongs to was changed by someone else since" };
@@ -194,6 +202,20 @@ function mergePages(to: readonly CanvasPage[], from: readonly CanvasPage[], curr
   });
   const next = [...merged, ...added];
   return next.length > 0 ? next : current;
+}
+
+/** Token edits merge per name, preserving a remote write made after the local step. */
+function mergeTokens(to: TokenMap | undefined, from: TokenMap | undefined, current: TokenMap | undefined): TokenMap | undefined {
+  const target = to ?? {};
+  const baseline = from ?? {};
+  const now = current ?? {};
+  const next: Record<string, string> = { ...now };
+  for (const name of new Set([...Object.keys(target), ...Object.keys(baseline), ...Object.keys(now)])) {
+    if (!Object.is(now[name], baseline[name])) continue;
+    if (target[name] === undefined) delete next[name];
+    else next[name] = target[name]!;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
 }
 
 export interface History {

@@ -1,4 +1,5 @@
 import { exportInlineHtml, exportReactTailwind } from "../core/codegen.ts";
+import { tailwindTheme } from "../core/theme.ts";
 import { textOf, topMost } from "../core/tree.ts";
 import type { LayerNodeInput, LayerPatchOp, LayerTreeInput } from "../core/types.ts";
 import {
@@ -44,10 +45,10 @@ export async function copyWithNotice(editor: Editor, text: string, done: string,
   else editor.set({ dialog: { title, note: "This window may not use the clipboard. Select the text and copy it.", text } });
 }
 
-export async function copyCode(editor: Editor, id: string, format: "react" | "html"): Promise<void> {
+export async function copyCode(editor: Editor, id: string | null, format: "react" | "html" | "theme"): Promise<void> {
   const { doc } = editor.state;
-  const code = format === "react" ? exportReactTailwind(doc, id) : exportInlineHtml(doc, id);
-  const name = format === "react" ? "React + Tailwind" : "HTML";
+  const code = format === "theme" ? tailwindTheme(doc.tokens) : format === "react" ? exportReactTailwind(doc, id!) : exportInlineHtml(doc, id!);
+  const name = format === "theme" ? "Tailwind theme" : format === "react" ? "React + Tailwind" : "HTML";
   await copyWithNotice(editor, code, `${name} copied`, `${name} code`);
 }
 

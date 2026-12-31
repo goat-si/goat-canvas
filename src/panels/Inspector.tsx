@@ -16,6 +16,7 @@ import { PrototypeSection } from "./inspector/PrototypeSection.tsx";
 import { ShadowSection } from "./inspector/ShadowSection.tsx";
 import { StrokeSection } from "./inspector/StrokeSection.tsx";
 import { TypeSection } from "./inspector/TypeSection.tsx";
+import { TokensSection } from "./inspector/TokensSection.tsx";
 import { type Bench, useBench } from "./useBench.ts";
 
 const TYPES: Readonly<Record<string, string>> = { p: "Text", span: "Text", a: "Link", img: "Image", svg: "Drawing", button: "Button", input: "Input", textarea: "Input", ul: "List", ol: "List", li: "List item", label: "Label", hr: "Divider" };
@@ -57,12 +58,13 @@ function Head({ bench: { editor, doc, nodes, first, frame, locked, view } }: { b
 
 export function Inspector() {
   const bench = useBench();
-  if (!bench) return <><p className="empty">Select a layer to change how it looks.</p><NewArtboards /></>;
+  if (!bench) return <><TokensSection /><p className="empty">Select a layer to change how it looks.</p><NewArtboards /></>;
   const { nodes, first, drawing, locked } = bench;
   const instance = nodes.length === 1 && instanceRoot(bench.doc, first.id);
   return (
     <div className="inspector" key={nodes.map((node) => node.id).join()}>
       <Head bench={bench} />
+      <TokensSection />
       {nodes.length === 1 && first.component && <MasterSection bench={bench} />}
       {instance && <InstanceSection bench={bench} root={instance} />}
       <fieldset disabled={locked}>

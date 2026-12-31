@@ -7,7 +7,8 @@ import { applyLayerPatches, PatchError } from "../core/patch.ts";
 import { dismissConflictCopy, listConflictCopies, restoreConflictCopy } from "../storage/conflicts.ts";
 import { withTimeout } from "../storage/conflictCopies.ts";
 import { drawingRoot, isLocked, rootIdOf } from "../core/tree.ts";
-import type { CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
+import { sanitizeTokens, type TokenMap } from "../core/tokens.ts";
+import type { CanvasDoc, LayerNode, LayerPatchOp, PatchResult } from "../core/types.ts";
 import type { WheelMode } from "../renderer/camera.ts";
 import type { CanvasStorage } from "../storage/types.ts";
 import type { ConflictNotice, DocSync, SaveStatus } from "../storage/sync.ts";
@@ -163,6 +164,20 @@ export class Editor {
         this.set({ outside: { source, ids } });
       }
     }
+  }
+
+  /** Commits token and layer changes as one immutable, undoable transaction. */
+  editTokens(tokens: TokenMap | undefined, label: string, nodes: Readonly<Record<string, LayerNode>> = this.state.doc.nodes, expected: TokenMap | undefined = this.state.doc.tokens): boolean {
+    if (this.state.doc.tokens !== expected) {
+      this.toast("Tokens changed elsewhere", { detail: "Review the current values before saving this edit", tone: "error" });
+      return false;
+    }
+    const clean = sanitizeTokens(tokens);
+    const nextTokens = Object.keys(clean).length > 0 ? clean : undefined;
+    if (nextTokens === this.state.doc.tokens && nodes === this.state.doc.nodes) return true;
+    const next = { ...this.state.doc, nodes, ...(nextTokens ? { tokens: nextTokens } : { tokens: undefined }) };
+    this.setDoc(next, "person", { history: record(this.state.history, diffDocs(this.state.doc, next, label)) });
+    return true;
   }
 
   /** `patch` for a person: problems become a message instead of an exception. */

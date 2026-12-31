@@ -1,19 +1,21 @@
 import { componentName, escapeText, exportInlineHtml, exportReactTailwind } from "../core/codegen.ts";
+import { tailwindTheme } from "../core/theme.ts";
 import type { CanvasDoc } from "../core/types.ts";
 import type { Editor } from "../state/editor.ts";
 
-export type Format = "react" | "html";
+export type Format = "react" | "html" | "theme";
 export interface CodeFile {
   readonly name: string;
   readonly type: string;
   readonly text: string;
 }
 
-export const codeOf = (doc: CanvasDoc, id: string, format: Format): string => (format === "react" ? exportReactTailwind(doc, id) : exportInlineHtml(doc, id));
+export const codeOf = (doc: CanvasDoc, id: string | null, format: Format): string => format === "theme" ? tailwindTheme(doc.tokens) : format === "react" ? exportReactTailwind(doc, id!) : exportInlineHtml(doc, id!);
 
 /** The code as a file that works by itself: a component module, or a page that a browser can open. */
-export function fileOf(doc: CanvasDoc, id: string, format: Format): CodeFile {
-  const name = doc.nodes[id]?.name ?? "Layer";
+export function fileOf(doc: CanvasDoc, id: string | null, format: Format): CodeFile {
+  if (format === "theme") return { name: "theme.css", type: "text/css", text: codeOf(doc, null, format) };
+  const name = doc.nodes[id!]?.name ?? "Layer";
   const text = codeOf(doc, id, format);
   if (format === "react") return { name: `${componentName(name)}.tsx`, type: "text/plain", text };
   const slug = name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").toLowerCase() || "layer";
