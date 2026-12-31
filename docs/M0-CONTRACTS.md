@@ -21,6 +21,14 @@
    - `onChange(cb: (ev: { key: string; rev: number; op: "set" | "delete"; source: string }) => void) -> () => void`
 2. `window.goat.composer`:
    - `attachChip(chip: { appId: string; kind: string; id: string; label: string; summary?: string; meta?: Record<string, unknown> }) -> Promise<void>`
+3. `window.goat.tools` (Level 1 live tool relay):
+   - `handle(name: string, fn: (args: unknown) => unknown | Promise<unknown>) -> () => void` (returns the unregister function)
+   - Lets GOAT agents and bots call `app.<slug>.<name>` against the app frame that is mounted right now. `name` is the bare
+     tool name from the manifest (`patch_layers`, not `app.goat_canvas.patch_layers`).
+   - Wire over the frame's `MessageChannel`:
+     - Shell -> Frame: `{ type: "goat.tool.call", callId, name, args }`
+     - Frame -> Shell: `{ type: "goat.tool.result", callId, ok, value?, code?, message? }`
+   - A handler that throws answers `ok: false` with the error's `code` (or `"tool_failed"`) and `message`.
 
 ## Contract 3: Layer Model & Atomic Patch Ops (`goat-canvas`)
 ```ts

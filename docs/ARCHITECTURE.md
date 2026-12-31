@@ -1,0 +1,92 @@
+# Architecture
+
+GOAT Canvas is a design canvas whose document is HTML and CSS. The same bundle runs alone in a browser tab and inside a
+GOAT app frame.
+
+```text
+core  <-  storage, renderer, mcp  <-  state  <-  interaction  <-  components, panels  <-  App
+          mcp-server uses core + mcp only (no DOM)
+```
+
+`src/core` has no DOM and no React, so the browser app, the unit tests and the stdio MCP server run the same code.
+
+## Document
+
+```text
+CanvasDoc
+  pages     ordered list of { id, name, frameIds }
+  frames    id -> { id, pageId, x, y, width, height, rev }
+  nodes     id -> { id, tag, name, parentId, children, styles, attrs, text?, hidden?, locked? }
+  comments  id -> { id, pageId, frameId?, nodeId?, u, v, x, y, resolved, messages }
+```
+
+An artboard is a frame record and a root layer that **share one ID**. All nine patch ops therefore work on artboards too:
+
+| Op on an artboard ID | Effect |
+|---|---|
+| `insert` with `parentId` = page ID | new artboard; `left`, `top`, `width`, `height` in `styles` set its place and size |
+| `update_style` | `left`, `top`, `width`, `height` change the artboard; every other property styles its root layer |
+| `move` with `parentId` = page ID | reorder, or send to another page |
+| `duplicate`, `delete`, `rename`, `toggle` | as for a layer |
+
+Rules of the patch engine (`core/patch.ts`):
+
+- A batch is atomic. The first invalid op throws `PatchError` with its index, and the document stays the same object.
+- Disallowed content never fails a batch. It is removed and named in `dropped`.
+- `insert` accepts an unused `id`, so a later op in the same batch can refer to the new layer.
+- `index` in `move` counts the target's children after the layer has left its old place.
+- A layer holds either text or child layers. Mixed content becomes `span` layers.
+- Each batch raises `rev` of every artboard it touched. `patch_layers` compares it with `expectedRev`: a number when the batch
+  touches one artboard, or a map from artboard ID to number.
+
+## Undo that respects other writers
+
+A history entry holds the records that one step changed, before and after. Undo is a three-way merge per record and per
+field. A field someone else changed since keeps their value, so undo never removes an agent's edit. `parentId` is authoritative and `children` lists are repaired after a merge.
+
+## Untrusted content
+
+Agents, pasted HTML and stored records are all untrusted. `core/html.ts` tokenises text into a plain tree without a DOM.
+`core/sanitizer.ts` checks tags, attributes and style values against allowlists. The renderer builds elements with
+`createElement`, `setAttribute`, `style.setProperty` and `textContent`. No path uses `innerHTML`.
+
+SVG IDs and their references are prefixed per artboard when a tree is rendered or exported.
+
+## Storage
+
+One key per record, so two people on two artboards never collide:
+
+| Key | Value |
+|---|---|
+| `canvas/index` | page names and artboard order |
+| `canvas/frame/<id>` | one artboard with its layers |
+| `canvas/comment/<id>` | one comment thread |
+| `conflict/<key>/<ts>` | the local version that lost a conflict |
+
+The artboard record carries its `pageId`. If the index and the artboards disagree, the artboards win.
+Deleted artboards are listed in the index until their keys are gone, so an interrupted delete never brings one back.
+
+`storage/sync.ts` writes with `expectedRev`, where `0` means that the key must not exist yet. On `Error("conflict")` it stores the local value under `conflict/<key>/<ts>`,
+takes the remote value and shows a notice with a restore action. Saves are coalesced and stay below the host's budget of
+30 writes a minute.
+
+| Environment | Adapter |
+|---|---|
+| `window.goat.storage` exists | GOAT bridge. Missing v2 methods are detected one by one |
+| Browser tab | IndexedDB with the same `rev` rules, `BroadcastChannel` between tabs |
+| Neither works | Memory, and the status line says that nothing is saved |
+
+## Movement at 60 frames a second
+
+A pointer gesture writes to DOM elements inside one `requestAnimationFrame` and never to React state. On release it
+commits one patch batch, which is one undo step. The camera, selection outlines, handles and pins are positioned the same way.
+
+## Agents
+
+One engine (`src/mcp/engine.ts`) serves four doors: `window.goat.tools.handle`, `window.__GOAT_APP_MCP__`, JSON-RPC over
+`postMessage`, and the stdio server in `mcp-server/`.
+
+## Bundle
+
+`vite build` writes one self-contained `dist/index.html`. A GOAT app frame allows inline script only, so a separate script file
+would not load there. For the same reason the app requests nothing from the network.
