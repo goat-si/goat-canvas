@@ -1,3 +1,4 @@
+import { isLocked } from "../core/tree.ts";
 import type { Point, Rect } from "../renderer/camera.ts";
 import type { Stage } from "../renderer/stage.ts";
 import type { Editor } from "../state/editor.ts";
@@ -179,7 +180,7 @@ export class Overlay {
     place(this.hover, this.hoverId && !this.busy && !ids.includes(this.hoverId) && !editingId ? this.rectOf(this.hoverId) : null);
 
     const rect = single ? rects[0] ?? null : null;
-    const locked = single ? Boolean(doc.nodes[single]?.locked) : false;
+    const locked = single ? isLocked(doc, single) : false;
     place(this.frameBox, rect && !editingId ? rect : null);
     this.frameBox.classList.toggle("is-locked", locked);
     this.frameBox.classList.toggle("is-small", Boolean(rect && (rect.width < 28 || rect.height < 28)));

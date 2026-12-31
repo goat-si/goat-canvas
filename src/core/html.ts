@@ -10,10 +10,12 @@ const RAW_TEXT = new Set("script style iframe noembed noframes noscript xmp plai
 const BLOCKS = new Set(
   "address article aside blockquote div dl fieldset figure footer form h1 h2 h3 h4 h5 h6 header hr main nav ol p pre section table ul".split(" "),
 );
-const CLOSES: Record<string, readonly string[]> = {
+const CLOSES = new Map<string, readonly string[]>(Object.entries({
   li: ["li"], dt: ["dt", "dd"], dd: ["dt", "dd"], tr: ["tr", "td", "th"], td: ["td", "th"], th: ["td", "th"], option: ["option"],
   tbody: ["thead", "tbody", "tr", "td", "th"], thead: ["tbody", "tr", "td", "th"],
-};
+}));
+/** Deeper elements become neighbours. The sanitizer allows less, so it still reports them. */
+const DEEPEST = 100;
 const SCOPE = new Set("ul ol dl table svg button".split(" "));
 
 const SVG_CASE = new Map(
@@ -25,16 +27,16 @@ const SVG_CASE = new Map(
 );
 export const svgCase = (name: string) => SVG_CASE.get(name.toLowerCase()) ?? name.toLowerCase();
 
-const ENTITIES: Record<string, string> = {
+const ENTITIES = new Map(Object.entries({
   amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", copy: "\u00a9", reg: "\u00ae", trade: "\u2122", hellip: "\u2026",
   mdash: "\u2014", ndash: "\u2013", lsquo: "\u2018", rsquo: "\u2019", ldquo: "\u201c", rdquo: "\u201d", bull: "\u2022", middot: "\u00b7",
   rarr: "\u2192", larr: "\u2190", uarr: "\u2191", darr: "\u2193", times: "\u00d7", check: "\u2713", euro: "\u20ac", pound: "\u00a3", yen: "\u00a5",
   colon: ":", tab: "\t", newline: "\n", lpar: "(", rpar: ")", sol: "/", bsol: "\\",
-};
+}));
 
 export function decodeEntities(text: string): string {
   return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z][a-z0-9]*));?/gi, (whole, hex, dec, name) => {
-    if (name) return ENTITIES[name] ?? ENTITIES[String(name).toLowerCase()] ?? whole;
+    if (name) return ENTITIES.get(name) ?? ENTITIES.get(String(name).toLowerCase()) ?? whole;
     const code = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10);
     return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
   });
@@ -59,6 +61,7 @@ function readTag(source: string, start: number): { end: number; body: string } |
  * Text inside script-like elements is skipped, not returned.
  */
 export function parseHtml(source: string): HtmlChild[] {
+  const lower = source.toLowerCase();
   const root: HtmlElement = { tag: "#root", attrs: {}, children: [] };
   const stack: HtmlElement[] = [root];
   const top = () => stack[stack.length - 1]!;
@@ -121,13 +124,14 @@ export function parseHtml(source: string): HtmlChild[] {
       if (!(attr in attrs)) attrs[attr] = decodeEntities(double ?? single ?? plain ?? "");
     }
     if (!svg) {
-      if (CLOSES[name]) closeOpen(CLOSES[name]);
+      const closes = CLOSES.get(name);
+      if (closes) closeOpen(closes);
       if (BLOCKS.has(name) && top().tag === "p") stack.pop();
     }
     const element: HtmlElement = { tag: name, attrs, children: [] };
     top().children.push(element);
     if (RAW_TEXT.has(name)) {
-      const end = source.toLowerCase().indexOf(`</${name}`, at);
+      const end = lower.indexOf(`</${name}`, at);
       const text = source.slice(at, end < 0 ? source.length : end);
       if (name === "textarea") element.children.push(decodeEntities(text));
       const close = end < 0 ? -1 : source.indexOf(">", end);
@@ -135,7 +139,7 @@ export function parseHtml(source: string): HtmlChild[] {
       continue;
     }
     if (VOID_TAGS.has(name) || (svg && /\/\s*$/.test(body))) continue;
-    stack.push(element);
+    if (stack.length <= DEEPEST) stack.push(element);
   }
   return root.children;
 }

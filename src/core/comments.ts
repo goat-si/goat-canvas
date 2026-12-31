@@ -1,4 +1,4 @@
-import { createId } from "./ids.ts";
+import { createId, isId } from "./ids.ts";
 import { cleanText } from "./sanitizer.ts";
 import { rootIdOf } from "./tree.ts";
 import type { CanvasComment, CanvasDoc, CommentMessage } from "./types.ts";
@@ -33,7 +33,7 @@ export function addComment(doc: CanvasDoc, anchor: CommentAnchor, author: string
 }
 
 function existing(doc: CanvasDoc, id: string): CanvasComment {
-  const comment = doc.comments[id];
+  const comment = isId(id) ? doc.comments[id] : undefined;
   if (!comment) throw new Error(`No comment ${id}`);
   return comment;
 }

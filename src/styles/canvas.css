@@ -62,7 +62,7 @@
 .comment-layer { position: absolute; inset: 0; z-index: 9; pointer-events: none; overflow: hidden; }
 .comment-layer > * { position: absolute; top: 0; left: 0; pointer-events: auto; visibility: hidden; }
 .pin { display: grid; place-items: center; min-width: 26px; height: 26px; padding: 0 7px; border: 1.5px solid var(--on-solid); border-radius: 13px 13px 13px 2px; background: var(--solid); color: var(--on-solid); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.pin[aria-pressed="true"] { background: var(--select); border-color: #fff; color: #fff; }
+.pin[aria-pressed="true"] { background: var(--select); border-color: var(--on-solid); color: var(--on-solid); }
 .comment-layer > .popover { visibility: visible; z-index: 2; width: min(300px, calc(100% - 16px)); max-height: min(420px, calc(100% - 16px)); display: flex; flex-direction: column; border-radius: 10px; background: var(--raised); box-shadow: var(--shadow-pop); }
 .popover > header { display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 12px; border-bottom: 0.5px solid var(--line); }
 .popover h2 { flex: 1; font-size: 13px; font-weight: 600; }
@@ -76,7 +76,7 @@
 .composer textarea, .composer input, .dialog textarea { width: 100%; min-width: 0; padding: 6px 8px; border: 0.5px solid var(--line-strong); border-radius: var(--radius); background: var(--well); box-shadow: var(--shadow-well); resize: none; }
 .composer ::placeholder { color: var(--ink-3); opacity: 1; }
 
-.toasts { position: absolute; right: 16px; bottom: 20px; z-index: 14; display: grid; gap: 8px; width: min(340px, calc(100% - 32px)); pointer-events: none; }
+.toasts { position: absolute; right: 16px; bottom: 124px; z-index: 14; display: grid; gap: 8px; width: min(340px, calc(100% - 32px)); pointer-events: none; }
 .toast { display: flex; align-items: flex-start; gap: 8px; padding: 8px 6px 8px 14px; border-radius: 9px; background: var(--raised); box-shadow: var(--shadow-pop); pointer-events: auto; animation: rise 0.16s ease-out; }
 .toast > div { flex: 1; padding: 4px 0; min-width: 0; }
 .toast strong { font-weight: 600; }
@@ -87,6 +87,8 @@
 .conflict-bar { position: absolute; top: 12px; left: 50%; z-index: 13; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 24px); padding: 8px 8px 8px 14px; border-radius: 10px; background: var(--raised); box-shadow: var(--shadow-pop); translate: -50% 0; }
 .conflict-bar p { flex: 1 1 280px; }
 .empty-page { position: absolute; inset: 0; display: grid; place-content: center; gap: 6px; text-align: center; pointer-events: none; color: var(--ink-2); }
+.empty-page div { display: flex; justify-content: center; gap: 8px; margin-top: 10px; }
+.empty-page .button { pointer-events: auto; }
 .empty-page h1 { font-size: 18px; color: var(--ink); }
 
 .dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; border: 0; border-radius: 12px; background: var(--raised); color: var(--ink); box-shadow: var(--shadow-pop); }
@@ -98,11 +100,10 @@
 .dialog img { display: block; max-width: calc(100% - 32px); max-height: 60vh; margin: 0 auto 16px; box-shadow: 0 0 0 0.5px var(--line-strong); }
 .dialog footer { display: flex; justify-content: flex-end; padding: 0 16px 16px; }
 
-@media (max-width: 859px) {
-  .toasts { bottom: 124px; }
-}
 @media (pointer: coarse) {
   .tools .icon-button { width: 44px; height: 44px; }
+  .selection-bar { bottom: 82px; }
+  .toasts { bottom: 146px; }
   .ov-handle { width: 32px; height: 32px; margin: -16px; }
   .ov-handle::after { inset: 12px; }
 }

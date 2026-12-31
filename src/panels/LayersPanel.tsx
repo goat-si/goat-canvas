@@ -154,7 +154,7 @@ export function LayersPanel() {
       <section className="layers">
         <header><h2>Layers</h2></header>
         <label className="search"><Icon name="search" /><span className="sr-only">Search layers</span><input type="search" value={query} placeholder="Search layers" onChange={(event) => setQuery(event.target.value)} /></label>
-        <ul ref={list} className="tree" role="tree" aria-label="Layers" aria-multiselectable="true">
+        {rows.length === 0 ? <p className="empty">{query ? `No layer matches "${query}".` : "This page has no artboards yet."}</p> : <ul ref={list} className="tree" role="tree" aria-label="Layers" aria-multiselectable="true">
           {rows.map((row) => {
             const { node, depth } = row;
             const selected = selection.includes(node.id);
@@ -201,11 +201,12 @@ export function LayersPanel() {
               </li>
             );
           })}
-        </ul>
-        {rows.length === 0 && <p className="empty">{query ? `No layer matches "${query}".` : "This page has no artboards yet."}</p>}
+        </ul>}
         <footer className="row-actions" role="toolbar" aria-label="Selected layer">
           <IconButton icon="up" label="Move up" keys="Alt Up" disabled={!single} onClick={() => single && shift(single, -1)} />
           <IconButton icon="down" label="Move down" keys="Alt Down" disabled={!single} onClick={() => single && shift(single, 1)} />
+          <IconButton icon={doc.nodes[single ?? ""]?.locked ? "lock" : "unlock"} label={doc.nodes[single ?? ""]?.locked ? "Unlock layer" : "Lock layer"} disabled={!single} onClick={() => single && editor.edit([{ op: "toggle", nodeId: single, locked: !doc.nodes[single]!.locked }], "Lock")} />
+          <IconButton icon={doc.nodes[single ?? ""]?.hidden ? "eyeOff" : "eye"} label={doc.nodes[single ?? ""]?.hidden ? "Show layer" : "Hide layer"} disabled={!single} onClick={() => single && editor.edit([{ op: "toggle", nodeId: single, hidden: !doc.nodes[single]!.hidden }], "Hide")} />
           <button type="button" className="button" disabled={!single} onClick={() => single && setRenaming(single)}>Rename</button>
         </footer>
       </section>

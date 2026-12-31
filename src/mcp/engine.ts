@@ -1,5 +1,6 @@
 import { exportInlineHtml, exportReactTailwind } from "../core/codegen.ts";
 import { visibleComments } from "../core/comments.ts";
+import { isId } from "../core/ids.ts";
 import { framesTouchedBy, PatchError } from "../core/patch.ts";
 import { ancestorsOf, rootIdOf, subtreeIds } from "../core/tree.ts";
 import type { CanvasComment, CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
@@ -18,6 +19,8 @@ export interface McpHost {
   reply(id: string, author: string, body: string): void | Promise<void>;
   resolve(id: string, resolved: boolean): void | Promise<void>;
   screenshot(id: string, scale: 1 | 2): Promise<{ dataUrl: string; width: number; height: number }>;
+  /** Runs one call on the newest document. A host whose document others can change too needs it. */
+  exclusive?<T>(writes: boolean, work: () => Promise<T>): Promise<T>;
 }
 
 export class ToolError extends Error {
@@ -54,7 +57,7 @@ function check(schema: Schema, value: unknown, path: string): void {
 type Args = Record<string, any>;
 
 function rootOf(doc: CanvasDoc, id: string): string {
-  const root = doc.nodes[id] ? rootIdOf(doc, id) : null;
+  const root = isId(id) && doc.nodes[id] ? rootIdOf(doc, id) : null;
   if (!root) throw new ToolError("not_found", `No artboard or layer ${id}`);
   return root;
 }
@@ -88,8 +91,13 @@ function checkRev(doc: CanvasDoc, ops: readonly LayerPatchOp[], expected: unknow
     wanted = touched[0] ? { [touched[0]]: expected } : {};
   } else if (typeOf(expected) === "object") wanted = expected as Record<string, unknown>;
   else throw new ToolError("invalid_args", "expectedRev must be a number or {artboardId: rev}");
+  const missing = touched.filter((id) => !Object.hasOwn(wanted, id));
+  if (missing.length > 0) throw new ToolError("invalid_args", "expectedRev must name every artboard the ops touch", { missing });
   const current: Record<string, number | null> = {};
-  for (const [id, rev] of Object.entries(wanted)) if (doc.frames[id]?.rev !== rev) current[id] = doc.frames[id]?.rev ?? null;
+  for (const [id, rev] of Object.entries(wanted)) {
+    const now = isId(id) ? doc.frames[id]?.rev ?? null : null;
+    if (now !== rev) current[id] = now;
+  }
   if (Object.keys(current).length > 0) throw new ToolError("conflict", "The artboard changed since you read it. Read it again, then patch. Nothing was applied", { currentRev: current });
 }
 
@@ -108,7 +116,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
   },
   find_layers(host, { query = "", tag, frameId, limit = 50 }) {
     const doc = host.getDoc();
-    if (frameId !== undefined && !doc.frames[frameId]) throw new ToolError("not_found", `No artboard ${frameId}`);
+    if (frameId !== undefined && !(isId(frameId) && doc.frames[frameId])) throw new ToolError("not_found", `No artboard ${frameId}`);
     const needle = String(query).trim().toLowerCase();
     if (!needle && !tag) throw new ToolError("invalid_args", "query or tag is missing");
     const frames = frameId ? [frameId] : doc.pages.flatMap((page) => page.frameIds);
@@ -164,7 +172,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       const frameId = rootOf(host.getDoc(), id ?? "");
       return { comment: describeComment(await host.comment({ pageId: host.getDoc().frames[frameId]!.pageId, nodeId: id }, author, body)) };
     }
-    if (!commentId || !host.getDoc().comments[commentId]) throw new ToolError("not_found", `No comment ${commentId ?? ""}`);
+    if (!isId(commentId) || !host.getDoc().comments[commentId]) throw new ToolError("not_found", `No comment ${commentId ?? ""}`);
     if (action === "reply") await host.reply(commentId, author, body);
     else await host.resolve(commentId, action === "resolve");
     return { comment: describeComment(host.getDoc().comments[commentId]!) };
@@ -186,7 +194,9 @@ export function createEngine(host: McpHost): McpEngine {
       if (!tool) throw new ToolError("unknown_tool", `No tool ${name}. Known: ${TOOLS.map((item) => item.name).join(", ")}`);
       const input = args ?? {};
       check(tool.inputSchema, input, bare);
-      return handlers[bare]!(host, input as Args);
+      const work = async () => handlers[bare]!(host, input as Args);
+      const writes = bare === "patch_layers" || (bare === "comments" && ((input as Args).action ?? "list") !== "list");
+      return host.exclusive ? host.exclusive(writes, work) : work();
     },
   };
 }

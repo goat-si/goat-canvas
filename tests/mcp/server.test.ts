@@ -43,6 +43,18 @@ describe("the stdio server, driven by the official MCP client", () => {
     expect((await call(two, "comments")).structuredContent.comments).toHaveLength(1);
   });
 
+  it("lets two servers work on one file without losing either's edit", async () => {
+    const path = join(folder, "shared.json");
+    const one = await connect("--doc", path, "--demo");
+    const two = await connect("--doc", path);
+    const rename = (nodeId: string, name: string, expectedRev: number) => ({ expectedRev, ops: [{ op: "rename", nodeId, name }] });
+    expect((await call(one, "patch_layers", rename("demo-hero", "One", 1))).isError).toBeUndefined();
+    expect((await call(two, "patch_layers", rename("demo-hero", "Two", 1))).isError).toBe(true);
+    await Promise.all([call(one, "patch_layers", rename("demo-mobile", "By one", 1)), call(two, "patch_layers", rename("demo-pricing", "By two", 1))]);
+    const names = (await call(one, "list_frames")).structuredContent.frames.map((frame: { name: string }) => frame.name);
+    expect(names).toEqual(["One", "By two", "By one"]);
+  });
+
   it("refuses a damaged file instead of replacing it", async () => {
     const path = join(folder, "broken.json");
     await writeFile(path, "{oops");

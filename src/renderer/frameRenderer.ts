@@ -10,7 +10,7 @@ const rootRule = Object.entries(ROOT_STYLES).map(([name, value]) => `${name}:${v
 export const SHADOW_CSS = `${BASELINE_CSS}
 .artboard{all:initial;display:block;box-sizing:border-box;position:relative;width:100%;height:100%;overflow:hidden;${rootRule}}
 [data-goat-hidden]{display:none!important}
-[data-goat-editing]{outline:none;white-space:pre-wrap!important;cursor:text;min-width:1ch;user-select:text;-webkit-user-select:text}
+[data-goat-editing]{outline:none;white-space:pre-wrap!important;text-transform:none!important;cursor:text;min-width:1ch;user-select:text;-webkit-user-select:text}
 `;
 
 let sharedSheet: CSSStyleSheet | null = null;

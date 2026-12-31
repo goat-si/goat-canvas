@@ -11,6 +11,10 @@ export function Toasts() {
       {toasts.map((toast) => (
         <div key={toast.id} className={`toast is-${toast.tone}`} data-testid="toast">
           <div><strong>{toast.text}</strong>{toast.detail && <p>{toast.detail}</p>}</div>
+          {toast.action && <button type="button" className="button" onClick={() => {
+            toast.action!.run();
+            editor.dismiss(toast.id);
+          }}>{toast.action.label}</button>}
           <IconButton icon="close" label="Dismiss" onClick={() => editor.dismiss(toast.id)} />
         </div>
       ))}

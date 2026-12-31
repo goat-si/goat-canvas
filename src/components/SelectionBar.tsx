@@ -1,6 +1,7 @@
 import { copyCode } from "../interaction/clipboard.ts";
 import { sendToChat } from "../interaction/chat.ts";
 import { deleteSelection, duplicateSelection } from "../interaction/keyboard.ts";
+import { isLocked } from "../core/tree.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { IconButton } from "./controls.tsx";
 import { Icon } from "./icons.tsx";
@@ -10,14 +11,16 @@ export function SelectionBar() {
   const { editor, view } = useApp();
   const shown = useEditor((state) => state.selection.length > 0 && !state.editingId);
   const single = useEditor((state) => (state.selection.length === 1 ? state.selection[0]! : null));
+  const locked = useEditor((state) => state.selection.every((id) => isLocked(state.doc, id)));
   if (!shown) return null;
+  const title = typeof window.goat?.composer?.attachChip === "function" ? "Adds the selection to your message (Cmd or Ctrl Enter)" : "Copies a reference to paste into a chat (Cmd or Ctrl Enter)";
   return (
     <div className="selection-bar" role="toolbar" aria-label="Actions for the selection" data-testid="selection-bar">
-      <button type="button" className="button is-solid" title="Send to GOAT Chat (Cmd or Ctrl Enter)" onClick={() => void sendToChat(editor)}><Icon name="send" />Send to GOAT Chat</button>
+      <button type="button" className="button is-solid" title={title} onClick={() => void sendToChat(editor)}><Icon name="send" />Send to GOAT Chat</button>
       {single && <IconButton icon="comment" label="Comment on this layer" onClick={() => editor.set({ openComment: { kind: "draft", anchor: { pageId: editor.state.pageId, nodeId: single, u: 1, v: 0 } } })} />}
       {single && <IconButton icon="code" label="Copy React and Tailwind" onClick={() => void copyCode(editor, single, "react")} />}
       <IconButton icon="copy" label="Duplicate" keys="Cmd or Ctrl D" onClick={() => duplicateSelection(view)} />
-      <IconButton icon="trash" label="Delete" keys="Backspace" onClick={() => deleteSelection(view)} />
+      <IconButton icon="trash" label={locked ? "Locked layers cannot be deleted" : "Delete"} keys="Backspace" disabled={locked} onClick={() => deleteSelection(view)} />
     </div>
   );
 }

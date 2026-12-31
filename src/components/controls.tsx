@@ -18,6 +18,8 @@ interface FieldProps {
   readonly short?: string;
   readonly value: string;
   readonly placeholder?: string;
+  /** Shown when the selected layers differ. */
+  readonly mixed?: string;
   readonly disabled?: boolean;
   /** Turns the typed text into a value, or null if it makes no sense. An empty text means "not set". */
   readonly parse?: (text: string) => string | null;
@@ -26,7 +28,7 @@ interface FieldProps {
 }
 
 /** Keeps what is being typed until Enter or blur. A value that makes no sense stays in the field and is marked. */
-export function Field({ label, short, value, placeholder, disabled, parse = (text) => text, step, onCommit }: FieldProps) {
+export function Field({ label, short, value, placeholder, mixed = MIXED, disabled, parse = (text) => text, step, onCommit }: FieldProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
   const id = useId();
@@ -50,7 +52,7 @@ export function Field({ label, short, value, placeholder, disabled, parse = (tex
       </label>
       <input
         id={id} type="text" value={shown} disabled={disabled} spellCheck={false} autoComplete="off" aria-invalid={invalid || undefined}
-        placeholder={value === MIXED ? MIXED : placeholder}
+        placeholder={value === MIXED || placeholder === MIXED ? mixed : placeholder}
         onChange={(event) => {
           setDraft(event.target.value);
           setInvalid(false);

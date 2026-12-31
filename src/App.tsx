@@ -6,10 +6,11 @@ import { SelectionBar } from "./components/SelectionBar.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { CanvasView } from "./interaction/canvasView.ts";
 import { listenToKeyboard } from "./interaction/keyboard.ts";
+import { addPreset, PRESETS } from "./interaction/presets.ts";
 import { LayersPanel } from "./panels/LayersPanel.tsx";
 import { RightPanel } from "./panels/RightPanel.tsx";
 import type { Editor, Phase } from "./state/editor.ts";
-import { AppProvider, useEditor } from "./state/useEditor.ts";
+import { AppProvider, useApp, useEditor } from "./state/useEditor.ts";
 import { useSyncExternalStore } from "react";
 
 export function App({ editor, onRetry }: { editor: Editor; onRetry: () => void }) {
@@ -85,6 +86,7 @@ function Panels() {
 
 /** The empty page, and the cursor of the chosen tool. */
 function CanvasState() {
+  const { editor, view } = useApp();
   const tool = useEditor((state) => state.tool);
   const empty = useEditor((state) => state.doc.pages.find((page) => page.id === state.pageId)?.frameIds.length === 0);
   return (
@@ -93,7 +95,8 @@ function CanvasState() {
       {empty && tool !== "frame" && (
         <div className="empty-page">
           <h1>This page is empty</h1>
-          <p>Press F and draw an artboard, or paste HTML from your clipboard.</p>
+          <p>Start with an artboard. You can also draw one with F, or paste HTML.</p>
+          <div>{PRESETS.map((preset) => <button key={preset.name} type="button" className="button" onClick={() => addPreset(editor, view, preset)}>{preset.name}</button>)}</div>
         </div>
       )}
     </>

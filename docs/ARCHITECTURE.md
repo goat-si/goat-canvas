@@ -16,7 +16,7 @@ core  <-  storage, renderer, mcp  <-  state  <-  interaction  <-  components, pa
 CanvasDoc
   pages     ordered list of { id, name, frameIds }
   frames    id -> { id, pageId, x, y, width, height, rev }
-  nodes     id -> { id, tag, name, parentId, children, styles, attrs, text?, hidden?, locked? }
+  nodes     id -> { id, tag, name, parentId, children, styles, attrs, text?, hidden?, locked?, moves? }
   comments  id -> { id, pageId, frameId?, nodeId?, u, v, x, y, resolved, messages }
 ```
 
@@ -66,9 +66,19 @@ One key per record, so two people on two artboards never collide:
 The artboard record carries its `pageId`. If the index and the artboards disagree, the artboards win.
 Deleted artboards are listed in the index until their keys are gone, so an interrupted delete never brings one back.
 
-`storage/sync.ts` writes with `expectedRev`, where `0` means that the key must not exist yet. On `Error("conflict")` it stores the local value under `conflict/<key>/<ts>`,
-takes the remote value and shows a notice with a restore action. Saves are coalesced and stay below the host's budget of
-30 writes a minute.
+`storage/sync.ts` writes with `expectedRev`, where `0` means that the key must not exist yet. All storage work runs one after
+another. Its rules:
+
+- On `Error("conflict")` the local artboard is stored under `conflict/<key>/<ts>` first. Only then the remote one is taken over
+  and a notice offers to restore the copy. Page lists and comment threads merge without loss, so they need no copy.
+- A write whose answer was lost is remembered. If its value turns up in the storage, it is ours and not a conflict.
+- A layer that changes its artboard counts it in `moves`. Two keys cannot be written at once, so the new artboard is stored
+  first. While both hold the layer, the higher number is its place. If two artboards swap layers, the first one stored keeps
+  the leaving layer on board until the other is stored.
+- A notice about a change stays queued until its revision was read, also while unsaved edits stand in the way.
+- Saves are coalesced and stay below the host's budget of 30 writes a minute. Deletes come first, because they make room.
+
+`tests/storage/sync.random.test.ts` plays three people with late and lost answers against these rules.
 
 | Environment | Adapter |
 |---|---|

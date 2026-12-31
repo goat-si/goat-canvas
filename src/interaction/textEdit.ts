@@ -1,10 +1,11 @@
+import { isLocked } from "../core/tree.ts";
 import { isVoidTag } from "../core/sanitizer.ts";
 import type { CanvasDoc } from "../core/types.ts";
 import type { CanvasView } from "./canvasView.ts";
 
 export function canEditText(doc: CanvasDoc, id: string): boolean {
   const node = doc.nodes[id];
-  return Boolean(node && !doc.frames[id] && node.children.length === 0 && node.text !== undefined && !isVoidTag(node.tag) && node.tag !== "svg" && node.tag !== "textarea");
+  return Boolean(node && !doc.frames[id] && node.children.length === 0 && node.text !== undefined && !isVoidTag(node.tag) && node.tag !== "svg" && node.tag !== "textarea" && !isLocked(doc, id));
 }
 
 /** Lets a person type straight into a text layer. Enter or a click elsewhere keeps the text, Escape takes it back. */

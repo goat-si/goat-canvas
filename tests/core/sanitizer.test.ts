@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { exportInlineHtml, exportReactTailwind } from "../../src/core/codegen.ts";
 import { rejectCssValue, sanitizeStyles } from "../../src/core/css.ts";
+import { applyLayerPatches } from "../../src/core/patch.ts";
 import { type CleanNode, sanitizeAttrs, sanitizeInput, scopeValue } from "../../src/core/sanitizer.ts";
+import { sampleDoc } from "../helpers.ts";
 
 const PIXEL = "data:image/png;base64,iVBORw0KGgo=";
 const clean = (html: string) => {
@@ -35,7 +38,7 @@ describe("sanitizer", () => {
       '-webkit-image-set("https://evil.example/x" 1x)', 'src("https://evil.example/x")', "u\\72l(https://evil.example)", "url/**/(https://evil.example)",
       "expression(alert(1))", "red; background: blue", "red } body {", "var(--host)", "env(x)", "attr(data-x type(<url>))", "url(data:image/svg+xml;base64,PHN2Zz4=)",
       "url(data:text/html;base64,PHN2Zz4=)", `url(${PIXEL}), url(https://evil.example/x)`, "red\u0000", '"open', "calc(1px", "@import x", "red !important",
-      "cross-fade(url(https://evil.example/x), red)", "element(#a)",
+      "cross-fade(url(https://evil.example/x), red)", "element(#a)", '"a\n;color:red"',
     ];
     for (const value of bad) expect(rejectCssValue(value), value).not.toBeNull();
     for (const value of ["rgb(1 2 3 / 50%)", "calc(100% - (2 * 8px))", `url("${PIXEL}")`, "url(#grad)", "linear-gradient(90deg, #fff 0%, oklch(60% 0.1 20) 100%)", '"SF Pro", sans-serif', "0 1px 2px rgba(0,0,0,.1), inset 0 0 0 1px #000"]) {
@@ -69,5 +72,27 @@ describe("sanitizer", () => {
     expect(sanitizeAttrs("a", { href: "data:text/html,x" }, dropped, "a")).toEqual({});
     expect(sanitizeAttrs("a", { href: "\u0001java\tscript:x" }, dropped, "a")).toEqual({});
     expect(dropped).toHaveLength(4);
+  });
+
+  it("lets no text break out of an exported style, attribute or class", () => {
+    const { doc, created } = applyLayerPatches(sampleDoc(), [{ op: "insert", parentId: "row", node: { tag: "p", text: "x\u0000\ud800", attrs: { title: 'a"b\u0001<c>' }, styles: {
+      "font-family": '"a\n;background-image:url(https://evil.example/x.png);position:fixed;color:"', display: "constructor", color: "red\n",
+    } } }]);
+    const node = doc.nodes[created[0]!]!;
+    expect(node.styles["font-family"] ?? "").not.toMatch(/[\n\r\f]/);
+    expect(node.styles.color).toBe("red");
+    expect(node.text).toBe("x\ufffd");
+    expect(node.attrs.title).toBe('a"b<c>');
+    expect(exportInlineHtml(doc, node.id)).not.toMatch(/\n;background/);
+    expect(exportReactTailwind(doc, node.id)).not.toContain("native code");
+  });
+
+  it("reads hostile markup without an exception and in reasonable time", () => {
+    expect(() => clean("<constructor>x</constructor><toString>&constructor;</toString>")).not.toThrow();
+    const deep = clean("<b>".repeat(20_000));
+    expect(deep.dropped.join()).toContain("nested too deep");
+    const start = performance.now();
+    clean("<style></style>".repeat(120_000));
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 });

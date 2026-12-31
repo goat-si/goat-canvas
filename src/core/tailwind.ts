@@ -73,11 +73,12 @@ export function toTailwind(styles: Rules): string[] {
   const box: string[] = [];
   for (const [property, value] of Object.entries(styles)) {
     if (/^(padding|margin)-/.test(property)) continue;
-    const keyword = KEYWORDS[property]?.[value];
+    const words = KEYWORDS[property];
+    const keyword = words && Object.hasOwn(words, value) ? words[value] : undefined;
     if (keyword) box.push(keyword);
     else if (SPACED[property]) box.push(spacing(SPACED[property], value));
     else if (property === "border-radius" && /^9{3,5}px$/.test(value)) box.push("rounded-full");
-    else if (property === "border-radius" && splitTopLevel(value, " ").length === 1) box.push(RADII[value] ?? `rounded-${bracket(value)}`);
+    else if (property === "border-radius" && splitTopLevel(value, " ").length === 1) box.push((Object.hasOwn(RADII, value) && RADII[value]) || `rounded-${bracket(value)}`);
     else if (property === "border-width" && /^\d+px$/.test(value)) box.push(value === "1px" ? "border" : `border-${bracket(value)}`);
     else if (property === "box-shadow") box.push(value === "none" ? "shadow-none" : arbitrary(property, value));
     else if (property === "opacity" && /^(0|1|0?\.\d{1,2})$/.test(value)) box.push(`opacity-${Math.round(Number(value) * 100)}`);

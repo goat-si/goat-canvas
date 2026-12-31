@@ -13,6 +13,8 @@ export interface LayerNode {
   readonly text?: string;
   readonly hidden?: boolean;
   readonly locked?: boolean;
+  /** How often the layer changed its artboard. If two stored artboards both hold it, the higher number is the newer place. */
+  readonly moves?: number;
 }
 
 export interface ArtboardFrame {

@@ -98,6 +98,12 @@ test("zooms toward the pointer from 5% to 800%, pans and fits", async ({ page })
 
 test("adds preset artboards and draws a free one", async ({ page }) => {
   await open(page);
+  await page.getByRole("button", { name: "Zoom options" }).press("Enter");
+  await expect(page.getByRole("menuitem", { name: "Fit all artboards" })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByRole("menuitemradio", { name: "Always scroll" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Zoom options" })).toBeFocused();
   await page.getByRole("button", { name: "Tablet 834 × 1194" }).click();
   const { frames } = await tool(page, "list_frames");
   expect(frames.at(-1)).toMatchObject({ name: "Tablet", width: 834, height: 1194 });

@@ -1,5 +1,5 @@
 import { mergeRecord, parsePx, sanitizeStyles } from "./css.ts";
-import { createId, ID_PATTERN } from "./ids.ts";
+import { createId, isId } from "./ids.ts";
 import { type CleanNode, cleanName, cleanText, isContainerTag, isVoidTag, sanitizeAttrs, sanitizeInput } from "./sanitizer.ts";
 import { changedNodes, isInside, rootIdOf, shallowEqual, subtreeIds } from "./tree.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode, LayerPatchOp, PatchResult, StyleInput } from "./types.ts";
@@ -19,6 +19,8 @@ export class PatchError extends Error {
 
 export const MIN_FRAME = 8;
 export const MAX_FRAME = 20_000;
+/** Layers in one artboard. */
+export const MAX_LAYERS = 5000;
 export const DEFAULT_FRAME = { width: 1440, height: 900 };
 const FRAME_GAP = 80;
 const FRAME_ONLY = new Set(["position", "right", "bottom", "margin-top", "margin-right", "margin-bottom", "margin-left", "transform", "float"]);
@@ -40,7 +42,7 @@ function fail(context: Context, code: PatchErrorCode, message: string): never {
 
 function nodeAt(context: Context, id: unknown, field = "nodeId"): LayerNode {
   if (typeof id !== "string" || id === "") fail(context, "invalid_op", `${field} is missing`);
-  return context.draft.nodes[id] ?? fail(context, "not_found", `no layer ${id}`);
+  return (isId(id) && context.draft.nodes[id]) || fail(context, "not_found", `no layer ${id}`);
 }
 
 function insertAt(list: readonly string[], id: string, index: number | undefined): string[] {
@@ -266,6 +268,13 @@ function applyOp(context: Context, op: LayerPatchOp): void {
   }
 }
 
+/** Counts each change of artboard on the layers that made it. */
+function countMoves(before: CanvasDoc, nodes: Record<string, LayerNode>, frameId: string): string[] {
+  const moved = subtreeIds(nodes, frameId).filter((id) => before.nodes[id] && rootIdOf(before, id) !== frameId);
+  for (const id of moved) nodes[id] = { ...nodes[id]!, moves: Math.max(before.nodes[id]!.moves ?? 0, nodes[id]!.moves ?? 0) + 1 };
+  return moved;
+}
+
 const sameFrame = (a: ArtboardFrame, b: ArtboardFrame) => shallowEqual({ ...a, rev: 0 }, { ...b, rev: 0 });
 
 /** Keeps old objects where nothing changed and raises `rev` of each artboard that did change. */
@@ -281,6 +290,7 @@ export function settle(before: CanvasDoc, after: CanvasDoc): { doc: CanvasDoc; c
   const nodes: Record<string, LayerNode> = {};
   const changedSet = new Set(changed);
   for (const id in after.nodes) nodes[id] = changedSet.has(id) ? after.nodes[id]! : before.nodes[id]!;
+  if (touched.size > 1) for (const id of touched) if (after.frames[id]) for (const moved of countMoves(before, nodes, id)) changedSet.add(moved);
   const frames: Record<string, ArtboardFrame> = {};
   for (const id in after.frames) {
     const a = before.frames[id];
@@ -292,7 +302,7 @@ export function settle(before: CanvasDoc, after: CanvasDoc): { doc: CanvasDoc; c
   }
   const live = [...touched].filter((id) => frames[id]);
   return {
-    doc: { ...after, nodes: changed.length > 0 ? nodes : before.nodes, frames: touched.size > 0 || Object.keys(before.frames).length !== Object.keys(frames).length ? frames : before.frames },
+    doc: { ...after, nodes: changedSet.size > 0 ? nodes : before.nodes, frames: touched.size > 0 || Object.keys(before.frames).length !== Object.keys(frames).length ? frames : before.frames },
     changed: changed.filter((id) => nodes[id]),
     frames: live,
   };
@@ -303,7 +313,7 @@ export function framesTouchedBy(doc: CanvasDoc, ops: readonly LayerPatchOp[]): s
   const roots = new Set<string>();
   for (const op of ops) {
     for (const id of ["nodeId" in op ? op.nodeId : null, "parentId" in op ? op.parentId : null]) {
-      const root = typeof id === "string" && doc.nodes[id] ? rootIdOf(doc, id) : null;
+      const root = isId(id) && doc.nodes[id] ? rootIdOf(doc, id) : null;
       if (root) roots.add(root);
     }
   }
@@ -330,6 +340,9 @@ export function applyLayerPatches(
     applyOp(context, op);
   });
   const { doc: next, changed, frames } = settle(doc, live(context.draft));
+  for (const id of frames) {
+    if (subtreeIds(next.nodes, id).length > MAX_LAYERS) throw new PatchError("invalid_target", ops.length - 1, `"${next.nodes[id]!.name}" would hold more than ${MAX_LAYERS} layers`);
+  }
   const pagesChanged = context.draft.pages.some((page, i) => page !== doc.pages[i]);
   const nothing = changed.length === 0 && frames.length === 0 && !pagesChanged && next.nodes === doc.nodes && next.frames === doc.frames;
   return {
@@ -341,4 +354,3 @@ export function applyLayerPatches(
   };
 }
 
-export { ID_PATTERN };

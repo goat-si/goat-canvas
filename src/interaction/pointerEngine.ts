@@ -107,7 +107,7 @@ export class PointerEngine {
     }
     if (tool === "frame" || tool === "box" || tool === "text") return createGesture(view, tool, pointer);
     const target = event.target instanceof HTMLElement ? event.target : null;
-    const single = selection.length === 1 ? selection[0]! : null;
+    const single = selection.length === 1 && !isLocked(doc, selection[0]!) ? selection[0]! : null;
     if (single && target?.dataset.handle && HANDLES.includes(target.dataset.handle as Handle)) return resizeGesture(view, single, target.dataset.handle as Handle, pointer);
     if (single && target?.dataset.pad) return spacingGesture(view, single, { side: target.dataset.pad as Side }, pointer);
     if (single && target?.dataset.gap) return spacingGesture(view, single, { gap: target.dataset.gap as "x" | "y" }, pointer);

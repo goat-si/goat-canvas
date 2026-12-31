@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { applyTheme, readTheme, type Theme, writePreference } from "../app/preferences.ts";
 import type { WheelMode } from "../renderer/camera.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
@@ -40,6 +40,11 @@ function ZoomControl() {
   const [open, setOpen] = useState(false);
   const label = useRef<HTMLSpanElement>(null);
   const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    setOpen(false);
+    trigger.current?.focus();
+  };
   // The number follows the camera without a render, so that zooming stays free of React work.
   useEffect(() => {
     const show = () => {
@@ -50,27 +55,34 @@ function ZoomControl() {
   }, [view]);
   useEffect(() => {
     if (!open) return;
-    const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !root.current?.contains(event.target as Node)) setOpen(false);
+    root.current?.querySelector<HTMLElement>(".menu button")?.focus();
+    const onPress = (event: Event) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
-    addEventListener("pointerdown", close, true);
-    addEventListener("keydown", close, true);
-    return () => {
-      removeEventListener("pointerdown", close, true);
-      removeEventListener("keydown", close, true);
-    };
+    addEventListener("pointerdown", onPress, true);
+    return () => removeEventListener("pointerdown", onPress, true);
   }, [open]);
   const run = (action: () => void) => () => {
     action();
-    setOpen(false);
+    close();
+  };
+  const onMenuKey = (event: KeyboardEvent) => {
+    const items = [...event.currentTarget.querySelectorAll<HTMLElement>("button")];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next = { ArrowDown: (at + 1) % items.length, ArrowUp: (at - 1 + items.length) % items.length, Home: 0, End: items.length - 1 }[event.key];
+    if (next !== undefined) items[next]!.focus();
+    else if (event.key === "Escape" || event.key === "Tab") close();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
   };
   return (
     <div className="zoom" ref={root}>
       <IconButton icon="minus" label="Zoom out" className="wide-only" onClick={() => view.zoomBy(0.8)} />
-      <button type="button" className="zoom-value" aria-haspopup="menu" aria-expanded={open} aria-label="Zoom options" onClick={() => setOpen(!open)}><span ref={label} data-testid="zoom" /></button>
+      <button ref={trigger} type="button" className="zoom-value" aria-haspopup="menu" aria-expanded={open} aria-label="Zoom options" onClick={() => setOpen(!open)}><span ref={label} data-testid="zoom" /></button>
       <IconButton icon="plus" label="Zoom in" className="wide-only" onClick={() => view.zoomBy(1.25)} />
       {open && (
-        <div className="menu" role="menu" aria-label="Zoom">
+        <div className="menu" role="menu" aria-label="Zoom" onKeyDown={onMenuKey}>
           <button type="button" role="menuitem" onClick={run(() => view.fitPage(true))}>Fit all artboards<kbd>Shift 1</kbd></button>
           <button type="button" role="menuitem" onClick={run(() => view.fitSelection())}>Fit selection<kbd>Shift 2</kbd></button>
           {[0.5, 1, 2].map((zoom) => <button key={zoom} type="button" role="menuitem" onClick={run(() => view.zoomTo(zoom))}>{zoom * 100}%</button>)}

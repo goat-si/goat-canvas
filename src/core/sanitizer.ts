@@ -1,6 +1,6 @@
-import { mergeRecord, parseDeclarations, RASTER_DATA_URL, rejectCssValue, sanitizeStyles } from "./css.ts";
+import { mergeRecord, oneLine, parseDeclarations, RASTER_DATA_URL, rejectCssValue, sanitizeStyles } from "./css.ts";
 import { type HtmlChild, type HtmlElement, parseHtml, svgCase, VOID_TAGS } from "./html.ts";
-import { ID_PATTERN } from "./ids.ts";
+import { isId } from "./ids.ts";
 import type { AttrInput, LayerNodeInput, LayerTreeInput } from "./types.ts";
 
 const HTML_TAGS = new Set(
@@ -98,7 +98,7 @@ export function sanitizeAttrs(tag: string, input: AttrInput | undefined, dropped
       drop("not a text value");
       continue;
     }
-    const value = raw === true ? "" : String(raw);
+    const value = raw === true ? "" : svg ? oneLine(String(raw)) : cleanText(String(raw));
     if (name === "src") {
       if (tag !== "img" || !RASTER_DATA_URL.test(value.trim())) drop(`only an embedded image is allowed, not ${show(value)}`);
       else clean.src = value.trim();
@@ -179,8 +179,12 @@ function cleanTree(input: LayerTreeInput, dropped: string[], budget: Budget, dep
   const attrs = mergeRecord({}, sanitizeAttrs(tag, input.attrs, dropped, where));
   let text = typeof input.text === "string" || typeof input.text === "number" ? cleanText(String(input.text)) : undefined;
   const children: CleanNode[] = [];
-  const leaf = isVoidTag(tag);
-  if (Array.isArray(input.children) && input.children.length > 0 && !leaf) {
+  const leaf = !isContainerTag(tag) && !isSvgTag(tag);
+  if (Array.isArray(input.children) && input.children.length > 0 && leaf) {
+    const inner = input.children.map((child) => (child && typeof child === "object" && "text" in child ? child.text : null));
+    if (tag === "textarea" && inner.every((part) => typeof part === "string")) text = cleanText(inner.join(""));
+    dropped.push(`layers inside ${where}: it cannot hold any`);
+  } else if (Array.isArray(input.children) && input.children.length > 0) {
     if (text?.trim()) {
       const run = cleanTree({ tag: isSvgTag(tag) ? "tspan" : "span", text }, dropped, budget, depth + 1);
       if (run) children.push(run);
@@ -188,10 +192,10 @@ function cleanTree(input: LayerTreeInput, dropped: string[], budget: Budget, dep
     text = undefined;
     for (const child of input.children) children.push(...cleanInput(child, dropped, budget, depth + 1));
   }
-  if (leaf) text = undefined;
+  if (isVoidTag(tag)) text = undefined;
   const name = typeof input.name === "string" ? cleanName(input.name) : "";
   return {
-    ...(typeof input.id === "string" && ID_PATTERN.test(input.id) ? { id: input.id } : {}),
+    ...(isId(input.id) ? { id: input.id } : {}),
     tag,
     name: name || defaultName(tag, text, styles),
     ...(text !== undefined ? { text } : {}),
@@ -203,8 +207,9 @@ function cleanTree(input: LayerTreeInput, dropped: string[], budget: Budget, dep
   };
 }
 
+/** Text that every reader accepts: no control characters, no half characters. */
 export function cleanText(text: string): string {
-  return text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").slice(0, MAX_TEXT);
+  return text.slice(0, MAX_TEXT).replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffe\uffff]/g, "").toWellFormed();
 }
 
 function htmlToTree(element: HtmlElement): LayerTreeInput {

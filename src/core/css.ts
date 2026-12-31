@@ -44,7 +44,10 @@ const UNITLESS = new Set(
 const SIDES = ["top", "right", "bottom", "left"] as const;
 export const RASTER_DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/]+=*$/i;
 const SAFE_URL = /url\(\s*(["']?)(?:#[\w-]+|data:image\/(?:png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/]+=*)\1\s*\)/gi;
-const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/;
+const CONTROL = /[\u0000-\u001f\u007f\ud800-\udfff\ufffe\uffff]/u;
+
+/** Line breaks end a quoted text in CSS and start new declarations, so they become blanks before a value is checked. */
+export const oneLine = (value: string) => value.replace(/[\t\n\r\f]+/g, " ").trim();
 
 /** Why a CSS value may not enter the document, or null when it may. */
 export function rejectCssValue(value: string): string | null {
@@ -158,7 +161,7 @@ export function sanitizeStyles(input: StyleInput | undefined, dropped: string[],
       dropped.push(`style ${name} on ${where}: not a text value`);
       continue;
     }
-    const value = typeof rawValue === "number" ? `${rawValue}${rawValue !== 0 && !UNITLESS.has(name) ? "px" : ""}` : rawValue.trim();
+    const value = typeof rawValue === "number" ? `${rawValue}${rawValue !== 0 && !UNITLESS.has(name) ? "px" : ""}` : oneLine(rawValue);
     const reason = rejectCssValue(value);
     if (reason) {
       dropped.push(`style ${name} on ${where}: ${reason}`);

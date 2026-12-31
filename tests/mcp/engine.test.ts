@@ -60,6 +60,8 @@ describe("the eight tools", () => {
     expect(await failure(engine, "patch_layers", { expectedRev: 99, ops: [rename("demo-hero")] })).toMatchObject({ code: "conflict", details: { currentRev: { "demo-hero": 1 } } });
     expect(await failure(engine, "patch_layers", { expectedRev: 1, ops: [rename("demo-hero"), rename("demo-mobile")] })).toMatchObject({ code: "invalid_args" });
     expect(await failure(engine, "patch_layers", { expectedRev: { "demo-hero": 1, "demo-mobile": 7 }, ops: [rename("demo-hero"), rename("demo-mobile")] })).toMatchObject({ code: "conflict", details: { currentRev: { "demo-mobile": 1 } } });
+    expect(await failure(engine, "patch_layers", { expectedRev: { "demo-hero": 1 }, ops: [rename("demo-hero"), rename("demo-mobile")] })).toMatchObject({ code: "invalid_args", details: { missing: ["demo-mobile"] } });
+    expect(await failure(engine, "comments", { action: "resolve", commentId: "constructor" })).toMatchObject({ code: "not_found" });
     expect(await failure(engine, "patch_layers", { ops: [rename("demo-hero"), { op: "delete", nodeId: "nope" }] })).toMatchObject({ code: "not_found", details: { opIndex: 1 } });
     expect(await failure(engine, "patch_layers", { op: [] })).toMatchObject({ code: "invalid_args" });
     expect(await failure(engine, "read_layers", { id: "nope" })).toMatchObject({ code: "not_found" });

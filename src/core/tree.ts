@@ -77,7 +77,7 @@ export function sameNode(a: LayerNode, b: LayerNode): boolean {
   return (
     a === b ||
     (a.tag === b.tag && a.name === b.name && a.parentId === b.parentId && a.text === b.text && Boolean(a.hidden) === Boolean(b.hidden) &&
-      Boolean(a.locked) === Boolean(b.locked) && sameList(a.children, b.children) && shallowEqual(a.styles, b.styles) && shallowEqual(a.attrs, b.attrs))
+      Boolean(a.locked) === Boolean(b.locked) && (a.moves ?? 0) === (b.moves ?? 0) && sameList(a.children, b.children) && shallowEqual(a.styles, b.styles) && shallowEqual(a.attrs, b.attrs))
   );
 }
 

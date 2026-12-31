@@ -30,7 +30,12 @@ const SHELL = `<!doctype html><title>Shell</title><style>html,body,iframe{margin
       window.host.write(key, value, "self");
       return { rev: cells.get(key).rev };
     },
-    delete({ key }) { const had = live(key); cells.set(key, { value: null, rev: (cells.get(key)?.rev ?? 0) + 1 }); return had; },
+    delete({ key, expectedRev }) {
+      const had = live(key);
+      if (expectedRev !== undefined && expectedRev !== (had ? cells.get(key).rev : 0)) throw "conflict";
+      cells.set(key, { value: null, rev: (cells.get(key)?.rev ?? 0) + 1 });
+      return had;
+    },
     keys: ({ prefix = "" }) => [...cells.keys()].filter((key) => live(key) && key.startsWith(prefix)),
   };
   addEventListener("message", (event) => {
@@ -64,7 +69,7 @@ const BRIDGE = `<script>(() => {
   window.goat = {
     storage: {
       get: (key) => call("goat.storage", "get", { key }), getWithRev: (key) => call("goat.storage", "getWithRev", { key }),
-      set: (key, value, options = {}) => call("goat.storage", "set", { key, value, expectedRev: options.expectedRev }), delete: (key) => call("goat.storage", "delete", { key }),
+      set: (key, value, options = {}) => call("goat.storage", "set", { key, value, expectedRev: options.expectedRev }), delete: (key, options = {}) => call("goat.storage", "delete", { key, expectedRev: options.expectedRev }),
       keys: (prefix) => call("goat.storage", "keys", { prefix }), onChange: (fn) => { changed.push(fn); return () => (changed = changed.filter((item) => item !== fn)); },
     },
     composer: { attachChip: (chip) => call("goat.composer", "attachChip", { chip }) },

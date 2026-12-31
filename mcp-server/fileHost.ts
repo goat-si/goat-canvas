@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { addComment, replyToComment, resolveComment } from "../src/core/comments.ts";
 import { diffDocs } from "../src/core/history.ts";
 import { createDoc } from "../src/core/pages.ts";
@@ -45,28 +45,62 @@ export function decodeDoc(text: string): CanvasDoc {
   return doc;
 }
 
+const LOCK_WAIT_MS = 5000;
+const LOCK_DEAD_MS = 30_000;
+
+/** Holds `<path>.lock` while `work` runs, so that two servers on one file take turns. A lock left by a crash expires. */
+async function withLock<T>(path: string, work: () => Promise<T>): Promise<T> {
+  const lock = `${path}.lock`;
+  for (const start = Date.now(); ; ) {
+    try {
+      await mkdir(lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const age = await stat(lock).then(({ mtimeMs }) => Date.now() - mtimeMs, () => 0);
+      if (age > LOCK_DEAD_MS) await rm(lock, { recursive: true, force: true });
+      else if (Date.now() - start > LOCK_WAIT_MS) throw new Error("the document is in use by another server");
+      else await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    await rm(lock, { recursive: true, force: true });
+  }
+}
+
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
 
 /** Opens the document at `path`, or makes one there. Without a path the document lives as long as the process. */
 export async function openFileHost(path: string | null, demo: boolean): Promise<McpHost> {
   let doc = demo ? createDemoDoc() : createDoc();
+  let known = "";
   const save = async (next: CanvasDoc) => {
     if (path) {
       // Written beside the old file and swapped, so that a crash leaves one whole version.
       const draft = `${path}.${randomUUID().slice(0, 8)}.tmp`;
-      await writeFile(draft, encodeDoc(next));
+      const text = encodeDoc(next);
+      await writeFile(draft, text);
       await rename(draft, path);
+      known = text;
     }
     doc = next;
   };
-  if (path) {
+  const refresh = async (file: string) => {
     try {
-      doc = decodeDoc(await readFile(path, "utf8"));
+      const text = await readFile(file, "utf8");
+      if (text !== known) doc = decodeDoc(text);
+      known = text;
     } catch (error) {
-      if (!isMissing(error)) throw new Error(`${path}: ${error instanceof Error ? error.message : "cannot be read"}`);
-      await save(doc);
+      if (isMissing(error)) return false;
+      throw new Error(`${file}: ${error instanceof Error ? error.message : "cannot be read"}`);
     }
-  }
+    return true;
+  };
+  if (path) await withLock(path, async () => {
+    if (!(await refresh(path))) await save(doc);
+  });
   return {
     live: false,
     getDoc: () => doc,
@@ -85,5 +119,13 @@ export async function openFileHost(path: string | null, demo: boolean): Promise<
     reply: (id, author, body) => save(replyToComment(doc, id, author, body)),
     resolve: (id, resolved) => save(resolveComment(doc, id, resolved)),
     screenshot: (id, scale) => chromeScreenshot(doc, id, scale),
+    async exclusive(writes, work) {
+      if (!path) return work();
+      const run = async () => {
+        await refresh(path);
+        return work();
+      };
+      return writes ? withLock(path, run) : run();
+    },
   };
 }

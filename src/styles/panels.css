@@ -12,11 +12,13 @@
 .pages { flex: none; max-height: 30%; border-bottom: 0.5px solid var(--line); padding-bottom: 6px; }
 .pages > header, .layers > header { display: flex; align-items: center; justify-content: space-between; min-height: 38px; padding: 4px 6px 0 14px; }
 .pages ul { overflow: auto; }
-.pages li { display: flex; align-items: center; margin: 0 6px; border-radius: var(--radius); }
-.pages li > button:first-child { flex: 1; display: flex; justify-content: space-between; gap: 8px; min-width: 0; min-height: 28px; padding: 4px 8px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; }
+.pages li { position: relative; display: flex; align-items: center; margin: 0 6px; border-radius: var(--radius); }
+.pages li > button:first-child { flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 28px; padding: 4px 8px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; }
 .pages li:hover { background: var(--hover); }
+.pages li.is-current .count { color: var(--ink-2); }
 .pages li.is-current { background: var(--press); font-weight: 550; }
-.pages li .icon-button { width: 26px; height: 26px; opacity: 0; }
+.pages li .icon-button { position: absolute; right: 1px; width: 26px; height: 26px; opacity: 0; }
+.pages li:has(.icon-button):hover .count, .pages li:has(.icon-button:focus-visible) .count { visibility: hidden; }
 .pages li:hover .icon-button, .pages li .icon-button:focus-visible { opacity: 1; }
 
 .layers { flex: 1; min-height: 0; }
@@ -52,7 +54,7 @@
 .tabs button[aria-selected="true"] { background: var(--raised); box-shadow: var(--shadow-key), 0 0 0 0.5px var(--line); color: var(--ink); }
 .tabs .count { margin-left: 6px; }
 
-.inspector-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 10px 14px; border-bottom: 0.5px solid var(--line); }
+.inspector-head { position: sticky; top: 0; z-index: 2; background: var(--panel); flex-wrap: wrap; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 10px 14px; border-bottom: 0.5px solid var(--line); }
 .inspector-head > div { min-width: 0; }
 .inspector-head h2 { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inspector-head p { color: var(--ink-3); font-size: 12px; }
@@ -67,7 +69,7 @@
 .field input::placeholder { color: var(--ink-3); opacity: 1; }
 .field input:disabled { opacity: 0.5; }
 .field.is-invalid input { border-color: var(--danger); outline: 1px solid var(--danger); }
-.field-label { flex: 0 0 62px; color: var(--ink-2); }
+.field-label { flex: 0 0 70px; color: var(--ink-2); }
 .field:has(> .field-short) { position: relative; }
 .field-short { position: absolute; left: 8px; color: var(--ink-3); font-size: 12px; pointer-events: none; }
 .field-short + input { padding-left: calc(8px + var(--short, 1.6em)); text-align: right; }
@@ -80,7 +82,7 @@
 .segments button:hover { color: var(--ink); }
 .segments button[aria-pressed="true"] { background: var(--raised); box-shadow: var(--shadow-key), 0 0 0 0.5px var(--line-strong); color: var(--ink); font-weight: 550; }
 
-.color-field { display: grid; grid-template-columns: 28px 1fr 64px; gap: 6px; }
+.color-field { align-items: center; display: grid; grid-template-columns: 28px 1fr 64px; gap: 6px; }
 .swatch { position: relative; width: 28px; height: 28px; border-radius: var(--radius); overflow: hidden; box-shadow: inset 0 0 0 0.5px var(--line-strong); background: linear-gradient(var(--swatch), var(--swatch)), repeating-conic-gradient(#c8cacd 0 25%, #fff 0 50%) 0 0 / 10px 10px; }
 .swatch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
 .swatch:focus-within { outline: 2px solid var(--select); outline-offset: 1px; }
@@ -90,8 +92,8 @@
 
 .text-content textarea { display: block; width: 100%; padding: 6px 8px; border: 0.5px solid var(--line-strong); border-radius: var(--radius); background: var(--well); box-shadow: var(--shadow-well); resize: vertical; }
 .button-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.button-grid.is-stacked { grid-template-columns: 1fr; }
 .button-grid .button { padding: 4px 6px; font-size: 12px; }
-.button-grid .button:first-child:nth-last-child(2) { min-width: 0; }
 .code { max-height: 260px; margin: 0; padding: 10px; overflow: auto; border-radius: var(--radius); background: var(--well); box-shadow: var(--shadow-well), 0 0 0 0.5px var(--line); font: 12px/1.5 var(--mono); tab-size: 2; user-select: text; }
 .preset-list { display: grid; gap: 2px; margin: 0 -8px; }
 .preset-list button { display: flex; justify-content: space-between; min-height: 32px; padding: 6px 8px; border: 0; border-radius: var(--radius); background: transparent; }
@@ -99,12 +101,15 @@
 .preset-list span + span { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 
 .comments-tab .check { display: flex; align-items: center; gap: 8px; padding: 8px 14px; color: var(--ink-2); }
-.threads li { padding: 10px 14px 12px; border-bottom: 0.5px solid var(--line); }
-.threads li.is-resolved { opacity: 0.75; }
+.threads > li { padding: 10px 14px 12px; border-bottom: 0.5px solid var(--line); }
+.threads > li.is-resolved p { color: var(--ink-2); }
 .thread { display: block; width: 100%; padding: 0; border: 0; border-radius: 4px; background: transparent; text-align: left; }
 .thread[aria-pressed="true"] .thread-place { color: var(--select); }
 .thread-place { font-weight: 600; }
 .thread .messages { padding: 6px 0 8px; gap: 8px; }
+.locked-note { flex-basis: 100%; display: flex; align-items: center; justify-content: space-between; }
+.inspector fieldset { display: contents; }
+.inspector fieldset:disabled :is(input, select, textarea, .segments, .swatch) { opacity: 0.55; }
 
 @media (max-width: 859px) {
   .panel.is-left, .panel.is-right { position: absolute; top: 44px; bottom: 0; width: min(300px, calc(100% - 44px)); box-shadow: var(--shadow-pop); }
@@ -116,5 +121,6 @@
   .row, .row-name, .twist { height: 44px; }
   .twist { width: 32px; }
   .row .icon-button, .pages li .icon-button { width: 40px; height: 40px; opacity: 1; }
+  .pages li:has(.icon-button) .count { margin-right: 40px; visibility: visible !important; }
   .field input, .field select, .segments button, .tabs button, .pages li > button:first-child, .search input { height: 44px; min-height: 44px; font-size: 16px; }
 }

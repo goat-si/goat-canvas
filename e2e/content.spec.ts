@@ -25,6 +25,15 @@ test("edits text in place, also inside a button, and Escape keeps the old text",
   await expect(layer(page, headline.id)).toHaveText("Ship notes people read");
 });
 
+test("keeps the stored spelling of text that is only shown in capitals", async ({ page }) => {
+  await open(page);
+  const button = await find(page, "Choose Team", "button");
+  await tool(page, "patch_layers", { ops: [{ op: "update_style", nodeId: button.id, styles: { "text-transform": "uppercase" } }] });
+  await layer(page, button.id).dblclick();
+  await page.keyboard.press("Enter");
+  expect((await tool(page, "read_layers", { id: button.id })).layer.text).toBe("Choose Team");
+});
+
 test("takes a comment from pin to reply to resolved", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: "Comment", exact: true }).click();
@@ -52,6 +61,11 @@ test("takes a comment from pin to reply to resolved", async ({ page }) => {
   await page.getByRole("tab", { name: "Comments" }).click();
   await page.getByLabel("Show 1 resolved").check();
   await page.getByRole("button", { name: "Reopen" }).click();
+  await expect(pin).toHaveCount(1);
+  await pin.click();
+  await page.getByRole("button", { name: "Delete comment" }).click();
+  await expect(pin).toHaveCount(0);
+  await page.getByTestId("toast").getByRole("button", { name: "Undo" }).click();
   await expect(pin).toHaveCount(1);
 });
 
@@ -181,6 +195,9 @@ test("changes a layer in the inspector and refuses a value that makes no sense",
   await expect(field("Width")).toHaveAttribute("aria-invalid", "true");
   expect((await stylesOf(page, button.id)).width).toBeUndefined();
   await field("Width").press("Escape");
+  await expect(field("Line height")).toHaveAttribute("placeholder", "1.5");
+  await field("Line height").press("ArrowUp");
+  expect((await stylesOf(page, button.id))["line-height"]).toBe("1.55");
   await field("Font size").press("ArrowUp");
   expect((await stylesOf(page, button.id))["font-size"]).toBe("17px");
   await page.getByTestId("viewport").focus();

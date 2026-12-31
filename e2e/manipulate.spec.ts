@@ -202,6 +202,19 @@ test("leaves hidden and locked layers alone on the canvas", async ({ page }) => 
   await tool(page, "patch_layers", { ops: [{ op: "toggle", nodeId: id, locked: true }] });
   await drag(page, { x: at.cx, y: at.cy }, { x: at.cx + 50, y: at.cy + 50 });
   expect(await stylesOf(page, id)).toMatchObject({ left: "40px", top: "40px" });
+  // The layer list still reaches what is inside a locked box, but nothing there may change it.
+  const { created } = await tool(page, "patch_layers", { ops: [{ op: "insert", parentId: id, node: { tag: "p", name: "Inside", text: "Inside" } }] });
+  await page.getByRole("searchbox", { name: "Search layers" }).fill("Inside");
+  await page.locator(`[data-row="${created[0]}"]`).click();
+  await expect(page.getByText("Inside a locked layer")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Width", exact: true })).toBeDisabled();
+  await page.getByTestId("viewport").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("zzz");
+  await page.keyboard.press("Backspace");
+  await expect(layer(page, created[0])).toHaveText("Inside");
+  await expect(page.locator('[data-handle="se"]')).toBeHidden();
+  await page.getByRole("searchbox", { name: "Search layers" }).fill("");
   await tool(page, "patch_layers", { ops: [{ op: "toggle", nodeId: id, hidden: true }] });
   await expect(layer(page, id)).toBeHidden();
 });

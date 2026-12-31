@@ -122,6 +122,7 @@ button { cursor: default; }
 .menu button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 30px; padding: 4px 8px; border: 0; border-radius: 5px; background: transparent; text-align: left; }
 .menu button:hover, .menu button:focus-visible { background: var(--hover); }
 .menu kbd { font: inherit; color: var(--ink-3); font-size: 12px; }
+.menu button:hover kbd, .menu button:focus-visible kbd { color: var(--ink-2); }
 .menu hr { height: 0; margin: 4px 0; border: 0; border-top: 0.5px solid var(--line-strong); }
 .menu p { padding: 4px 8px 2px; color: var(--ink-3); font-size: 12px; }
 

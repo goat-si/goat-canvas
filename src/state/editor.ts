@@ -17,6 +17,7 @@ export interface Toast {
   readonly text: string;
   readonly detail?: string;
   readonly tone: "info" | "error";
+  readonly action?: { readonly label: string; run(): void };
 }
 export type OpenComment = { readonly kind: "thread"; readonly id: string } | { readonly kind: "draft"; readonly anchor: CommentAnchor };
 export interface TextDialog {
@@ -193,15 +194,20 @@ export class Editor {
   resolve(id: string, resolved: boolean, source: ChangeSource = "person"): void {
     this.setDoc(resolveComment(this.state.doc, id, resolved), source);
   }
+  /** Deletes a thread. Comments are outside the undo history, so the message itself offers the way back. */
   removeComment(id: string): void {
+    const comment = this.state.doc.comments[id];
+    if (!comment) return;
     this.setDoc(deleteComment(this.state.doc, id), "person");
+    const run = () => this.setDoc({ ...this.state.doc, comments: { ...this.state.doc.comments, [id]: comment } }, "person");
+    this.toast("Comment deleted", { action: { label: "Undo", run } });
   }
 
-  toast(text: string, options: { detail?: string; tone?: Toast["tone"] } = {}): void {
+  toast(text: string, options: { detail?: string; tone?: Toast["tone"]; action?: Toast["action"] } = {}): void {
     this.toastId += 1;
-    const toast: Toast = { id: this.toastId, text, tone: options.tone ?? "info", ...(options.detail ? { detail: options.detail } : {}) };
+    const toast: Toast = { id: this.toastId, text, tone: options.tone ?? "info", ...(options.detail ? { detail: options.detail } : {}), ...(options.action ? { action: options.action } : {}) };
     this.set({ toasts: [...this.state.toasts.slice(-2), toast] });
-    setTimeout(() => this.dismiss(toast.id), options.detail || options.tone === "error" ? 7000 : 3000);
+    setTimeout(() => this.dismiss(toast.id), options.detail || options.action || options.tone === "error" ? 7000 : 3000);
   }
   dismiss(id: number): void {
     if (this.state.toasts.some((toast) => toast.id === id)) this.set({ toasts: this.state.toasts.filter((toast) => toast.id !== id) });

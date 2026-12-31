@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyLayerPatches, PatchError } from "../../src/core/patch.ts";
+import { resolveComment } from "../../src/core/comments.ts";
+import { parseFrame, serializeFrame } from "../../src/core/records.ts";
 import type { LayerPatchOp } from "../../src/core/types.ts";
 import { apply, sampleDoc, treeProblems } from "../helpers.ts";
 
@@ -85,5 +87,23 @@ describe("applyLayerPatches", () => {
     ]);
     expect(doc.nodes.row!.children.slice(0, 2)).toEqual(created);
     expect(doc.nodes[created[0]!]!.children.map((id) => doc.nodes[id]!.text)).toEqual(["Hi ", "you", " there"]);
+  });
+
+  it("treats names every object has as unknown IDs", () => {
+    const doc = sampleDoc();
+    for (const id of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
+      expect(() => applyLayerPatches(doc, [{ op: "rename", nodeId: id, name: "x" }]), id).toThrow(PatchError);
+      expect(() => resolveComment(doc, id, true), id).toThrow();
+      const { created } = applyLayerPatches(doc, [{ op: "insert", parentId: "row", node: { id, tag: "div" } }]);
+      expect(created[0]).not.toBe(id);
+    }
+  });
+
+  it("stores only what it can read again", () => {
+    const { doc, dropped } = applyLayerPatches(sampleDoc(), [{ op: "insert", parentId: "row", node: { tag: "textarea", children: [{ tag: "span", text: "x" }] } }]);
+    expect(dropped).toHaveLength(1);
+    expect(parseFrame(serializeFrame(doc, "hero")!)!.nodes).toEqual(Object.fromEntries(Object.entries(doc.nodes).filter(([id]) => id !== "side")));
+    const many = { op: "insert", parentId: "side", node: { tag: "div", children: Array.from({ length: 3000 }, () => ({ tag: "p" })) } } as const;
+    expect(() => applyLayerPatches(doc, [many, many])).toThrow(/5000 layers/);
   });
 });
