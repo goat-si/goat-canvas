@@ -193,3 +193,22 @@ test("says that nothing is saved without a bridge, and offers copies by hand", a
   await app.getByRole("button", { name: "Send to GOAT Chat" }).first().click();
   await expect(app.getByTestId("toast").or(app.getByRole("dialog"))).toContainText(/copied for chat|Select the text/);
 });
+test("offers the current theme as selectable CSS when the host denies clipboard and downloads", async ({ page }) => {
+  await page.addInitScript(() => { document.execCommand = () => false; });
+  const app = await embed(page, BRIDGE);
+  await expect(app.getByTestId("save-status")).toHaveText("Saved");
+  await hostTokens(page, { "color-brand": "#165abc" });
+  await app.locator("#tab-code").click();
+  await app.getByRole("button", { name: "Tailwind @theme", exact: true }).click();
+  const preview = app.getByTestId("code");
+  await expect(preview).toContainText("--color-brand: #165abc");
+  const css = (await preview.textContent())!;
+  await expect(app.getByRole("button", { name: "Save .png" })).toHaveCount(0);
+  for (const action of ["Copy CSS", "Save theme.css"]) {
+    await app.getByRole("button", { name: action, exact: true }).click();
+    const dialog = app.getByRole("dialog");
+    await expect(dialog.getByRole("textbox")).toHaveValue(css);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+});

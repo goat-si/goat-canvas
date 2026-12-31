@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Section } from "../../components/controls.tsx";
-import { Icon } from "../../components/icons.tsx";
+import { useLayoutEffect, useMemo, useState } from "react";
+import { IconButton, Section } from "../../components/controls.tsx";
 import { contrastForNode } from "../../core/contrast.ts";
-import { createToken, deleteToken, displayName, listStudioTokens, renameToken, tokenUsage, updateToken, TOKEN_KINDS, type TokenKind } from "../../core/tokenStudio.ts";
-import { resolveStyleTokens, type TokenMap } from "../../core/tokens.ts";
+import { createToken, deleteToken, listStudioTokens, renameToken, tokenUsage, updateToken, TOKEN_KINDS, type StudioToken, type TokenKind } from "../../core/tokenStudio.ts";
+import { resolveTokenValue, type TokenMap } from "../../core/tokens.ts";
 import { isLocked } from "../../core/tree.ts";
+import type { StyleInput } from "../../core/types.ts";
+import { isImeKey } from "../../interaction/ime.ts";
 import { useApp, useEditor } from "../../state/useEditor.ts";
 import "../../styles/tokens.css";
 
@@ -15,115 +16,184 @@ const BINDINGS: Readonly<Record<TokenKind, readonly [label: string, property: st
   Font: [["Font", "font-family"]],
 };
 
-function TokenValue({ storageName, value, onChange, onCommit, onCancel }: { storageName: string; value: string; onChange: (value: string) => void; onCommit: (value: string) => void; onCancel: () => void }) {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
-  return <input className="token-value" aria-label={`${displayName(storageName)} value`} value={draft} onChange={(event) => { setDraft(event.target.value); onChange(event.target.value); }} onBlur={() => onCommit(draft)} onKeyDown={(event) => { if (event.key === "Escape") { setDraft(value); onCancel(); } if (event.key === "Enter") event.currentTarget.blur(); }} spellCheck={false} />;
+function checkedValue(kind: TokenKind, draft: string, tokens?: TokenMap): string {
+  const text = draft.trim();
+  const value = (kind === "Spacing" || kind === "Radius") && /^(?:\d*\.)?\d+$/.test(text) ? text + "px" : text;
+  const property = { Color: "color", Spacing: "padding-top", Radius: "border-top-left-radius", Font: "font-family" }[kind];
+  const resolved = resolveTokenValue(value, tokens);
+  if (!resolved || !CSS.supports(property, resolved)) throw new Error("Enter a valid value for this token type");
+  return value;
+}
+
+function binding(property: string, ref: string): StyleInput {
+  if (property === "background-color") return { "background-image": null, [property]: ref };
+  if (property === "gap") return { "row-gap": null, "column-gap": null, gap: ref };
+  if (property === "border-radius") return {
+    "border-top-left-radius": null, "border-top-right-radius": null, "border-bottom-right-radius": null, "border-bottom-left-radius": null, [property]: ref,
+  };
+  return { [property]: ref };
+}
+
+interface Draft {
+  token: StudioToken;
+  field: "name" | "value";
+  text: string;
+}
+
+function Contrast({ id }: { id: string }) {
+  const { view } = useApp();
+  const doc = useEditor((state) => state.doc);
+  const style = (key: string) => {
+    const element = view.stage.styledElementOf(key);
+    return element ? getComputedStyle(element) : undefined;
+  };
+  const result = contrastForNode(doc, id, style);
+  const current = style(id);
+  const large = parseFloat(current?.fontSize ?? "") >= (Number(current?.fontWeight) >= 700 ? 56 / 3 : 24);
+  const aa = large ? result.largeAA : result.normalAA;
+  const aaa = large ? result.largeAAA : result.normalAAA;
+  return (
+    <div className="token-contrast" role="status">
+      <strong>Contrast</strong>
+      {result.ratio === null ? <span>{result.reason}</span> : <>
+        <span>{result.ratio.toFixed(2)}:1</span>
+        <span>AA {aa ? "pass" : "fail"}</span>
+        <span>AAA {aaa ? "pass" : "fail"}</span>
+      </>}
+    </div>
+  );
 }
 
 export function TokensSection() {
   const { editor, view } = useApp();
   const doc = useEditor((state) => state.doc);
   const selection = useEditor((state) => state.selection);
-  const [editing, setEditing] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
-  const editingBase = useRef<TokenMap | undefined>(undefined);
-  const [newKind, setNewKind] = useState<TokenKind>("Color");
-  const [newName, setNewName] = useState("");
-  const [newValue, setNewValue] = useState("");
-  const used = useMemo(() => tokenUsage(doc.nodes, doc.tokens), [doc.nodes, doc.tokens]);
-  const tokens = useMemo(() => listStudioTokens(doc.tokens, used), [doc.tokens, used]);
-  const contrast = selection.length === 1 ? contrastForNode(doc, selection[0]!) : null;
-
-  useEffect(() => {
-    if (!editing) return;
-    const value = drafts[editing];
-    if (value === undefined) return;
-    const previewTokens: TokenMap = { ...(doc.tokens ?? {}), [editing]: value };
-    for (const id of selection) {
-      const node = doc.nodes[id];
-      if (!node || isLocked(doc, id)) continue;
-      view.stage.rendererFor(id)?.preview(id, resolveStyleTokens(node.styles, previewTokens));
-    }
-    view.overlay.invalidate();
-    return () => {
-      for (const id of selection) view.stage.rendererFor(id)?.restore(id);
-      view.overlay.invalidate();
-    };
-  }, [doc, drafts, editing, selection, view]);
-
+  const selected = selection.length === 1 ? doc.nodes[selection[0]!] : null;
+  const locked = selection.some((id) => isLocked(doc, id));
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [adding, setAdding] = useState(!selection.length && !Object.keys(doc.tokens ?? {}).length);
+  const [kind, setKind] = useState<TokenKind>("Color");
+  const [name, setName] = useState("");
+  const [value, setValue] = useState("");
+  const tokens = useMemo(() => listStudioTokens(doc.tokens, tokenUsage(doc.nodes, doc.tokens)), [doc.nodes, doc.tokens]);
   const fail = (error: unknown) => editor.toast(error instanceof Error ? error.message : "Token change failed", { tone: "error" });
-  const commitValue = (storageName: string, value: string) => {
-    setEditing(null);
-    setDrafts((current) => { const next = { ...current }; delete next[storageName]; return next; });
-    const expected = editingBase.current;
-    editingBase.current = undefined;
-    try { editor.editTokens(updateToken(doc.tokens ?? {}, storageName, { value }), "Update token", undefined, expected ?? doc.tokens); } catch (error) { fail(error); }
-  };
-  const bind = (storageName: string, property: string) => {
-    const ids = selection.filter((id) => !isLocked(doc, id));
-    if (ids.length === 0) {
-      editor.toast("Select an unlocked layer to bind a token", { tone: "error" });
+
+  // A draft is a renderer-only token map. Discard it on blur, Escape, selection or a remote write.
+  useLayoutEffect(() => {
+    if (draft?.field !== "value") return;
+    const { token, text } = draft;
+    if (doc.tokens?.[token.storageName] !== token.value) return;
+    let preview: TokenMap;
+    try {
+      preview = updateToken(doc.tokens, token.storageName, { value: checkedValue(token.kind, text, doc.tokens) });
+    } catch {
+      // Incomplete input is allowed while typing. Commit reports the validation error.
       return;
     }
-    editor.edit(ids.map((nodeId) => ({ op: "update_style", nodeId, styles: { [property]: `$${storageName}` } })), `Bind ${displayName(storageName)} to ${property}`);
+    const frame = requestAnimationFrame(() => {
+      if (editor.state.doc !== doc) return;
+      for (const renderer of view.stage.renderers()) renderer.render({ ...doc, tokens: preview });
+      view.overlay.invalidate();
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      for (const renderer of view.stage.renderers()) renderer.render(editor.state.doc);
+      view.overlay.invalidate();
+    };
+  }, [doc, draft, editor, view]);
+
+  const commit = () => {
+    setDraft(null);
+    if (!draft || draft.text.trim() === draft.token[draft.field]) return;
+    const { token, field, text } = draft;
+    const live = editor.state.doc;
+    try {
+      if (live.tokens?.[token.storageName] !== token.value) throw new Error("Tokens changed elsewhere");
+      if (field === "name") {
+        const mutation = renameToken(live.tokens, live.nodes, token.storageName, { name: text, kind: token.kind });
+        editor.editTokens(mutation.tokens, "Rename token", mutation.nodes, live.tokens);
+      } else {
+        const next = updateToken(live.tokens, token.storageName, { value: checkedValue(token.kind, text, live.tokens) });
+        editor.editTokens(next, "Update token", undefined, live.tokens);
+      }
+    } catch (error) { fail(error); }
   };
+
+  const input = (token: StudioToken, field: Draft["field"]) => {
+    const active = draft?.token.storageName === token.storageName && draft.field === field;
+    return <input className={`token-${field}`} spellCheck={false} aria-label={`${token.name} ${field}`}
+      title={field === "name" ? "$" + token.storageName : token.value}
+      value={active ? draft.text : token[field]}
+      onChange={(event) => setDraft({ token: active ? draft.token : token, field, text: event.target.value })}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (isImeKey(event.nativeEvent)) return;
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          setDraft(null);
+        } else if (event.key === "Enter") event.currentTarget.blur();
+      }} />;
+  };
+
   const add = () => {
     try {
-      const next = createToken(doc.tokens, { name: newName, kind: newKind, value: newValue });
-      editor.editTokens(next, "Add token", undefined, doc.tokens);
-      setNewName("");
-      setNewValue("");
+      const next = createToken(doc.tokens, { name, kind, value: checkedValue(kind, value, doc.tokens) });
+      if (editor.editTokens(next, "Add token", undefined, doc.tokens)) {
+        setName("");
+        setValue("");
+        setAdding(false);
+      }
     } catch (error) { fail(error); }
   };
-  const remove = (storageName: string) => {
-    try { editor.editTokens(deleteToken(doc.tokens ?? {}, doc.nodes, storageName), "Delete token", undefined, doc.tokens); } catch (error) { fail(error); }
+
+  const remove = (key: string) => {
+    try { editor.editTokens(deleteToken(doc.tokens ?? {}, doc.nodes, key), "Delete token", undefined, doc.tokens); }
+    catch (error) { fail(error); }
   };
-  const rename = (storageName: string, name: string, kind: TokenKind) => {
-    try {
-      const mutation = renameToken(doc.tokens ?? {}, doc.nodes, storageName, { name, kind });
-      editor.editTokens(mutation.tokens, "Rename token", mutation.nodes, doc.tokens);
-    } catch (error) { fail(error); }
-  };
+
   return (
-    <Section title="Tokens" action={<span className="token-count">{tokens.length}</span>}>
-      <p className="token-note">Reusable values stay linked across every board and component.</p>
-      {contrast && (
-        <div className="token-contrast" role="status">
-          <strong>Contrast</strong>
-          {contrast.ratio === null ? <span>{contrast.reason}</span> : <span>{contrast.ratio.toFixed(2)}:1 · AA {contrast.normalAA ? "pass" : "check"} · AAA {contrast.normalAAA ? "pass" : "check"}</span>}
-        </div>
-      )}
-      <div className="token-list">
+    <Section title="Tokens" action={<div className="token-actions"><span>{tokens.length}</span>
+      <IconButton icon={adding ? "close" : "plus"} label={adding ? "Cancel new token" : "New token"} className="is-small"
+        aria-expanded={adding} onClick={() => setAdding(!adding)} /></div>}>
+      {selected?.text !== undefined && <Contrast id={selected.id} />}
+      {adding && <form className="token-add" onSubmit={(event) => { event.preventDefault(); add(); }}>
+        <select aria-label="New token kind" value={kind} onChange={(event) => setKind(event.target.value as TokenKind)}>
+          {TOKEN_KINDS.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+        <input aria-label="New token name" placeholder="Name" value={name} onChange={(event) => setName(event.target.value)} />
+        <input aria-label="New token value" placeholder="Value" value={value} onChange={(event) => setValue(event.target.value)} />
+        <button type="submit" className="button is-solid" disabled={!name.trim() || !value.trim()}>Add</button>
+      </form>}
+      {!tokens.length && adding && <p className="token-empty">Name a value to reuse it across artboards.</p>}
+      {!!tokens.length && <div className="token-list">
         {tokens.map((token) => {
-          const kind = token.kind;
-          const value = drafts[token.storageName] ?? token.value;
+          const key = token.storageName;
+          const ref = "$" + key;
+          const resolved = resolveTokenValue(token.value, doc.tokens);
           return (
-            <article className="token-row" key={token.storageName}>
+            <article className="token-row" key={key} aria-label={ref}>
               <div className="token-row-head">
-                <span className={`token-kind is-${kind.toLowerCase()}`}>{kind}</span>
-                <input className="token-name" aria-label={`${token.name} name`} defaultValue={token.name} onBlur={(event) => {
-                  const next = event.currentTarget.value.trim();
-                  if (next && next !== token.name) rename(token.storageName, next, kind);
-                }} />
-                <button type="button" className="icon-button token-delete" aria-label={`Delete ${token.name}`} disabled={token.used} title={token.used ? "Token is in use" : "Delete token"} onClick={() => remove(token.storageName)}><Icon name="trash" /></button>
+                <span className="token-kind">
+                  {token.kind === "Color" && resolved && <span className="token-sample" style={{ backgroundColor: resolved }} />}
+                  {token.kind}
+                </span>
+                {input(token, "name")}
+                <IconButton icon="trash" className="token-delete is-small" label={`Delete ${token.name}`} disabled={token.used}
+                  title={token.used ? "Token is in use" : "Delete token"} onClick={() => remove(key)} />
               </div>
-              <TokenValue storageName={token.storageName} value={value} onChange={(next) => { if (editing !== token.storageName) editingBase.current = doc.tokens; setEditing(token.storageName); setDrafts((current) => ({ ...current, [token.storageName]: next })); }} onCommit={(next) => next === token.value ? setEditing(null) : commitValue(token.storageName, next)} onCancel={() => { editingBase.current = undefined; setEditing(null); setDrafts((current) => { const clean = { ...current }; delete clean[token.storageName]; return clean; }); }} />
-              <div className="token-bindings">
-                {BINDINGS[kind].map(([label, property]) => <button key={label} type="button" className="button" onClick={() => bind(token.storageName, property)}>{label}</button>)}
+              <div className="token-binding-row">
+                {input(token, "value")}
+                {!!selection.length && <div className="token-bindings">
+                  {BINDINGS[token.kind].map(([label, property]) => <button key={property} type="button" className="button"
+                    disabled={locked} title={`Bind ${ref} to ${label}`}
+                    aria-pressed={selection.every((id) => doc.nodes[id]?.styles[property === "padding" ? "padding-top" : property] === ref)}
+                    onClick={() => editor.edit(selection.map((nodeId) => ({ op: "update_style", nodeId, styles: binding(property, ref) })), "Bind token")}>{label}</button>)}
+                </div>}
               </div>
-              {token.used && <span className="token-used">In use</span>}
             </article>
           );
         })}
-      </div>
-      <form className="token-add" onSubmit={(event) => { event.preventDefault(); add(); }}>
-        <select aria-label="New token kind" value={newKind} onChange={(event) => setNewKind(event.target.value as TokenKind)}>{TOKEN_KINDS.map((kind) => <option key={kind}>{kind}</option>)}</select>
-        <input aria-label="New token name" placeholder="Name" value={newName} onChange={(event) => setNewName(event.target.value)} />
-        <input aria-label="New token value" placeholder="Value" value={newValue} onChange={(event) => setNewValue(event.target.value)} />
-        <button type="submit" className="button is-solid" disabled={!newName.trim() || !newValue.trim()}>Add</button>
-      </form>
-      {tokens.length === 0 && <p className="token-empty">Add a color, spacing, radius, or font token to begin.</p>}
+      </div>}
     </Section>
   );
 }

@@ -1,24 +1,33 @@
-.token-note, .token-empty { color: var(--ink-2); font-size: 12px; line-height: 16px; }
-.token-count { color: var(--ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
-.token-list { display: grid; gap: 8px; }
-.token-row { display: grid; gap: 6px; padding: 8px; border: var(--hairline-width) solid var(--line); border-radius: var(--radius); background: var(--well); }
-.token-row-head { display: grid; grid-template-columns: auto minmax(0, 1fr) 24px; align-items: center; gap: 6px; }
-.token-kind { color: var(--ink-3); font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
-.token-kind.is-color { color: var(--ink-2); }
-.token-kind.is-spacing, .token-kind.is-radius, .token-kind.is-font { color: var(--ink-3); }
-.token-name, .token-value, .token-add input, .token-add select { min-width: 0; height: 28px; padding: 0 7px; border: var(--hairline-width) solid var(--line-strong); border-radius: var(--radius); background: var(--raised); box-shadow: var(--shadow-key); }
+.token-actions, .token-kind, .token-bindings, .token-binding-row, .token-contrast {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.token-actions, .token-kind, .token-contrast, .token-empty {
+  color: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.token-kind { min-width: 54px; font-weight: 600; }
+.token-list { max-height: min(42vh, 388px); overflow: auto; scrollbar-width: thin; padding: 3px; margin: -3px; }
+.token-row { display: grid; gap: 5px; }
+.token-row + .token-row { margin-top: 8px; padding-top: 8px; border-top: var(--hairline-width) solid var(--line); }
+.token-row-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px; }
+.token-sample { width: 16px; height: 16px; border-radius: 5px; box-shadow: inset 0 0 0 var(--hairline-width) var(--line-strong); }
+.token-name, .token-value, .token-add input, .token-add select {
+  width: 100%; min-width: 0; height: 28px; padding: 0 7px; color: var(--ink);
+  border: var(--hairline-width) solid var(--line-strong); border-radius: var(--radius);
+  background: var(--well); box-shadow: var(--shadow-well); font-size: 12px;
+}
 .token-name { font-weight: 600; }
-.token-value { width: 100%; font-family: var(--mono); font-size: 12px; }
-.token-delete { width: 24px; height: 24px; color: var(--ink-3); }
-.token-delete:disabled { opacity: .35; cursor: not-allowed; }
-.token-bindings { display: flex; flex-wrap: wrap; gap: 4px; }
-.token-bindings .button { min-height: 26px; padding: 3px 7px; font-size: 11px; }
-.token-used { color: var(--ink-3); font-size: 11px; }
-.token-add { display: grid; grid-template-columns: 82px minmax(0, 1fr) minmax(0, 1fr) auto; gap: 5px; }
-.token-add .button { min-height: 28px; padding-inline: 8px; }
-.token-contrast { display: grid; gap: 2px; padding: 7px 8px; border: var(--hairline-width) solid var(--line); border-radius: var(--radius); background: var(--raised); color: var(--ink-2); font-size: 11px; line-height: 15px; }
-.token-contrast strong { color: var(--ink); font-size: 12px; }
-@media (max-width: 520px) {
-  .token-add { grid-template-columns: 1fr 1fr; }
-  .token-add .button { grid-column: 2; }
+.token-value { font-family: var(--mono); }
+.token-delete:disabled { opacity: .45; }
+.token-bindings { flex: none; gap: 4px; }
+.token-bindings .button { min-height: 28px; padding: 3px 7px; font-size: 12px; }
+.token-bindings .button[aria-pressed="true"] { background: var(--press); box-shadow: var(--shadow-well); font-weight: 600; }
+.token-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.token-add select { grid-column: 1 / -1; background: var(--raised); }
+.token-add input:first-of-type { grid-column: 1 / -1; }
+.token-add .button { min-height: 28px; padding-inline: 12px; }
+.token-contrast { flex-wrap: wrap; gap: 4px 10px; }
+.token-contrast strong { color: var(--ink); }
+@media (pointer: coarse), (max-width: 420px) {
+  .token-add :is(input, select), .token-row input { font-size: 16px; height: 44px; }
+  .token-bindings .button { min-height: 44px; min-width: 44px; padding-inline: 9px; }
 }
