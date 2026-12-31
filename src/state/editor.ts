@@ -359,7 +359,7 @@ export class Editor {
       }
       this.set({ conflicts: this.state.conflicts.filter((item) => item.copyKey !== copyKey) });
     } catch (error) {
-      this.toast("The conflict copy was kept", { detail: error instanceof Error ? error.message : undefined, tone: "error" });
+      this.toast("Could not finish conflict recovery", { detail: error instanceof Error ? error.message : undefined, tone: "error" });
     } finally {
       this.recovering.delete(copyKey);
     }

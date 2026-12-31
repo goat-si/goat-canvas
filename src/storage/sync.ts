@@ -275,12 +275,6 @@ export class DocSync {
     return comment ? serializeComment(comment) : null;
   }
 
-  /** Notes that this artboard holds no edit of this client that is not stored. */
-  private markSaved(doc: CanvasDoc, id: string): void {
-    const slot = this.slots.get(FRAME_PREFIX + id);
-    if (slot) slot.ref = doc.frames[id];
-  }
-
   private waitForBudget(): number {
     const now = Date.now();
     this.writes = this.writes.filter((at) => now - at < 60_000);
@@ -324,7 +318,8 @@ export class DocSync {
         continue;
       }
       try {
-        this.settleSlot(key, value, await this.write(key, value, slot.rev), ref, doc);
+        if (value && this.copies.hasHostCopy(key, value)) await this.conflict(survey, key, value, ref);
+        else this.settleSlot(key, value, await this.write(key, value, slot.rev), ref, doc);
       } catch (error) {
         const code = errorCode(error);
         if (code === "conflict") {
@@ -379,11 +374,12 @@ export class DocSync {
     const remote = await withTimeout(this.storage.getWithRev(key));
     const theirs = remote?.value ?? null;
     if (theirs === mine) {
+      this.copies.finish([key]);
       this.settleSlot(key, mine, remote?.rev ?? 0, ref, doc);
       return;
     }
     if (remote && this.slots.get(key)?.unclear?.includes(remote.value)) {
-      // An earlier write of ours did land. The newer version goes on top of it.
+      this.copies.finish([key]);
       this.settleSlot(key, remote.value, remote.rev, null, null);
       return;
     }
@@ -574,19 +570,17 @@ export class DocSync {
     if (Object.keys(next.nodes).length !== Object.keys(doc.nodes).length || Object.keys(next.nodes).some((id) => next.nodes[id] !== doc.nodes[id])) await this.replace([]);
   }
 
-  private cleanFrames(doc: CanvasDoc): string[] {
-    return Object.keys(doc.frames).filter((id) => this.slots.get(FRAME_PREFIX + id)?.ref === doc.frames[id]);
-  }
-
   /**
    * Takes over a page list. An artboard whose page is gone moves to the first page until its own change arrives, and does
    * not count as changed because of that. It may still come back, so the list alone never deletes it. `asStored` says that
    * the list holds no edit of this client.
    */
   private adoptPages(doc: CanvasDoc, asStored: boolean): void {
-    const clean = this.cleanFrames(doc);
     const next = inIndexOrder(repairTree(doc), this.index);
-    for (const id of clean) this.markSaved(next, id);
+    for (const id in doc.frames) {
+      const slot = this.slots.get(FRAME_PREFIX + id);
+      if (slot && slot.ref === doc.frames[id]) slot.ref = next.frames[id];
+    }
     if (asStored) this.indexRef = next;
     this.host.adopt(next, []);
   }

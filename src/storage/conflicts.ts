@@ -32,9 +32,11 @@ export interface RestoreConflictResult {
   readonly dismissed: boolean;
   readonly copyRev: number;
   readonly copyValue: string;
+  readonly backup: boolean;
 }
 
 export const COPY_SUFFIX = " (your version)";
+const RESTORE_PREFIX = "conflict-restore/";
 const MAX_OFFLINE_QUEUE = 64;
 
 function assertConflictKey(copyKey: string): void {
@@ -63,16 +65,26 @@ export function parseConflictKey(copyKey: string): Omit<ConflictCopyInfo, "name"
   return { copyKey, sourceKey, frameId: frameId && isId(frameId) ? frameId : null, timestamp };
 }
 
+export const restoreMarkerKey = (copyKey: string): string => RESTORE_PREFIX + copyKey.slice(CONFLICT_PREFIX.length);
+
+async function readConflictCopy(storage: CanvasStorage, copyKey: string) {
+  const direct = await storage.getWithRev(copyKey);
+  if (direct) return { ...direct, backup: false };
+  const marker = await storage.getWithRev(restoreMarkerKey(copyKey));
+  return marker && { ...marker, backup: true };
+}
+
 /** Lists stored conflict copies newest-first, optionally filtered to one artboard frameId. */
 export async function listConflictCopies(storage: CanvasStorage, frameId?: string): Promise<ConflictCopyInfo[]> {
   const prefix = frameId ? `${CONFLICT_PREFIX}${FRAME_PREFIX}${frameId}/` : CONFLICT_PREFIX;
-  const keys = await storage.keys(prefix);
+  const [direct, backups] = await Promise.all([storage.keys(prefix), storage.keys(restoreMarkerKey(prefix))]);
+  const keys = [...new Set([...direct, ...backups.map((key) => CONFLICT_PREFIX + key.slice(RESTORE_PREFIX.length))])];
   const parsed = keys
     .map((key) => parseConflictKey(key))
     .filter((entry): entry is Omit<ConflictCopyInfo, "name"> => entry !== null && (!frameId || entry.frameId === frameId))
     .sort((a, b) => b.timestamp - a.timestamp);
   return Promise.all(parsed.map(async (entry) => {
-    const stored = entry.frameId ? await storage.getWithRev(entry.copyKey) : null;
+    const stored = entry.frameId ? await readConflictCopy(storage, entry.copyKey) : null;
     const frame = stored ? parseFrame(stored.value) : null;
     const name = frame && frame.frame.id === entry.frameId ? frame.nodes[frame.frame.id]?.name ?? null : null;
     return { ...entry, name, copyRev: stored?.rev };
@@ -113,7 +125,7 @@ export async function restoreConflictCopy(
   options: RestoreConflictOptions = {},
 ): Promise<RestoreConflictResult> {
   assertConflictKey(copyKey);
-  const stored = await storage.getWithRev(copyKey);
+  const stored = await readConflictCopy(storage, copyKey);
   const parsed = stored ? parseFrame(stored.value) : null;
   if (!stored || !parsed || parsed.frame.id !== parseConflictKey(copyKey)?.frameId) throw new Error("conflict_copy_unreadable");
 
@@ -182,11 +194,13 @@ export async function restoreConflictCopy(
   } else {
     // Non-destructive side-by-side clone with fresh non-colliding IDs.
     const idMap = new Map<string, string>();
+    const used = new Set<string>(doc.pages.map((page) => page.id));
     const allocate = (prefix: string) => {
       let candidate = createId(prefix);
-      while (doc.nodes[candidate] || doc.frames[candidate] || [...idMap.values()].includes(candidate)) {
+      while (doc.nodes[candidate] || doc.frames[candidate] || used.has(candidate)) {
         candidate = createId(prefix);
       }
+      used.add(candidate);
       return candidate;
     };
     for (const id of Object.keys(parsed.nodes)) {
@@ -229,13 +243,20 @@ export async function restoreConflictCopy(
   if (options.dismiss !== false) {
     dismissed = await dismissConflictCopy(storage, copyKey, stored.rev);
   }
-  return { doc: nextDoc, frameId: restoredFrameId, copyKey, copyRev: stored.rev, copyValue: stored.value, dismissed };
+  return { doc: nextDoc, frameId: restoredFrameId, copyKey, copyRev: stored.rev, copyValue: stored.value, backup: stored.backup, dismissed };
 }
 
 /** Permanently deletes a single conflict copy key (`conflict/...`). Refuses non-conflict keys. */
 export async function dismissConflictCopy(storage: CanvasStorage, copyKey: string, expectedRev?: number): Promise<boolean> {
   assertConflictKey(copyKey);
-  return storage.delete(copyKey, expectedRev === undefined ? undefined : { expectedRev });
+  const backup = restoreMarkerKey(copyKey);
+  const stored = await storage.getWithRev(backup);
+  const direct = await storage.getWithRev(copyKey);
+  const options = expectedRev === undefined ? undefined : { expectedRev };
+  if (!direct) return stored ? storage.delete(backup, options) : false;
+  const removed = await storage.delete(copyKey, options);
+  if (stored && stored.value === direct.value) await storage.delete(backup, { expectedRev: stored.rev });
+  return removed;
 }
 
 export interface QueuedWrite {

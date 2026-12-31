@@ -181,11 +181,21 @@ describe("panels", () => {
     await storage.set(second, value);
     await next.discoverConflicts();
     storage.delete = async (key, options) => {
-      if (key === second) next.undo();
+      if (key === second) {
+        next.undo();
+        vi.spyOn(storage, "set").mockRejectedValueOnce(new Error("rate_limited"));
+      }
       return remove(key, options);
     };
     await next.resolveConflict(next.state.conflicts[0]!, "restore");
-    expect((await storage.getWithRev(second))?.value).toBe(value);
+    expect(await storage.getWithRev(second)).toBeNull();
+    await next.sync!.flush();
+    const afterUndo = await load();
+    expect(afterUndo.state.conflicts.map((copy) => copy.copyKey)).toEqual([second]);
+    await afterUndo.resolveConflict(afterUndo.state.conflicts[0]!, "restore");
+    expect(afterUndo.state.conflicts).toHaveLength(0);
+    expect(await storage.keys("conflict-restore/")).toEqual([]);
+    afterUndo.sync!.stop();
     expect(next.state.conflicts).toHaveLength(1);
     next.sync!.stop();
   });

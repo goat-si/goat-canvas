@@ -58,10 +58,15 @@ One key per record, so two people on two artboards never collide:
 
 | Key | Value |
 |---|---|
-| `canvas/index` | page names and artboard order |
+| `canvas/index` | page names, artboard order, pending deletions and optional design tokens |
 | `canvas/frame/<id>` | one artboard with its layers |
 | `canvas/comment/<id>` | one comment thread |
-| `conflict/<key>/<ts>` | the local version that lost a conflict |
+| `conflict/<key>/<ts>` | an artboard version set aside during conflict resolution |
+| `conflict-restore/<key>/<ts>` | recovery record while the original is being dismissed, also listed after interrupted cleanup |
+
+Studio uses the same checked HTML and Tailwind tree for import preview and insertion. Token references stay in layer styles.
+The renderer, PNG and SVG exports resolve them from the document. Browser storage and the stdio file host share the v1
+index. Concurrent changes to separate tokens merge by name. An index over 1,000 tokens stays unsaved with an error.
 
 The artboard record carries its `pageId`. If the index and the artboards disagree, the artboards win.
 Deleted artboards are listed in the index until their keys are gone, so an interrupted delete never brings one back.
@@ -71,6 +76,10 @@ another. Its rules:
 
 - On `Error("conflict")` the local artboard is stored under `conflict/<key>/<ts>` first. Only then the remote one is taken over
   and a notice offers to restore the copy. Page lists and comment threads merge without loss, so they need no copy.
+- Both text editors compare the starting text and its field version at commit. A conflicting draft becomes a separate
+  artboard copy. A failed write keeps the draft visible for retry. On startup, Studio offers saved copies again.
+- Restoring records `restoredFrom` on the new artboard. A retry reuses a matching restored tree. Only after the stored
+  tree and placement are checked does Studio dismiss the original at its expected revision.
 - A write whose answer was lost is remembered. If its value turns up in the storage, it is ours and not a conflict.
 - Merging never makes anything unsaved, only an edit on this client does. What the document shows follows from the stored
   records alone (`composeFrames`), whatever the order in which they arrive. A client that only watches writes nothing.

@@ -18,6 +18,7 @@ export function withTimeout<T>(work: Promise<T>): Promise<T> {
 interface Copy {
   copyKey: string;
   rev: number;
+  readonly hostValue?: string;
   /** All values this client has sent there. One of them in the storage means that the key is ours. */
   readonly sent: (string | null)[];
 }
@@ -37,9 +38,13 @@ export class ConflictCopies {
   async adopt(id: string, copyKey: string, value: string): Promise<void> {
     if (parseConflictKey(copyKey)?.sourceKey !== id) return;
     // Let the next write confirm the server copy by revision if its first read lost the reply.
-    this.open.set(id, { copyKey, rev: 0, sent: [value, null] });
+    this.open.set(id, { copyKey, rev: 0, hostValue: value, sent: [value, null] });
     const found = await withTimeout(this.storage.getWithRev(copyKey)).catch(() => null);
-    if (found?.value === value) this.open.set(id, { copyKey, rev: found.rev, sent: [value] });
+    if (found?.value === value) this.open.set(id, { copyKey, rev: found.rev, hostValue: value, sent: [value] });
+  }
+
+  hasHostCopy(id: string, value: string): boolean {
+    return this.open.get(id)?.hostValue === value;
   }
 
   isUpToDate(id: string, value: string): boolean {
@@ -75,13 +80,13 @@ export class ConflictCopies {
       } catch (error) {
         if (errorCode(error) !== "conflict") throw error;
         const there = await withTimeout(this.storage.getWithRev(copy.copyKey));
-        if (there && before.includes(there.value)) {
+        if (there?.value === value && before.includes(value)) {
           copy.rev = there.rev;
-          if (there.value === value) {
-            copy.sent.push(value);
-            return;
-          }
-        } else Object.assign(copy, { copyKey: fresh(), rev: 0, sent: [] });
+          copy.sent.push(value);
+          return;
+        }
+        if (there && before.includes(there.value)) copy.rev = there.rev;
+        else Object.assign(copy, { copyKey: fresh(), rev: 0, sent: [] });
       }
     }
   }

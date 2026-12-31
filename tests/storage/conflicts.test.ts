@@ -7,6 +7,7 @@ import {
   parseConflictKey,
   restoreConflictCopy,
 } from "../../src/storage/conflicts.ts";
+import { DocSync } from "../../src/storage/sync.ts";
 import { goatStorage } from "../../src/storage/goat.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { apply, sampleDoc, treeProblems } from "../helpers.ts";
@@ -101,6 +102,31 @@ describe("GOAT storage keepConflict + expectedRev: 0 + HTTP 409 recovery", () =>
     expect(restoredTexts).toContain("Local Preserved");
     expect(await listConflictCopies(storage)).toEqual([]);
     expect(cells.get(listed[0]!.copyKey)?.value).toBeNull();
+  });
+
+  it("reuses the host copy when reading the winning artboard fails after a 409", async () => {
+    const { cells, storage } = goatHostWith409();
+    let doc = sampleDoc();
+    const sync = new DocSync(storage, {
+      getDoc: () => doc, adopt: (next) => { doc = next; }, onStatus: () => {}, onConflict: () => {},
+    });
+    await sync.load();
+    sync.start();
+    await sync.flush();
+    const key = FRAME_PREFIX + "hero";
+    await storage.set(key, serializeFrame(apply(doc, [{ op: "update_text", nodeId: "title", text: "Remote" }]), "hero")!);
+    doc = apply(doc, [{ op: "update_text", nodeId: "title", text: "Local" }]);
+    const read = storage.getWithRev;
+    storage.getWithRev = async (id) => {
+      if (id !== key) return read(id);
+      storage.getWithRev = read;
+      throw new Error("storage_timeout");
+    };
+    await sync.flush();
+    await sync.flush();
+    expect([...cells.keys()].filter((id) => id.startsWith(CONFLICT_PREFIX))).toHaveLength(1);
+    expect(doc.nodes.title?.text).toBe("Remote");
+    sync.stop();
   });
 
   it("supports replace restore mode, explicit dismiss, and rejects non-conflict keys", async () => {

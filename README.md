@@ -4,7 +4,7 @@ Clean-room MIT HTML/CSS visual UI design canvas — runs standalone in any moder
 
 - **Real HTML & CSS artboards.** Every artboard renders inside its own Shadow DOM root and exports cleanly to React + Tailwind or inline-CSS HTML.
 - **People and agents edit together.** Eight typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, screenshot (`1x`/`2x`/`3x`), export code, and comment live with visual pulse feedback.
-- **Zero lost writes.** Optimistic revisioning (`expectedRev`, `0` on first create) with `keepConflict: true` preserves competing HTTP 409 writes under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
+- **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create) with `keepConflict: true` preserves competing HTTP 409 writes under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
 - **Zero network, single-file bundle.** `vite build` inlines all JS/CSS into a single `dist/index.html` (< 2 MiB, well under GOAT's 32 MiB cap) that runs under strict CSP (`default-src 'none'`).
 
 ---
@@ -80,10 +80,22 @@ All eight tools share one engine (`src/mcp/engine.ts`) and schema registry (`src
 
 ---
 
+## Studio controls
+
+Open the command palette with ⌘K or Ctrl+K and choose **Import HTML**. The preview lists unsupported classes and
+removed markup. Inline CSS and supported Tailwind utilities become editable layers at the chosen artboard width.
+
+Use the lower-right minimap to pan. Toggle the dot grid from the zoom menu or with ⌘' or Ctrl+'. With a layer or
+artboard selected, the Design panel offers 1×, 2× and 3× PNG and vector SVG exports. The Code tab shows React
+and Tailwind or HTML. SVG represents supported shapes and text. For exact browser styling, use PNG.
+
 ## Storage Sync & Conflict Recovery
 
 - **Inside GOAT:** Uses `window.goat.storage` with `getWithRev`, `onChange`, and optimistic `set(key, value, { expectedRev, keepConflict: true })` (including `expectedRev: 0` on first create). On HTTP 409 conflicts, the losing payload is preserved under `conflict/<key>/<ms>`.
 - **Standalone browser:** Uses IndexedDB with identical revision rules and cross-tab `BroadcastChannel` sync (falling back to in-memory storage inside restricted sandboxes).
+- **Recover text edits.** If a layer changes while you type, committing stores your draft as a conflict copy.
+  Restore it beside the current artboard or discard it. Saved copies are available after reloading. Storage retains
+  the latest 20 copies. If a draft cannot be saved, copy its text or retry before closing the tab.
 - **Conflict & offline helpers (`src/storage/conflicts.ts`):** Provides `listConflictCopies`, `restoreConflictCopy` (non-destructive side-by-side or replace mode), `dismissConflictCopy`, and a bounded key-coalescing `OfflineWriteQueue` for replaying queued offline writes safely.
 
 ---
