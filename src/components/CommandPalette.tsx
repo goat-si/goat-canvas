@@ -20,11 +20,11 @@ export function CommandPalette() {
 
   const close = () => editor.set({ modal: null });
   const run = (command: Command) => {
+    // In one go, so that no key typed next can reach the canvas before a dialog that the command opens.
     close();
-    // The dialog gives the focus back first, so that a command may move it on.
+    command.run();
     requestAnimationFrame(() => {
-      if (!document.querySelector(".workspace :focus")) view.viewport.focus({ preventScroll: true });
-      command.run();
+      if (!editor.state.modal && document.activeElement === document.body) view.viewport.focus({ preventScroll: true });
     });
   };
   const onKey = (event: KeyboardEvent) => {

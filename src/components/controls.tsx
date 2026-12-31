@@ -178,20 +178,36 @@ export function Slider({ label, value, disabled, onPreview, onCommit }: { label:
   );
 }
 
+type PreviewColor = (value: string | null) => void;
+
 /** Opens the system's color picker. It previews while the picker is open and commits once when it closes. */
-export function Swatch({ label, color, onPreview, onCommit }: { label: string; color: Color | null; onPreview: (value: string) => void; onCommit: (value: string) => void }) {
+export function Swatch({ label, color, onPreview, onCommit }: { label: string; color: Color | null; onPreview: PreviewColor; onCommit: (value: string) => void }) {
   const picker = useRef<HTMLInputElement>(null);
-  const latest = useRef({ alpha: 1, onCommit });
-  latest.current = { alpha: color && color.alpha > 0 ? color.alpha : 1, onCommit };
+  /** The picked color. Without it React would set the input back to the stored color before the picker closes. */
+  const [draft, setDraft] = useState<string | null>(null);
+  const alpha = color && color.alpha > 0 ? color.alpha : 1;
+  const latest = useRef({ alpha, draft, onPreview, onCommit });
+  latest.current = { alpha, draft, onPreview, onCommit };
   useEffect(() => {
     const input = picker.current!;
-    const commit = () => latest.current.onCommit(formatColor({ hex: input.value, alpha: latest.current.alpha }));
+    const commit = () => {
+      setDraft(null);
+      latest.current.onPreview(null);
+      latest.current.onCommit(formatColor({ hex: input.value, alpha: latest.current.alpha }));
+    };
     input.addEventListener("change", commit);
-    return () => input.removeEventListener("change", commit);
+    return () => {
+      input.removeEventListener("change", commit);
+      if (latest.current.draft !== null) latest.current.onPreview(null);
+    };
   }, []);
+  const shown = draft === null ? color : { hex: draft, alpha };
   return (
-    <span className="swatch" style={{ "--swatch": color ? formatColor(color) : "transparent" } as React.CSSProperties}>
-      <input ref={picker} type="color" aria-label={`${label} picker`} value={color?.hex ?? "#000000"} onChange={(event) => onPreview(formatColor({ hex: event.target.value, alpha: latest.current.alpha }))} />
+    <span className="swatch" style={{ "--swatch": shown ? formatColor(shown) : "transparent" } as React.CSSProperties}>
+      <input ref={picker} type="color" aria-label={`${label} picker`} value={shown?.hex ?? "#000000"} onChange={(event) => {
+        setDraft(event.target.value);
+        onPreview(formatColor({ hex: event.target.value, alpha }));
+      }} />
     </span>
   );
 }
@@ -204,7 +220,7 @@ export function readColor(text: string, alpha = 1): string | null {
 }
 
 /** A color of a list, such as a gradient stop: one field that also shows the opacity, as the last two digits. */
-export function ShortColor({ label, value, onPreview, onCommit }: { label: string; value: string; onPreview: (value: string) => void; onCommit: (value: string) => void }) {
+export function ShortColor({ label, value, onPreview, onCommit }: { label: string; value: string; onPreview: PreviewColor; onCommit: (value: string) => void }) {
   const color = parseColor(value);
   const digits = color && color.alpha < 1 ? Math.round(color.alpha * 255).toString(16).padStart(2, "0") : "";
   return (
@@ -217,7 +233,7 @@ export function ShortColor({ label, value, onPreview, onCommit }: { label: strin
 
 /** Swatch, hex and opacity. */
 export function ColorField({ label, value, fallback, onPreview, onCommit }: {
-  label: string; value: string; fallback?: string; onPreview: (value: string) => void; onCommit: (value: string) => void;
+  label: string; value: string; fallback?: string; onPreview: PreviewColor; onCommit: (value: string) => void;
 }) {
   const color: Color | null = parseColor(value === MIXED ? undefined : value || fallback);
   return (
@@ -235,7 +251,7 @@ export function ColorField({ label, value, fallback, onPreview, onCommit }: {
           return Number.isFinite(amount) ? percent(Math.min(1, Math.max(0, amount / 100))) : null;
         }}
         onCommit={(text) => color && onCommit(formatColor({ hex: color.hex, alpha: Number(text) / 100 }))}
-        onScrub={(text) => color && onPreview(formatColor({ hex: color.hex, alpha: text === null ? color.alpha : Number(text) / 100 }))}
+        onScrub={(text) => color && onPreview(text === null ? null : formatColor({ hex: color.hex, alpha: Number(text) / 100 }))}
       />
     </div>
   );

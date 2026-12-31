@@ -78,8 +78,10 @@ export class Editor {
   readCopy: (key: string) => Promise<string | null> = async () => null;
   private readonly listeners = new Set<() => void>();
   private toastId = 0;
-  /** The panels as they were before Cmd+\ or a narrow window closed them. */
-  private panels = { leftOpen: true, rightOpen: true };
+  /** The panels of a wide window, for when a narrow one gets wide again. */
+  private wide = { leftOpen: true, rightOpen: true };
+  /** The panels that Cmd+\ closed. */
+  private cleared: { readonly leftOpen: boolean; readonly rightOpen: boolean } | null = null;
 
   constructor(doc: CanvasDoc = createDoc()) {
     const wide = typeof innerWidth === "number" ? innerWidth : 1440;
@@ -192,6 +194,7 @@ export class Editor {
   togglePanel(side: PanelSide): void {
     const { leftOpen, rightOpen } = this.state;
     const alone = innerWidth < NARROW;
+    this.cleared = null;
     if (side === "left") this.set({ leftOpen: !leftOpen, ...(alone ? { rightOpen: false } : {}) });
     else this.set({ rightOpen: !rightOpen, ...(alone ? { leftOpen: false } : {}) });
   }
@@ -199,20 +202,27 @@ export class Editor {
   togglePanels(): void {
     const { leftOpen, rightOpen } = this.state;
     if (leftOpen || rightOpen) {
-      this.panels = { leftOpen, rightOpen };
+      this.cleared = { leftOpen, rightOpen };
       this.set({ leftOpen: false, rightOpen: false });
-    } else this.set(innerWidth < NARROW && this.panels.leftOpen ? { leftOpen: true } : this.panels);
+      return;
+    }
+    const { leftOpen: left, rightOpen: right } = this.cleared ?? { leftOpen: true, rightOpen: true };
+    this.cleared = null;
+    this.set({ leftOpen: left && !(right && innerWidth < NARROW), rightOpen: right });
   }
   /** A dock that gets narrow shows the canvas first. When it is wide again, the panels return. */
   fitPanels(narrow: boolean): void {
     const { leftOpen, rightOpen } = this.state;
-    if (!narrow) {
-      // Between the two widths the canvas has room for one panel only.
-      if (!leftOpen || !rightOpen) this.set({ leftOpen: this.panels.leftOpen && innerWidth >= 1100, rightOpen: this.panels.rightOpen });
+    if (narrow) {
+      // Panels that Cmd+\ has cleared away are still the ones to return.
+      if (leftOpen || rightOpen) this.wide = { leftOpen, rightOpen };
+      else if (this.cleared) this.wide = this.cleared;
+      this.cleared = null;
+      this.set({ leftOpen: false, rightOpen: false });
       return;
     }
-    this.panels = { leftOpen, rightOpen };
-    this.set({ leftOpen: false, rightOpen: false });
+    this.cleared = null;
+    this.set(this.wide);
   }
   openRight(rightTab: RightTab): void {
     this.set({ rightTab, rightOpen: true, ...(innerWidth < NARROW ? { leftOpen: false } : {}) });
@@ -228,7 +238,7 @@ export class Editor {
   }
   addPage(): void {
     const { doc, pageId } = addPage(this.state.doc);
-    this.changePages(doc, "Add page", { pageId, selection: [] });
+    this.changePages(doc, "Add page", { pageId, selection: [], openComment: null });
   }
   renamePage(pageId: string, name: string): void {
     this.changePages(renamePage(this.state.doc, pageId, name), "Rename page");
@@ -244,7 +254,7 @@ export class Editor {
     const page = named.pages.find((item) => item.id === added.pageId)!;
     const pages = named.pages.filter((item) => item !== page);
     pages.splice(pages.findIndex((item) => item.id === pageId) + 1, 0, page);
-    this.changePages({ ...named, pages }, "Duplicate page", { pageId: page.id, selection: [] });
+    this.changePages({ ...named, pages }, "Duplicate page", { pageId: page.id, selection: [], openComment: null });
   }
   deletePage(pageId: string): void {
     this.changePages(deletePage(this.state.doc, pageId), "Delete page");
@@ -281,7 +291,7 @@ export class Editor {
   }
 
   addConflict(notice: ConflictNotice): void {
-    this.set({ conflicts: [...this.state.conflicts.filter((item) => item.frameId !== notice.frameId), notice] });
+    this.set({ conflicts: [...this.state.conflicts.filter((item) => item.copyKey !== notice.copyKey), notice] });
   }
   dropConflict(copyKey: string): void {
     this.set({ conflicts: this.state.conflicts.filter((item) => item.copyKey !== copyKey) });

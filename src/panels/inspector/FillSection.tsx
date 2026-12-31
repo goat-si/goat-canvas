@@ -47,7 +47,7 @@ function GradientEditor({ bench, gradient }: { bench: Bench; gradient: Gradient 
       <ul className="stops">
         {gradient.stops.map((stop, i) => (
           <li key={i} className="stop">
-            <ShortColor label={`Stop ${i + 1}`} value={stop.color} onPreview={(color) => show(withStop(i, { color }))} onCommit={(color) => store(withStop(i, { color }))} />
+            <ShortColor label={`Stop ${i + 1}`} value={stop.color} onPreview={(color) => show(color === null ? null : withStop(i, { color }))} onCommit={(color) => store(withStop(i, { color }))} />
             <Field label={`Stop ${i + 1} place in percent`} short="%" value={String(stop.at)} step={1} parse={percent} onCommit={(text) => store(withStop(i, { at: Number(text) }))} onScrub={(text) => show(text === null ? null : withStop(i, { at: Number(text) }))} />
             <IconButton icon="close" label={`Remove stop ${i + 1}`} className="is-small" disabled={gradient.stops.length < 3} onClick={() => store({ ...gradient, stops: gradient.stops.filter((_stop, at) => at !== i) })} />
           </li>
@@ -68,7 +68,7 @@ function Presets({ bench }: { bench: Bench }) {
 }
 
 export function FillSection({ bench }: { bench: Bench }) {
-  const { read, set, put, preview, doc } = bench;
+  const { read, set, put, preview, scrub, doc } = bench;
   const image = read("background-image");
   const gradient = image === MIXED ? null : parseGradient(image);
   const mode = image === MIXED ? MIXED : gradient ? "gradient" : image && image !== "none" ? "custom" : "solid";
@@ -89,7 +89,7 @@ export function FillSection({ bench }: { bench: Bench }) {
       {mode === "custom" && <p className="custom-value"><code>{image}</code>This fill was written by hand. Pick a type to replace it.</p>}
       {gradient ? <GradientEditor bench={bench} gradient={gradient} /> : (
         <>
-          <ColorField label="Fill" value={read("background-color")} onPreview={(value) => preview({ "background-color": value })} onCommit={put("background-color", "Fill")} />
+          <ColorField label="Fill" value={read("background-color")} onPreview={scrub("background-color")} onCommit={put("background-color", "Fill")} />
           {colors.length > 0 && (
             <div className="swatches" role="group" aria-label="Colors in this document">
               {colors.map((color) => <button key={color} type="button" className="swatch-button" style={{ "--swatch-fill": `linear-gradient(${color}, ${color})` } as React.CSSProperties} title={color} aria-label={color} aria-pressed={formatColor(parseColor(read("background-color")) ?? { hex: "", alpha: 1 }) === color} onClick={() => set({ "background-color": color }, "Fill")} />)}

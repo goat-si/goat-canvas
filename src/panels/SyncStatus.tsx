@@ -17,7 +17,7 @@ export function SyncStatus() {
   const lost = storage?.kind === "memory";
   const bad = lost || status.state === "error";
   const place = storage?.kind === "goat" ? "GOAT Sync" : lost ? "No storage" : "This browser";
-  const state = lost ? "Closing this window loses the work" : { saved: storage?.kind === "goat" ? "Live, all changes stored" : "All changes stored", saving: "Storing changes", unsaved: "Changes wait to be stored", error: status.detail ?? "Changes are not stored" }[status.state];
+  const state = lost ? "Closing this window loses the work" : { saved: storage?.kind === "goat" ? "Live, all changes stored" : "All changes stored", saving: "Storing changes", unsaved: "Waiting to store", error: status.detail ?? "Changes are not stored" }[status.state];
   const show = () => {
     // Changes on several pages are shown one page at a time, the first one now.
     const pageId = frameOf(doc, changed[0]!)?.pageId;

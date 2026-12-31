@@ -38,9 +38,14 @@ export function dropOps(doc: CanvasDoc, moving: readonly string[], { id, where }
   return moveOps(doc, moving, parentId, after(doc.nodes[parentId]!.children));
 }
 
-/** Where a drop lands for a pointer at `at`, from 0 at the top of a row to 1 at its bottom. null when nothing would move. */
-export function placeAt(doc: CanvasDoc, moving: readonly string[], id: string, at: number): DropPlace | null {
-  const inside = canHold(doc, id) && moving.every((item) => !doc.frames[item]);
-  const place: DropPlace = { id, where: inside && at > 0.28 && at < 0.72 ? "inside" : at < 0.5 ? "before" : "after" };
+/**
+ * Where a drop lands for a pointer at `at`, from 0 at the top of a row to 1 at its bottom. null when nothing would move.
+ * Below an open row comes its first layer, so there the lower edge means the place in front of that one.
+ */
+export function placeAt(doc: CanvasDoc, moving: readonly string[], id: string, at: number, open = false): DropPlace | null {
+  const layers = moving.every((item) => !doc.frames[item]);
+  const inside = layers && canHold(doc, id);
+  const first = open && layers ? doc.nodes[id]?.children[0] : undefined;
+  const place: DropPlace = inside && at > 0.28 && at < 0.72 ? { id, where: "inside" } : at < 0.5 ? { id, where: "before" } : first ? { id: first, where: "before" } : { id, where: "after" };
   return dropOps(doc, moving, place).length > 0 ? place : null;
 }

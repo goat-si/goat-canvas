@@ -5,6 +5,8 @@ import type { CanvasView } from "../interaction/canvasView.ts";
 import type { Editor } from "../state/editor.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 
+type Preview = Readonly<Record<string, string | null>>;
+
 /** What the sections of the inspector work with: the selected layers, their styles, and the ways to show and store a change. */
 export interface Bench {
   readonly editor: Editor;
@@ -21,9 +23,11 @@ export interface Bench {
   /** What the browser shows for a property that is not set. Only if it is the same for every selected layer. */
   now(property: string, format?: (style: CSSStyleDeclaration) => string): string;
   set(styles: StyleInput, label: string): void;
+  /** `set` where each layer gets styles of its own, still as one step. */
+  setEach(styles: (node: LayerNode) => StyleInput, label: string): void;
   put(property: string, label: string): (value: string) => void;
   /** Shows styles on the canvas without storing them. null brings the stored ones back. */
-  preview(styles: Readonly<Record<string, string | null>> | null): void;
+  preview(styles: Preview | ((node: LayerNode) => Preview) | null): void;
   /** `preview` for one property, in the form a dragged field needs. */
   scrub(property: string): (value: string | null) => void;
 }
@@ -50,19 +54,20 @@ export function useBench(): Bench | null {
     const value = first.styles[property] ?? "";
     return nodes.every((node) => (node.styles[property] ?? "") === value) ? value : MIXED;
   };
-  const set = (styles: StyleInput, label: string) => {
-    editor.edit(nodes.map((node): LayerPatchOp => ({ op: "update_style", nodeId: node.id, styles })), label);
+  const setEach = (styles: (node: LayerNode) => StyleInput, label: string) => {
+    editor.edit(nodes.map((node): LayerPatchOp => ({ op: "update_style", nodeId: node.id, styles: styles(node) })), label);
   };
-  const preview = (styles: Readonly<Record<string, string | null>> | null) => {
+  const set = (styles: StyleInput, label: string) => setEach(() => styles, label);
+  const preview: Bench["preview"] = (styles) => {
     for (const node of nodes) {
       const renderer = view.stage.rendererFor(node.id);
-      if (styles) renderer?.preview(node.id, styles);
+      if (styles) renderer?.preview(node.id, typeof styles === "function" ? styles(node) : styles);
       else renderer?.restore(node.id);
     }
     view.overlay.invalidate();
   };
   return {
-    editor, view, doc, nodes, first, read, set, preview,
+    editor, view, doc, nodes, first, read, set, setEach, preview,
     frame: nodes.length === 1 ? doc.frames[first.id] ?? null : null,
     locked: nodes.some((node) => isLocked(doc, node.id)),
     drawing: nodes.some((node) => node.tag === "svg"),

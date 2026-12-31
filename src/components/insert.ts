@@ -49,7 +49,8 @@ export function placeFor(doc: CanvasDoc, anchor: string | null, wide: boolean): 
     return { parentId: root.id, index: top ? root.children.indexOf(top) + 1 : root.children.length };
   }
   let id = anchor;
-  if (canHold(doc, id)) return { parentId: id, index: doc.nodes[id]!.children.length };
+  // A box that holds something already is a finished thing, such as a card. The next one goes beside it, as with paste.
+  if (canHold(doc, id) && (doc.frames[id] || doc.nodes[id]!.children.length === 0)) return { parentId: id, index: doc.nodes[id]!.children.length };
   while (doc.nodes[id]?.parentId) {
     const parentId = doc.nodes[id]!.parentId!;
     if (canHold(doc, parentId)) return { parentId, index: doc.nodes[parentId]!.children.indexOf(id) + 1 };

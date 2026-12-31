@@ -33,7 +33,7 @@ export function listCommands(view: CanvasView): Command[] {
   const action = (id: string, label: string, icon: IconName, run: () => void, more: Partial<Command> = {}): Command => ({ id, group: "Actions", label, icon, run, ...more });
   return [
     ...BLOCKS.map((block): Command => ({ id: `block-${block.name.toLowerCase().replace(/\s+/g, "-")}`, group: "Blocks", label: block.name, icon: block.wide ? "block" : "box", hint: block.wide ? "Section" : "Element", words: `insert add ${block.words}`, run: () => insertLayer(editor, view, block) })),
-    ...ARTBOARDS.map((size): Command => ({ id: `board-${size.width}`, group: "Artboards", label: `${size.name} ${size.width}`, icon: "frame", hint: `${size.width} × ${size.height}`, words: "insert add new artboard frame screen social share image", run: () => addArtboard(editor, view, size) })),
+    ...ARTBOARDS.map((size): Command => ({ id: `board-${size.width}`, group: "Artboards", label: `${size.name} ${size.width}`, icon: "frame", hint: `${size.width} × ${size.height}`, words: `insert add new artboard frame screen social share image ${size.width}x${size.height}`, run: () => addArtboard(editor, view, size) })),
     action("import", "Import HTML or paste code", "code", () => editor.set({ modal: "import" }), { words: "insert file upload markup" }),
     action("theme", `Switch to ${next} theme`, next === "dark" ? "moon" : "sun", () => chooseTheme(view, next), { words: "toggle appearance mode color dark light" }),
     action("fit", "Zoom to fit", "fit", () => view.fitPage(true), { keys: "⇧1", words: "view all artboards" }),

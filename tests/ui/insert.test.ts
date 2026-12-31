@@ -22,6 +22,17 @@ describe("blocks", () => {
     expect(sizes).toEqual(expect.arrayContaining(["1440x900", "1280x800", "768x1024", "390x844", "1200x630"]));
     expect(new Set(sizes).size).toBe(sizes.length);
   });
+  it.each([["Avatar", "Badge"], ["Pricing Card", "Form Card"], ["Input", "Button"]])("puts one block after another: %s, then %s", (first, second) => {
+    let doc = sampleDoc();
+    let anchor = "side";
+    for (const name of [first, second]) {
+      const result = applyLayerPatches(doc, insertOps(doc, "page-1", placeFor(doc, anchor, false), BLOCKS.find((block) => block.name === name)!));
+      doc = result.doc;
+      anchor = result.created[0]!;
+    }
+    expect(doc.nodes.side!.children).toHaveLength(2);
+    expect(doc.nodes.side!.children[1]).toBe(anchor);
+  });
   it("makes an artboard when there is no place", () => {
     const doc = sampleDoc();
     const { doc: next, created } = applyLayerPatches(doc, insertOps(doc, "page-1", null, { node: BLOCKS[0]!.node, name: "Hero", wide: true }));
@@ -33,7 +44,8 @@ describe("blocks", () => {
 describe("the place of a new layer", () => {
   const doc = sampleDoc();
   it("goes into a box, or after a layer that cannot hold it", () => {
-    expect(placeFor(doc, "row", false)).toEqual({ parentId: "row", index: 2 });
+    expect(placeFor(doc, "side", false)).toEqual({ parentId: "side", index: 0 });
+    expect(placeFor(doc, "row", false)).toEqual({ parentId: "hero", index: 2 });
     expect(placeFor(doc, "a", false)).toEqual({ parentId: "row", index: 1 });
     expect(placeFor(doc, "title", false)).toEqual({ parentId: "hero", index: 1 });
   });

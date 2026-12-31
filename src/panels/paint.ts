@@ -42,7 +42,10 @@ export function parseGradient(value: string): Gradient | null {
     if (!words[0] || words.length > 2 || Number.isNaN(at) || /^[\d.-]/.test(words[0])) return null;
     stops.push({ color: words[0], at });
   }
-  return stops.length < 2 ? null : { angle: ((angle % 360) + 360) % 360, stops: placeStops(stops) };
+  if (stops.length < 2) return null;
+  const placed = placeStops(stops);
+  // CSS pushes a stop that lies before its neighbor forward. Sorting it instead would change the picture.
+  return placed.some((stop, i) => i > 0 && stop.at < placed[i - 1]!.at) ? null : { angle: ((angle % 360) + 360) % 360, stops: placed };
 }
 
 export const formatGradient = ({ angle, stops }: Gradient): string =>
@@ -86,6 +89,12 @@ export function readCorners(styles: Readonly<Record<string, string>>): Corners |
   const [a = "", b = a, c = a, d = b] = short;
   const found = [a, b, c, d].map((value, i) => styles[`border-${CORNERS[i]}-radius`] ?? value);
   return found.some((value) => splitTopLevel(value, " ").length > 1) ? null : (found as unknown as Corners);
+}
+
+/** The same corners with one of them changed. Elliptic corners stay as they are. */
+export function changeCorner(styles: Readonly<Record<string, string>>, at: number, value: string): Record<string, string | null> {
+  const corners = readCorners(styles);
+  return corners ? writeCorners(corners.map((corner, i) => (i === at ? value : corner)) as unknown as Corners) : {};
 }
 
 /** Always the short form alone. Both forms side by side would depend on the order they were written in. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatGradient, formatShadows, parseGradient, parseShadows, readCorners, writeCorners } from "../../src/panels/paint.ts";
+import { changeCorner, formatGradient, formatShadows, parseGradient, parseShadows, readCorners, writeCorners } from "../../src/panels/paint.ts";
 
 describe("gradients", () => {
   it("reads angles, sides and stops, and works out the places CSS leaves open", () => {
@@ -10,7 +10,7 @@ describe("gradients", () => {
     expect(parseGradient("linear-gradient(-90deg, red, blue)")?.angle).toBe(270);
   });
   it("leaves alone what it could not write back the same way", () => {
-    for (const value of ["", "none", "radial-gradient(red, blue)", "linear-gradient(to top left, red, blue)", "linear-gradient(red 10px, blue)", "linear-gradient(red 0% 50%, blue)", "linear-gradient(red, 30%, blue)", "linear-gradient(red, blue), linear-gradient(red, blue)", "linear-gradient(0.5turn, red, blue)"]) expect(parseGradient(value), value).toBeNull();
+    for (const value of ["", "none", "radial-gradient(red, blue)", "linear-gradient(to top left, red, blue)", "linear-gradient(red 10px, blue)", "linear-gradient(red 0% 50%, blue)", "linear-gradient(red, 30%, blue)", "linear-gradient(red, blue), linear-gradient(red, blue)", "linear-gradient(0.5turn, red, blue)", "linear-gradient(red 50%, blue 20%)"]) expect(parseGradient(value), value).toBeNull();
   });
   it("writes stops in order", () => {
     const text = formatGradient({ angle: 45, stops: [{ color: "blue", at: 80 }, { color: "red", at: 10 }] });
@@ -40,6 +40,11 @@ describe("corners", () => {
     expect(readCorners({ "border-radius": "8px", "border-top-right-radius": "2px" })).toEqual(["8px", "2px", "8px", "8px"]);
     expect(readCorners({})).toEqual(["", "", "", ""]);
     expect(readCorners({ "border-radius": "10px / 20px" })).toBeNull();
+  });
+  it("changes one corner of each layer and keeps its others", () => {
+    expect(changeCorner({ "border-radius": "8px" }, 0, "4px")["border-radius"]).toBe("4px 8px 8px 8px");
+    expect(changeCorner({ "border-radius": "16px 2px" }, 0, "4px")["border-radius"]).toBe("4px 2px 16px 2px");
+    expect(changeCorner({ "border-radius": "10px / 20px" }, 0, "4px")).toEqual({});
   });
   it("writes one short form and clears the longer names", () => {
     expect(writeCorners(["8px", "8px", "8px", "8px"])).toEqual({ "border-radius": "8px", "border-top-left-radius": null, "border-top-right-radius": null, "border-bottom-right-radius": null, "border-bottom-left-radius": null });

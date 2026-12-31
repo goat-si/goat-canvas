@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ARTBOARDS } from "./components/blocks.ts";
 import { CanvasTools } from "./components/CanvasTools.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { CommentLayer } from "./components/CommentLayer.tsx";
 import { ImportDialog } from "./components/ImportDialog.tsx";
+import { addArtboard } from "./components/insert.ts";
 import { ConflictBar, Dialog, Toasts } from "./components/Notices.tsx";
 import { SelectionBar } from "./components/SelectionBar.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { CanvasView } from "./interaction/canvasView.ts";
 import { listenToKeyboard } from "./interaction/keyboard.ts";
-import { addPreset, PRESETS } from "./interaction/presets.ts";
 import { LayersPanel } from "./panels/LayersPanel.tsx";
 import { RightPanel } from "./panels/RightPanel.tsx";
 import { type Editor, NARROW, type Phase, SHEET } from "./state/editor.ts";
@@ -35,6 +36,14 @@ function Opening({ phase, onRetry }: { phase: Phase; onRetry: () => void }) {
   );
 }
 
+/** Lets a field store what was typed. React tells a field that goes away nothing. */
+function finishTyping(view: CanvasView): void {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !active.closest(".panel")) return;
+  active.blur();
+  view.viewport.focus({ preventScroll: true });
+}
+
 /** Keys that work everywhere in the app, also while a field has the focus. They run before the canvas sees them. */
 function listenToAppKeys(view: CanvasView): () => void {
   const { editor } = view;
@@ -42,10 +51,13 @@ function listenToAppKeys(view: CanvasView): () => void {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.isComposing || editor.state.dialog) return;
     const { modal } = editor.state;
     if (event.key.toLowerCase() === "k") {
+      if (modal === "import") return;
       view.text.finish();
       editor.set({ modal: modal === "palette" ? null : "palette" });
-    } else if (event.code === "Backslash" && !modal) editor.togglePanels();
-    else return;
+    } else if (event.code === "Backslash" && !modal) {
+      finishTyping(view);
+      editor.togglePanels();
+    } else return;
     event.preventDefault();
     event.stopPropagation();
   };
@@ -54,9 +66,12 @@ function listenToAppKeys(view: CanvasView): () => void {
 }
 
 /** Follows the width of the window or the dock. */
-function watchWidth(editor: Editor): () => void {
+function watchWidth(view: CanvasView): () => void {
   const narrow = matchMedia(`(max-width: ${NARROW - 1}px)`);
-  const onChange = () => editor.fitPanels(narrow.matches);
+  const onChange = () => {
+    finishTyping(view);
+    view.editor.fitPanels(narrow.matches);
+  };
   narrow.addEventListener("change", onChange);
   return () => narrow.removeEventListener("change", onChange);
 }
@@ -68,7 +83,7 @@ function Workspace({ editor }: { editor: Editor }) {
   const [view, setView] = useState<CanvasView | null>(null);
   useEffect(() => {
     const next = new CanvasView(editor, viewport.current!, world.current!, overlay.current!);
-    const stops = [listenToAppKeys(next), listenToKeyboard(next), watchWidth(editor)];
+    const stops = [listenToAppKeys(next), listenToKeyboard(next), watchWidth(next)];
     setView(next);
     return () => {
       for (const stop of stops) stop();
@@ -138,7 +153,7 @@ function CanvasState() {
         <div className="empty-page">
           <h1>This page is empty</h1>
           <p>Start with an artboard. You can also draw one with F, or paste HTML.</p>
-          <div>{PRESETS.map((preset) => <button key={preset.name} type="button" className="button" onClick={() => addPreset(editor, view, preset)}>{preset.name}</button>)}</div>
+          <div>{ARTBOARDS.map((size) => <button key={size.name} type="button" className="button" title={`${size.width} × ${size.height}`} onClick={() => addArtboard(editor, view, size)}>{size.name}</button>)}</div>
           <div>
             <button type="button" className="button is-quiet" onClick={() => editor.set({ modal: "palette" })}>Insert a block</button>
             <button type="button" className="button is-quiet" onClick={() => editor.set({ modal: "import" })}>Import HTML</button>

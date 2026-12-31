@@ -135,9 +135,9 @@ export function LayersPanel() {
     event.preventDefault();
     event.stopPropagation();
   };
-  const onDragOver = (event: DragEvent, node: LayerNode) => {
+  const onDragOver = (event: DragEvent, { node, open: isOpen }: Row) => {
     const rect = event.currentTarget.getBoundingClientRect();
-    const place = placeAt(doc, dragging.current, node.id, (event.clientY - rect.top) / rect.height);
+    const place = placeAt(doc, dragging.current, node.id, (event.clientY - rect.top) / rect.height, isOpen);
     if (place) event.preventDefault();
     setDrop((now) => (now?.id === place?.id && now?.where === place?.where ? now : place));
   };
@@ -168,7 +168,7 @@ export function LayersPanel() {
                   event.dataTransfer.effectAllowed = "move";
                   event.dataTransfer.setData("text/plain", node.name);
                 }}
-                onDragOver={(event) => onDragOver(event, node)}
+                onDragOver={(event) => onDragOver(event, row)}
                 onDragLeave={(event) => !event.currentTarget.contains(event.relatedTarget as Node | null) && setDrop(null)}
                 onDragEnd={() => {
                   dragging.current = [];

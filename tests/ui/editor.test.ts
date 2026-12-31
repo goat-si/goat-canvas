@@ -60,6 +60,34 @@ describe("panels", () => {
     editor.fitPanels(false);
     expect(open(editor)).toEqual([true, true]);
   });
+  it("never gets stuck without panels, whatever hid them", () => {
+    at(1440);
+    const editor = new Editor(sampleDoc());
+    const resize = (width: number) => {
+      at(width);
+      editor.fitPanels(width < 860);
+    };
+    editor.togglePanels();
+    resize(440);
+    resize(1440);
+    expect(open(editor)).toEqual([true, true]);
+    editor.togglePanels();
+    editor.togglePanels();
+    expect(open(editor)).toEqual([true, true]);
+    resize(440);
+    editor.togglePanel("left");
+    editor.togglePanels();
+    editor.togglePanels();
+    expect(open(editor)).toEqual([true, false]);
+    editor.togglePanels();
+    resize(900);
+    expect(open(editor)).toEqual([true, true]);
+  });
+  it("keeps every copy of an artboard that was changed twice elsewhere", () => {
+    const editor = new Editor(sampleDoc());
+    for (const copyKey of ["one", "two", "two"]) editor.addConflict({ frameId: "hero", name: "Hero", copyKey });
+    expect(editor.state.conflicts.map((notice) => notice.copyKey)).toEqual(["one", "two"]);
+  });
 });
 
 describe("changes from outside", () => {

@@ -6,7 +6,7 @@ export interface ArtboardSize {
   readonly width: number;
   readonly height: number;
 }
-const SCREENS: readonly ArtboardSize[] = [...PRESETS, { name: "Laptop", width: 1280, height: 800 }, { name: "Tablet", width: 768, height: 1024 }];
+const SCREENS: readonly ArtboardSize[] = [...PRESETS, { name: "Laptop", width: 1280, height: 800 }, { name: "Small tablet", width: 768, height: 1024 }];
 /** Screens from wide to narrow, then the picture that a shared link shows. */
 export const ARTBOARDS: readonly ArtboardSize[] = [...[...SCREENS].sort((a, b) => b.width - a.width), { name: "OG card", width: 1200, height: 630 }];
 

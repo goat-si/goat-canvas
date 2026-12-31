@@ -8,13 +8,19 @@ import { Modal } from "./Modal.tsx";
 import { readHtml } from "./readHtml.ts";
 
 const WIDTHS = [1440, 1280, 768, 390].map((width) => ({ value: String(width), label: String(width) }));
+/** Code that was not imported yet. Closing the dialog by accident must not throw it away. */
+let unfinished = "";
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 export function ImportDialog() {
   const { editor, view } = useApp();
   const doc = useEditor((state) => state.doc);
   const selected = useEditor((state) => state.selection[0] ?? null);
-  const [source, setSource] = useState("");
+  const [source, setText] = useState(unfinished);
+  const setSource = (text: string) => {
+    unfinished = text;
+    setText(text);
+  };
   const [target, setTarget] = useState<"new" | "here">("new");
   const [width, setWidth] = useState("1280");
   const [failed, setFailed] = useState<string | null>(null);
@@ -22,6 +28,10 @@ export function ImportDialog() {
   const report = useMemo(() => readHtml(read), [read]);
   const place = selected && !isLocked(doc, selected) ? placeFor(doc, selected, false) : null;
   const close = () => editor.set({ modal: null });
+  const cancel = () => {
+    unfinished = "";
+    close();
+  };
   const load = async (file: File | undefined) => {
     if (!file) return;
     setFailed(null);
@@ -36,7 +46,7 @@ export function ImportDialog() {
     const now = readHtml(source);
     if (!now.html) return;
     const here = target === "here" && place !== null;
-    if (insertLayer(editor, view, { node: { html: now.html }, name: "Imported HTML", wide: false, width: Number(width), alone: !here })) close();
+    if (insertLayer(editor, view, { node: { html: now.html }, name: "Imported HTML", wide: false, width: Number(width), alone: !here })) cancel();
   };
   return (
     <Modal label="Import HTML" className="import" onClose={close}>
@@ -60,7 +70,7 @@ export function ImportDialog() {
         <Segments label="Put it" value={place ? target : "new"} options={[{ value: "new", label: "New artboard" }, ...(place ? [{ value: "here", label: `In "${doc.nodes[place.parentId]!.name}"` }] : [])]} onChange={(value) => setTarget(value as typeof target)} />
         {(target === "new" || !place) && <Segments label="Size" value={width} options={WIDTHS} onChange={setWidth} />}
       </div>
-      <footer><button type="button" className="button" onClick={close}>Cancel</button><button type="button" className="button is-solid" disabled={!report.html} onClick={submit}>Import</button></footer>
+      <footer><button type="button" className="button" onClick={cancel}>Cancel</button><button type="button" className="button is-solid" disabled={!report.html} onClick={submit}>Import</button></footer>
     </Modal>
   );
 }

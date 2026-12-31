@@ -26,7 +26,7 @@ export function ShadowSection({ bench }: { bench: Bench }) {
         {(shadows ?? []).map((shadow, i) => (
           <li key={i} className="effect">
             <div className="effect-head">
-              <ShortColor label={`Layer ${i + 1} color`} value={shadow.color} onPreview={(color) => show(changed(i, { color }))} onCommit={(color) => store(changed(i, { color }))} />
+              <ShortColor label={`Layer ${i + 1} color`} value={shadow.color} onPreview={(color) => show(color === null ? null : changed(i, { color }))} onCommit={(color) => store(changed(i, { color }))} />
               <button type="button" className="button is-toggle" aria-pressed={shadow.inset} onClick={() => store(changed(i, { inset: !shadow.inset }))}>Inside</button>
               <IconButton icon="close" label={`Remove layer ${i + 1}`} className="is-small" onClick={() => store((shadows ?? []).filter((_shadow, at) => at !== i))} />
             </div>

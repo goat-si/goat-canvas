@@ -44,6 +44,8 @@ describe("drops in the layer list", () => {
     expect([0.1, 0.5, 0.9].map((at) => placeAt(doc, ["a"], "side", at)?.where)).toEqual([undefined, "inside", undefined]);
     expect([0.1, 0.4, 0.9].map((at) => placeAt(doc, ["last"], "side", at)?.where)).toEqual(["before", "before", undefined]);
     expect(placeAt(doc, [], "side", 0.5)).toBeNull();
+    expect(placeAt(doc, ["title"], "row", 0.9)).toEqual({ id: "row", where: "after" });
+    expect(placeAt(doc, ["title"], "row", 0.9, true)).toEqual({ id: "a", where: "before" });
   });
   it("refuses a drop into itself, a mix of artboards and layers, and anything locked", () => {
     expect(dropOps(doc, ["row"], { id: "a", where: "before" })).toEqual([]);
