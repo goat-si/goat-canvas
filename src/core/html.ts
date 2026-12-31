@@ -1,0 +1,141 @@
+export interface HtmlElement {
+  readonly tag: string;
+  readonly attrs: Record<string, string>;
+  readonly children: HtmlChild[];
+}
+export type HtmlChild = HtmlElement | string;
+
+export const VOID_TAGS = new Set("area base br col embed hr img input link meta param source track wbr".split(" "));
+const RAW_TEXT = new Set("script style iframe noembed noframes noscript xmp plaintext textarea title".split(" "));
+const BLOCKS = new Set(
+  "address article aside blockquote div dl fieldset figure footer form h1 h2 h3 h4 h5 h6 header hr main nav ol p pre section table ul".split(" "),
+);
+const CLOSES: Record<string, readonly string[]> = {
+  li: ["li"], dt: ["dt", "dd"], dd: ["dt", "dd"], tr: ["tr", "td", "th"], td: ["td", "th"], th: ["td", "th"], option: ["option"],
+  tbody: ["thead", "tbody", "tr", "td", "th"], thead: ["tbody", "tr", "td", "th"],
+};
+const SCOPE = new Set("ul ol dl table svg button".split(" "));
+
+const SVG_CASE = new Map(
+  `linearGradient radialGradient clipPath textPath viewBox preserveAspectRatio gradientUnits gradientTransform patternUnits
+  patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits markerWidth markerHeight markerUnits refX refY
+  stdDeviation spreadMethod pathLength foreignObject animateTransform animateMotion feImage feGaussianBlur feOffset feBlend
+  feColorMatrix feComposite feFlood feMerge feMergeNode feDropShadow feMorphology filterUnits primitiveUnits`
+    .split(/\s+/).map((name) => [name.toLowerCase(), name]),
+);
+export const svgCase = (name: string) => SVG_CASE.get(name.toLowerCase()) ?? name.toLowerCase();
+
+const ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", copy: "\u00a9", reg: "\u00ae", trade: "\u2122", hellip: "\u2026",
+  mdash: "\u2014", ndash: "\u2013", lsquo: "\u2018", rsquo: "\u2019", ldquo: "\u201c", rdquo: "\u201d", bull: "\u2022", middot: "\u00b7",
+  rarr: "\u2192", larr: "\u2190", uarr: "\u2191", darr: "\u2193", times: "\u00d7", check: "\u2713", euro: "\u20ac", pound: "\u00a3", yen: "\u00a5",
+  colon: ":", tab: "\t", newline: "\n", lpar: "(", rpar: ")", sol: "/", bsol: "\\",
+};
+
+export function decodeEntities(text: string): string {
+  return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z][a-z0-9]*));?/gi, (whole, hex, dec, name) => {
+    if (name) return ENTITIES[name] ?? ENTITIES[String(name).toLowerCase()] ?? whole;
+    const code = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10);
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
+  });
+}
+
+const ATTRIBUTE = /([^\s"'<>/=\u0000]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+
+function readTag(source: string, start: number): { end: number; body: string } | null {
+  let quote = "";
+  for (let i = start; i < source.length; i += 1) {
+    const char = source[i]!;
+    if (quote) {
+      if (char === quote) quote = "";
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === ">") return { end: i, body: source.slice(start, i) };
+  }
+  return null;
+}
+
+/**
+ * A small forgiving HTML reader. It never touches a DOM, and its output is data that still has to pass the sanitizer.
+ * Text inside script-like elements is skipped, not returned.
+ */
+export function parseHtml(source: string): HtmlChild[] {
+  const root: HtmlElement = { tag: "#root", attrs: {}, children: [] };
+  const stack: HtmlElement[] = [root];
+  const top = () => stack[stack.length - 1]!;
+  const inSvg = () => stack.some((element) => element.tag === "svg");
+  const addText = (text: string) => {
+    if (text) top().children.push(decodeEntities(text));
+  };
+  const closeOpen = (names: readonly string[]) => {
+    for (let i = stack.length - 1; i > 0; i -= 1) {
+      if (names.includes(stack[i]!.tag)) {
+        stack.length = i;
+        i = stack.length;
+      } else if (SCOPE.has(stack[i]!.tag)) return;
+    }
+  };
+  let at = 0;
+  while (at < source.length) {
+    const open = source.indexOf("<", at);
+    if (open < 0) {
+      addText(source.slice(at));
+      break;
+    }
+    addText(source.slice(at, open));
+    if (source.startsWith("<!--", open)) {
+      const end = source.indexOf("-->", open + 4);
+      at = end < 0 ? source.length : end + 3;
+      continue;
+    }
+    const next = source[open + 1] ?? "";
+    if (next === "!" || next === "?") {
+      const end = source.indexOf(">", open);
+      at = end < 0 ? source.length : end + 1;
+      continue;
+    }
+    if (!/[a-z/]/i.test(next)) {
+      addText("<");
+      at = open + 1;
+      continue;
+    }
+    const tag = readTag(source, open + 1);
+    if (!tag) break;
+    at = tag.end + 1;
+    const closing = tag.body.startsWith("/");
+    const body = closing ? tag.body.slice(1) : tag.body;
+    const rawName = /^[^\s/>]+/.exec(body)?.[0] ?? "";
+    const name = inSvg() || rawName.toLowerCase() === "svg" ? svgCase(rawName) : rawName.toLowerCase();
+    if (closing) {
+      for (let i = stack.length - 1; i > 0; i -= 1) {
+        if (stack[i]!.tag.toLowerCase() === name.toLowerCase()) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+    const svg = inSvg() || name === "svg";
+    const attrs: Record<string, string> = {};
+    for (const [, key, double, single, plain] of body.slice(rawName.length).matchAll(ATTRIBUTE)) {
+      const attr = svg ? svgCase(key!) : key!.toLowerCase();
+      if (!(attr in attrs)) attrs[attr] = decodeEntities(double ?? single ?? plain ?? "");
+    }
+    if (!svg) {
+      if (CLOSES[name]) closeOpen(CLOSES[name]);
+      if (BLOCKS.has(name) && top().tag === "p") stack.pop();
+    }
+    const element: HtmlElement = { tag: name, attrs, children: [] };
+    top().children.push(element);
+    if (RAW_TEXT.has(name)) {
+      const end = source.toLowerCase().indexOf(`</${name}`, at);
+      const text = source.slice(at, end < 0 ? source.length : end);
+      if (name === "textarea") element.children.push(decodeEntities(text));
+      const close = end < 0 ? -1 : source.indexOf(">", end);
+      at = close < 0 ? source.length : close + 1;
+      continue;
+    }
+    if (VOID_TAGS.has(name) || (svg && /\/\s*$/.test(body))) continue;
+    stack.push(element);
+  }
+  return root.children;
+}

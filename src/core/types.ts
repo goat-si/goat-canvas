@@ -1,0 +1,105 @@
+export type StyleMap = Readonly<Record<string, string>>;
+export type AttrMap = Readonly<Record<string, string>>;
+
+export interface LayerNode {
+  readonly id: string;
+  readonly tag: string;
+  readonly name: string;
+  /** null only for the root layer of an artboard, which shares the artboard's ID. */
+  readonly parentId: string | null;
+  readonly children: readonly string[];
+  readonly styles: StyleMap;
+  readonly attrs: AttrMap;
+  readonly text?: string;
+  readonly hidden?: boolean;
+  readonly locked?: boolean;
+}
+
+export interface ArtboardFrame {
+  readonly id: string;
+  readonly pageId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  /** Rises with every content change. Agents send it back as `expectedRev`. */
+  readonly rev: number;
+}
+
+export interface CanvasPage {
+  readonly id: string;
+  readonly name: string;
+  readonly frameIds: readonly string[];
+}
+
+export interface CommentMessage {
+  readonly id: string;
+  readonly author: string;
+  readonly body: string;
+  readonly at: number;
+}
+
+export interface CanvasComment {
+  readonly id: string;
+  readonly pageId: string;
+  readonly frameId?: string;
+  readonly nodeId?: string;
+  /** Position inside the anchor layer, 0 to 1 on each axis. */
+  readonly u: number;
+  readonly v: number;
+  /** Fallback position in artboard coordinates, or canvas coordinates without an artboard. */
+  readonly x: number;
+  readonly y: number;
+  readonly resolved: boolean;
+  readonly messages: readonly CommentMessage[];
+}
+
+export interface CanvasDoc {
+  readonly id: string;
+  readonly name: string;
+  readonly pages: readonly CanvasPage[];
+  readonly frames: Readonly<Record<string, ArtboardFrame>>;
+  readonly nodes: Readonly<Record<string, LayerNode>>;
+  readonly comments: Readonly<Record<string, CanvasComment>>;
+}
+
+export type StyleInput = Readonly<Record<string, string | number | null>>;
+export type AttrInput = Readonly<Record<string, string | number | boolean | null>>;
+
+export interface LayerTreeInput {
+  readonly id?: string;
+  readonly tag?: string;
+  readonly name?: string;
+  readonly text?: string;
+  readonly styles?: StyleInput;
+  readonly attrs?: AttrInput;
+  readonly children?: readonly LayerNodeInput[];
+  readonly hidden?: boolean;
+  readonly locked?: boolean;
+}
+
+/** A layer as a tree, or as an HTML fragment with inline styles. */
+export type LayerNodeInput = LayerTreeInput | { readonly html: string };
+
+export type LayerPatchOp =
+  | { readonly op: "insert"; readonly parentId: string; readonly index?: number; readonly node: LayerNodeInput }
+  | { readonly op: "update_style"; readonly nodeId: string; readonly styles: StyleInput }
+  | { readonly op: "update_text"; readonly nodeId: string; readonly text: string }
+  | { readonly op: "update_attrs"; readonly nodeId: string; readonly attrs: AttrInput }
+  | { readonly op: "rename"; readonly nodeId: string; readonly name: string }
+  | { readonly op: "toggle"; readonly nodeId: string; readonly hidden?: boolean; readonly locked?: boolean }
+  | { readonly op: "move"; readonly nodeId: string; readonly parentId: string; readonly index?: number }
+  | { readonly op: "duplicate"; readonly nodeId: string; readonly parentId?: string | null }
+  | { readonly op: "delete"; readonly nodeId: string };
+
+export interface PatchResult {
+  readonly doc: CanvasDoc;
+  /** Everything the sanitizer removed, one readable line each. */
+  readonly dropped: readonly string[];
+  /** Top layers created by insert and duplicate, in op order. */
+  readonly created: readonly string[];
+  /** Every layer that was added or changed. */
+  readonly changed: readonly string[];
+  /** Artboards whose `rev` rose. */
+  readonly frames: readonly string[];
+}
