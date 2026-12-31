@@ -88,13 +88,13 @@ export function Field({ label, short, brief, value, placeholder, mixed = MIXED, 
   const canScrub = "onPointerDown" in scrub;
   return (
     <div className={`field${invalid ? " is-invalid" : ""}${canScrub ? " can-scrub" : ""}${dragNumber ? " drag-number" : ""}`}>
-      <label htmlFor={id} className={short === undefined ? "field-label" : "field-short"} title={canScrub ? `${translated}. Drag to change` : translated} {...(dragNumber ? {} : scrub)}>
-        <span aria-hidden={short === undefined && brief === undefined ? undefined : true}>{short ?? brief ?? translated}</span>
+      <label htmlFor={id} className={short === undefined ? "field-label" : "field-short"} title={canScrub ? t("{label}. Drag to change", { label: translated }) : translated} {...(dragNumber ? {} : scrub)}>
+        <span aria-hidden={short === undefined && brief === undefined ? undefined : true}>{short !== undefined ? t(short) : brief ? t(brief) : translated}</span>
         {(short !== undefined || brief !== undefined) && <span className="sr-only">{translated}</span>}
       </label>
       <input
         ref={input} id={id} type="text" value={shown} disabled={disabled} spellCheck={false} autoComplete="off" aria-invalid={invalid || undefined}
-        placeholder={value === MIXED || placeholder === MIXED ? mixed : placeholder}
+        placeholder={value === MIXED || placeholder === MIXED ? t(mixed) : placeholder && t(placeholder)}
         {...(dragNumber ? scrub : {})}
         onChange={(event) => {
           setDraft(event.target.value);
@@ -139,7 +139,7 @@ export function Select({ label, value, options, other = (text) => text, onChange
       <label htmlFor={id} className="field-label">{t(label)}</label>
       <select id={id} value={value} onChange={(event) => onChange(event.target.value)}>
         {!known && <option value={value}>{value === MIXED ? t(MIXED) : value ? other(value) : t("Not set")}</option>}
-        {options.map((option) => <option key={option.value} value={option.value}>{t(option.label)}</option>)}
+        {options.map((option) => <option key={option.value} value={option.value}>{label === "Layer" || (label === "Place in" && option.label !== "New artboard") ? option.label : t(option.label)}</option>)}
       </select>
     </div>
   );
@@ -216,7 +216,7 @@ export function Swatch({ label, color, onPreview, onCommit }: { label: string; c
   const shown = draft === null ? color : { hex: draft, alpha };
   return (
     <span className="swatch" style={{ "--swatch": shown ? formatColor(shown) : "transparent" } as React.CSSProperties}>
-      <input ref={picker} type="color" aria-label={`${t(label)} picker`} value={shown?.hex ?? "#000000"} onChange={(event) => {
+      <input ref={picker} type="color" aria-label={t("{label} picker", { label: t(label) })} value={shown?.hex ?? "#000000"} onChange={(event) => {
         setDraft(event.target.value);
         onPreview(formatColor({ hex: event.target.value, alpha }));
       }} />
@@ -239,12 +239,13 @@ function useSwatchColor(value: string | undefined) {
 
 /** A color of a list, such as a gradient stop: one field that also shows the opacity, as the last two digits. */
 export function ShortColor({ label, value, onPreview, onCommit }: { label: string; value: string; onPreview: PreviewColor; onCommit: (value: string) => void }) {
+  const t = useT();
   const color = useSwatchColor(value);
   const digits = color && color.alpha < 1 ? Math.round(color.alpha * 255).toString(16).padStart(2, "0") : "";
   return (
     <>
       <Swatch label={label} color={color} onPreview={onPreview} onCommit={onCommit} />
-      <Field label={`${label} value`} short="" value={color && !value.includes("$") ? color.hex + digits : value} parse={(text) => (text ? readColor(text) : null)} onCommit={onCommit} />
+      <Field label={t("{label} value", { label: t(label) })} short="" value={color && !value.includes("$") ? color.hex + digits : value} parse={(text) => (text ? readColor(text) : null)} onCommit={onCommit} />
     </>
   );
 }
@@ -259,12 +260,12 @@ export function ColorField({ label, value, fallback, onPreview, onCommit }: {
     <div className="color-field" role="group" aria-label={t(label)}>
       <Swatch label={label} color={color} onPreview={onPreview} onCommit={onCommit} />
       <Field
-        label={`${label} value`} short="" value={value && color && !value.includes("$") ? color.hex : value} placeholder={fallback === undefined ? "None" : "Inherited"}
+        label={t("{label} value", { label: t(label) })} short="" value={value && color && !value.includes("$") ? color.hex : value} placeholder={fallback === undefined ? "None" : "Inherited"}
         parse={(text) => (text === "" ? "" : readColor(text, color && color.alpha > 0 ? color.alpha : 1))}
         onCommit={onCommit}
       />
       <Field
-        label={`${label} opacity in percent`} short="%" value={value && color ? percent(color.alpha) : ""} disabled={!value || !color} step={1}
+        label={t("{label} opacity in percent", { label: t(label) })} short="%" value={value && color ? percent(color.alpha) : ""} disabled={!value || !color} step={1}
         parse={(text) => {
           const amount = Number.parseFloat(text);
           return Number.isFinite(amount) ? percent(Math.min(1, Math.max(0, amount / 100))) : null;

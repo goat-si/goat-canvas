@@ -17,7 +17,7 @@ const SELF: Readonly<Record<Edge, string>> = { left: "flex-start", center: "cent
 
 /** Where layers are on the canvas, whatever the zoom. */
 function itemsOf({ view, nodes }: Bench): Item[] {
-  const camera = view.camera.camera;
+  const camera = view.camera.drawn;
   return nodes.flatMap(({ id }) => {
     const rect = view.overlay.rectOf(id);
     return rect ? [{ id, rect: screenRectToCanvas(rect, camera) }] : [];
@@ -34,29 +34,31 @@ export function ArrangeBar({ bench }: { bench: Bench }) {
     return element ? getComputedStyle(element) : null;
   };
   const free = !boards && nodes.every((node) => !doc.frames[node.id] && styleOf(node.id)?.position === "absolute");
-  const parents = nodes.map((node) => (node.parentId ? view.stage.styledElementOf(node.parentId) : null));
-  const axes = new Set(parents.map((parent) => (parent && getComputedStyle(parent).display.includes("flex") ? flowAxis(parent) : null)));
-  const parentId = nodes[0]?.parentId ?? null;
+  const parents = nodes.map((node) => node.parentId ? view.stage.styledElementOf(node.parentId) : null);
+  const axes = new Set(parents.map((parent) => parent && getComputedStyle(parent).display.includes("flex") ? flowAxis(parent) : null));
+  const parentId = nodes[0]?.parentId;
   const parent = parentId ? doc.nodes[parentId] : null;
-  const parentElement = parentId ? view.stage.styledElementOf(parentId) : null;
-  const parentDisplay = String(parent?.styles.display ?? (parentElement ? getComputedStyle(parentElement).display : ""));
-  const parentDirection = String(parent?.styles["flex-direction"] ?? (parentElement ? getComputedStyle(parentElement).flexDirection : "row"));
-  const sameParent = Boolean(parentId && parent && nodes.every((node) => node.parentId === parentId));
-  const flexAxis = parentDisplay.includes("flex") ? (parentDirection.startsWith("row") ? "x" : "y") : null;
-  const fullFlexGroup = Boolean(sameParent && parent && flexAxis && nodes.length === parent.children.length && parent.children.every((id) => nodes.some((node) => node.id === id)));
+  const flow = parents[0] && getComputedStyle(parents[0]);
+  const flexAxis = !boards && !free && parent && flow?.display.includes("flex") && nodes.every((node) => node.parentId === parentId)
+    ? flowAxis(parents[0]!) : null;
+  // Changing the parent's gap would also move unselected siblings. Mixed
+  // positioned children and wrapped lines cannot share one equal interval.
+  const fullFlexGroup = flexAxis && flow?.flexWrap === "nowrap" && parent?.children.length === nodes.length
+    && nodes.every(({ id }) => styleOf(id)?.position !== "absolute" && styleOf(id)?.display !== "none");
   /** The direction in which a layer in the flow can choose its own place. */
   const cross: Axis | null = boards || free || axes.size !== 1 ? null : axes.has("x") ? "y" : axes.has("y") ? "x" : null;
 
   const mixed = !boards && nodes.some((node) => doc.frames[node.id]);
-  const partialFlex = !boards && !free && axes.size === 1 && Boolean(flexAxis) && !fullFlexGroup;
-  const why = locked ? "Locked" : mixed ? "Select only artboards, or only layers" : partialFlex ? "Select all items in the flex group" : boards ? "Select two or more artboards" : "Set Place to Free, or put it in a row or column";
+  const partialFlex = flexAxis && !fullFlexGroup;
+  const flexReason = flow?.flexWrap !== "nowrap" ? "Select a single unwrapped flex group" : "Select all items in the flex group";
+  const why = locked ? "Locked" : mixed ? "Select only artboards, or only layers" : partialFlex ? flexReason : fullFlexGroup ? "Use the flex direction" : boards ? "Select two or more artboards" : "Set Place to Free, or put it in a row or column";
   const canAlign = (edge: Edge) => !locked && (boards ? nodes.length > 1 : free || cross === axisOf(edge));
   const canSpread = (axis: Axis) => !locked && nodes.length > 2 && (boards || free || (fullFlexGroup && flexAxis === axis));
-  const canTidy = !locked && nodes.length > 1 && (boards || free || fullFlexGroup);
+  const canTidy = canSpread("x") || canSpread("y");
 
   const move = (axis: Axis, shifts: readonly Shift[], label: string) => {
     if (fullFlexGroup && flexAxis === axis) {
-      editor.edit([{ op: "update_style", nodeId: parentId!, styles: { "justify-content": "space-between", gap: null } }], label);
+      editor.edit([{ op: "update_style", nodeId: parentId!, styles: { "justify-content": "space-between", gap: null, "row-gap": null, "column-gap": null } }], label);
       return;
     }
     const ops = shifts.filter((shift) => Math.round(shift.by) !== 0).map(({ id, by: distance }): LayerPatchOp => {
@@ -70,13 +72,13 @@ export function ArrangeBar({ bench }: { bench: Bench }) {
   };
   const tidy = () => {
     if (fullFlexGroup) {
-      editor.edit([{ op: "update_style", nodeId: parentId!, styles: { "justify-content": "space-between", "align-items": "center", gap: null } }], "Auto tidy-up");
+      editor.edit([{ op: "update_style", nodeId: parentId!, styles: { "justify-content": "space-between", "align-items": "center", gap: null, "row-gap": null, "column-gap": null } }], "Auto tidy-up");
       return;
     }
     const items = itemsOf(bench);
+    if (items.length !== nodes.length) return;
     const axis = dominantAxis(items);
     const shifts = tidyShifts(items, axis);
-    const byId = new Map(shifts.map((shift) => [shift.id, shift]));
     const ops = shifts.flatMap(({ id, x, y }): LayerPatchOp[] => {
       const frame = doc.frames[id];
       if (frame) return [{ op: "update_style", nodeId: id, styles: { left: frame.x + Math.round(x), top: frame.y + Math.round(y) } }];
@@ -86,12 +88,12 @@ export function ArrangeBar({ bench }: { bench: Bench }) {
       const nowY = Number.parseFloat(style.top) || 0;
       return [{ op: "update_style", nodeId: id, styles: { left: Math.round(nowX + x), top: Math.round(nowY + y), right: null, bottom: null } }];
     });
-    if (byId.size > 0) editor.edit(ops, "Auto tidy-up");
+    if (ops.length === nodes.length) editor.edit(ops, "Auto tidy-up");
   };
   const align = (edge: Edge) => {
     if (cross) return bench.set({ "align-self": SELF[edge] }, "Align");
     const items = itemsOf(bench);
-    const camera = view.camera.camera;
+    const camera = view.camera.drawn;
     const box = nodes.length === 1 && nodes[0]!.parentId ? view.overlay.rectOf(nodes[0]!.parentId) : null;
     const within = box ? screenRectToCanvas(box, camera) : unionRects(items.map((item) => item.rect));
     if (within) move(axisOf(edge), alignShifts(items, edge, within), "Align");
@@ -103,7 +105,7 @@ export function ArrangeBar({ bench }: { bench: Bench }) {
       ))}
       <IconButton icon="spreadX" label={t("Distribute across")} disabled={!canSpread("x")} title={canSpread("x") ? t("Distribute across") : `${t("Distribute across")}. ${t(nodes.length <= 2 ? "Select three or more" : why)}`} onClick={() => move("x", spreadShifts(itemsOf(bench), "x"), "Distribute")} />
       <IconButton icon="spreadY" label={t("Distribute down")} disabled={!canSpread("y")} title={canSpread("y") ? t("Distribute down") : `${t("Distribute down")}. ${t(nodes.length <= 2 ? "Select three or more" : why)}`} onClick={() => move("y", spreadShifts(itemsOf(bench), "y"), "Distribute")} />
-      <IconButton icon="fit" label={t("Auto tidy-up")} disabled={!canTidy} title={canTidy ? t("Auto tidy-up") : `${t("Auto tidy-up")}. ${t(why)}`} onClick={tidy} />
+      <IconButton icon="fit" label={t("Auto tidy-up")} disabled={!canTidy} title={canTidy ? t("Auto tidy-up") : `${t("Auto tidy-up")}. ${t(nodes.length <= 2 ? "Select three or more" : why)}`} onClick={tidy} />
     </div>
   );
 }

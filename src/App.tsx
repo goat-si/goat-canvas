@@ -1,6 +1,6 @@
 import { isImeKey } from "./interaction/ime.ts";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useT } from "./app/locale.ts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useLocale, useT } from "./app/locale.ts";
 import { ARTBOARDS } from "./components/blocks.ts";
 import { CanvasTools } from "./components/CanvasTools.tsx";
 import { IconButton } from "./components/controls.tsx";
@@ -25,6 +25,8 @@ import "./styles/prototype.css";
 import "./styles/locale.css";
 
 export function App({ editor, onRetry }: { editor: Editor; onRetry: () => void }) {
+  const locale = useLocale();
+  useLayoutEffect(() => { document.documentElement.lang = locale; }, [locale]);
   const phase = useSyncExternalStore(editor.subscribe, () => editor.state.phase);
   if (phase.name === "ready") return <Workspace editor={editor} />;
   return <Opening phase={phase} onRetry={onRetry} />;
@@ -193,7 +195,7 @@ function CanvasState() {
         <div className="empty-page">
           <h1>{t("This page is empty")}</h1>
           <p>{t("Start with an artboard. You can also draw one with F, or paste HTML.")}</p>
-          <div>{ARTBOARDS.map((size) => <button key={size.name} type="button" className="button" title={`${size.width} × ${size.height}`} onClick={() => addArtboard(editor, view, size)}>{size.name}</button>)}</div>
+          <div>{ARTBOARDS.map((size) => <button key={size.name} type="button" className="button" title={`${size.width} × ${size.height}`} onClick={() => addArtboard(editor, view, size)}>{t(size.name)}</button>)}</div>
           <div>
             <button type="button" className="button" onClick={() => editor.set({ modal: "templates" })}>{t("Starter templates")}</button>
             <button type="button" className="button is-quiet" onClick={() => editor.set({ modal: "palette" })}>{t("Insert a block")}</button>

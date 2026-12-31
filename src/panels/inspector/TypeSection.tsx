@@ -1,3 +1,4 @@
+import { useT } from "../../app/locale.ts";
 import { useLayoutEffect, useRef, useState } from "react";
 import { ColorField, Field, Section, Segments, Select } from "../../components/controls.tsx";
 import { Icon } from "../../components/icons.tsx";
@@ -23,6 +24,7 @@ const ALIGN = [
 ];
 
 export function TextContent({ bench: { editor, first } }: { bench: Bench }) {
+  const t = useT();
   const [draft, setDraft] = useState<string | null>(null);
   const editing = useRef<{ start: Bench["doc"]; text: string } | null>(null);
   const id = first.id;
@@ -32,7 +34,7 @@ export function TextContent({ bench: { editor, first } }: { bench: Bench }) {
     if (pending) editor.commitText(pending.start, id, pending.text);
   }, [editor, id]);
   return (
-    <label className="text-content"><span className="sr-only">Text content</span>
+    <label className="text-content"><span className="sr-only">{t("Text content")}</span>
       <textarea value={draft ?? first.text} rows={2} spellCheck={false}
         onFocus={() => {
           editing.current = { start: editor.state.doc, text: first.text! };

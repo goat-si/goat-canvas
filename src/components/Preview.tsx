@@ -1,3 +1,5 @@
+import { savePrototype } from "../interaction/download.ts";
+import { useT } from "../app/locale.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { presentable, presentationOrder } from "../core/prototype.ts";
 import { frameOf, subtreeIds } from "../core/tree.ts";
@@ -36,6 +38,7 @@ function visibleLink(element: Element) {
 
 /** The art and its hit areas share one transform. Resizing or sliding never moves them apart. */
 function Slide({ doc, frame, actualSize, navigate }: SlideProps) {
+  const t = useT();
   const art = useRef<HTMLDivElement>(null);
   const [hotspots, setHotspots] = useState<Hotspot[]>([]);
   useLayoutEffect(() => {
@@ -90,7 +93,7 @@ function Slide({ doc, frame, actualSize, navigate }: SlideProps) {
       <div ref={art} inert className="preview-art" />
       {hotspots.map(({ id, destination, ...rect }) => (
         <button key={id} type="button" className="preview-hotspot" data-link-hotspot="" data-testid={`preview-hotspot-${id}`}
-          aria-label={`Go to ${doc.nodes[destination]?.name}`} style={rect}
+          aria-label={t("Go to {name}", { name: doc.nodes[destination]!.name })} style={rect}
           onClick={() => navigate(destination, doc.nodes[id]?.transition)} />
       ))}
     </div>
@@ -98,6 +101,7 @@ function Slide({ doc, frame, actualSize, navigate }: SlideProps) {
 }
 
 export function PresentPreview() {
+  const t = useT();
   const { editor } = useApp();
   const doc = useEditor((state) => state.doc);
   const pageId = useEditor((state) => state.pageId);
@@ -137,7 +141,7 @@ export function PresentPreview() {
   };
   const close = () => editor.set({ modal: null });
   return (
-    <Modal label="Present preview" className="present" onClose={close}>
+    <Modal label={t("Present preview")} className="present" onClose={close}>
       <div className="present-shell" onKeyDown={(event) => {
         if (isImeKey(event.nativeEvent) || event.ctrlKey || event.metaKey || event.altKey) return;
         if (frame && event.key.toLowerCase() === "h") {
@@ -151,14 +155,14 @@ export function PresentPreview() {
       }}>
         <header className="present-bar">
           <div className="present-title" aria-live="polite">
-            <Icon name="play" /><span>{frame ? doc.nodes[frame.id]!.name : "Present"}</span>
+            <Icon name="play" /><span>{frame ? doc.nodes[frame.id]!.name : t("Present")}</span>
             {frame && <small>{frame.width} × {frame.height}</small>}
           </div>
           <div className="present-actions">
             {frame && <span className="present-counter">{at + 1} / {frames.length}</span>}
-            <button type="button" className="icon-button" aria-label="Previous artboard" title="Previous artboard (←)" disabled={frames.length < 2} onClick={() => step(-1)}><Icon name="chevron" /></button>
-            <button type="button" className="icon-button" aria-label="Next artboard" title="Next artboard (→)" disabled={frames.length < 2} onClick={() => step(1)}><Icon name="chevron" /></button>
-            <button type="button" className="icon-button" aria-label="Close present preview" data-autofocus="" onClick={close}><Icon name="close" /></button>
+            <button type="button" className="icon-button" aria-label={t("Previous artboard")} title={`${t("Previous artboard")} (←)`} disabled={frames.length < 2} onClick={() => step(-1)}><Icon name="chevron" /></button>
+            <button type="button" className="icon-button" aria-label={t("Next artboard")} title={`${t("Next artboard")} (→)`} disabled={frames.length < 2} onClick={() => step(1)}><Icon name="chevron" /></button>
+            <button type="button" className="icon-button" aria-label={t("Close present preview")} data-autofocus="" onClick={close}><Icon name="close" /></button>
           </div>
         </header>
         <div ref={stage} tabIndex={-1} className={`present-stage${missed ? " is-missed" : ""}`} data-transition={current.transition}
@@ -166,17 +170,19 @@ export function PresentPreview() {
           onPointerDown={(event) => {
             if (!hints && !(event.target instanceof Element && event.target.closest("[data-link-hotspot]"))) pulse();
           }}>
-          {frame ? <Slide key={frame.id} frame={frame} actualSize={actualSize} doc={doc} navigate={navigate} /> : <p className="present-empty">No visible artboards on this page</p>}
+          {frame ? <Slide key={frame.id} frame={frame} actualSize={actualSize} doc={doc} navigate={navigate} /> : <p className="present-empty">{t("No visible artboards on this page")}</p>}
         </div>
         <footer className="present-foot">
           {frame && <>
             <Segments label="Zoom" value={actualSize ? "actual" : "fit"} onChange={(mode) => setActualSize(mode === "actual")}
               options={[{ value: "fit", label: "Fit" }, { value: "actual", label: "100%" }]} />
             <button type="button" className="button present-hints" aria-pressed={hints} aria-keyshortcuts="H" onClick={toggleHints}>
-              <Icon name="link" />Hotspot hints<kbd aria-hidden="true">H</kbd>
+              <Icon name="link" />{t("Hotspot hints")}<kbd aria-hidden="true">H</kbd>
             </button>
+            <button type="button" className="icon-button" aria-label={t("Export Interactive Prototype (.html)")}
+              title={t("Export Interactive Prototype (.html)")} onClick={() => savePrototype(editor, frame.pageId)}><Icon name="download" /></button>
           </>}
-          <span><kbd>←</kbd><kbd>→</kbd> Artboards</span><span><kbd>Esc</kbd> Exit</span>
+          <span><kbd>←</kbd><kbd>→</kbd> {t("Artboards")}</span><span><kbd>Esc</kbd> {t("Exit")}</span>
         </footer>
       </div>
     </Modal>

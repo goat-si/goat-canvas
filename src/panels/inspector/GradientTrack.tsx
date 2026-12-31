@@ -1,3 +1,4 @@
+import { useT } from "../../app/locale.ts";
 import { useRef } from "react";
 import { useScrub } from "../../components/useScrub.ts";
 import { resolveTokenValue, type TokenMap } from "../../core/tokens.ts";
@@ -13,6 +14,7 @@ interface TrackProps {
 const bounded = (at: number) => Math.max(0, Math.min(100, at));
 
 function Handle({ stops, index, tokens, onPreview, onCommit }: TrackProps & { index: number }) {
+  const t = useT();
   const { color, at } = stops[index]!;
   const handle = useRef<HTMLButtonElement>(null);
   const width = useRef(0);
@@ -44,7 +46,7 @@ function Handle({ stops, index, tokens, onPreview, onCommit }: TrackProps & { in
   };
   return (
     <button {...scrub} ref={handle} type="button" className="gradient-handle" role="slider"
-      aria-label={`Stop ${index + 1} position`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={at} aria-valuetext={`${at}%`}
+      aria-label={t("Stop {n} position", { n: index + 1 })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={at} aria-valuetext={`${at}%`}
       title={`${color} · ${at}%`} style={{ left: `${at}%` }}
       onKeyDown={(event) => {
         const next = step(event.key, event.shiftKey ? 10 : 1);

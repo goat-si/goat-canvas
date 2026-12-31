@@ -1,3 +1,4 @@
+import { useT } from "../app/locale.ts";
 import { isImeKey } from "../interaction/ime.ts";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef } from "react";
 import type { PanelSide } from "../state/editor.ts";
@@ -11,6 +12,7 @@ let share = 50;
 
 /** The top edge of a panel in a narrow window, where the panel is a sheet under the canvas. */
 export function SheetGrip({ side }: { side: PanelSide }) {
+  const t = useT();
   const { editor } = useApp();
   const grip = useRef<HTMLDivElement>(null);
   const drag = useRef<{ y: number; from: number } | null>(null);
@@ -38,7 +40,7 @@ export function SheetGrip({ side }: { side: PanelSide }) {
     settle(Math.max(LOWEST, next));
   };
   return (
-    <div ref={grip} className="sheet-grip" role="separator" tabIndex={0} aria-orientation="horizontal" aria-label="Panel height" aria-valuemin={LOWEST} aria-valuemax={HIGHEST} aria-valuenow={share} onKeyDown={onKey}
+    <div ref={grip} className="sheet-grip" role="separator" tabIndex={0} aria-orientation="horizontal" aria-label={t("Panel height")} aria-valuemin={LOWEST} aria-valuemax={HIGHEST} aria-valuenow={share} onKeyDown={onKey}
       onPointerDown={(event) => {
         event.currentTarget.setPointerCapture(event.pointerId);
         drag.current = { y: event.clientY, from: share };

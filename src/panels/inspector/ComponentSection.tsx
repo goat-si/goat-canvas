@@ -40,15 +40,15 @@ export function InstanceSection({ bench, root }: { bench: Bench; root: LayerNode
       <div className="component-origin">
         <Icon name="component" /><strong title={master?.name}>{master?.component ? master.name : t("Master unavailable")}</strong>
       </div>
-      {master?.component && <button className="button" type="button" onClick={() => showComponent(view, master.id)}>Go to master component</button>}
-      <button className="button is-quiet" type="button" disabled={isLocked(doc, root.id)} onClick={() => detachInstance(view, root.id)}>Detach instance</button>
+      {master?.component && <button className="button" type="button" onClick={() => showComponent(view, master.id)}>{t("Go to master component")}</button>}
+      <button className="button is-quiet" type="button" disabled={isLocked(doc, root.id)} onClick={() => detachInstance(view, root.id)}>{t("Detach instance")}</button>
       <h2>{t("Overrides")}</h2>
       {choices.length > 1 && <Select label="Layer" value={first.id} options={choices} onChange={(id) => showComponent(view, id)} />}
       <fieldset disabled={locked}>
         {first.text !== undefined && first.children.length === 0 && <TextContent bench={bench} />}
         <div className="override-status">
-          <label><input type="checkbox" checked={!first.hidden} onChange={() => editor.edit([{ op: "toggle", nodeId: first.id, hidden: !first.hidden }], "Instance visibility")} />Visible</label>
-          {first.overrides?.length ? <span>Overridden</span> : null}
+          <label><input type="checkbox" checked={!first.hidden} onChange={() => editor.edit([{ op: "toggle", nodeId: first.id, hidden: !first.hidden }], "Instance visibility")} />{t("Visible")}</label>
+          {first.overrides?.length ? <span>{t("Overridden")}</span> : null}
         </div>
       </fieldset>
     </Section>

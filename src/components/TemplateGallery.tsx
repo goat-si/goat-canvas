@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { readGalleryLocale, readGalleryOverride, setGalleryLocale, useLocale, useT } from "../app/locale.ts";
+import { readGalleryLocale, setGalleryLocale, useT } from "../app/locale.ts";
 import { createDoc } from "../core/pages.ts";
 import { applyLayerPatches } from "../core/patch.ts";
 import { type TemplateDefinition, type TemplateLocale, templateRoot, TEMPLATES } from "../core/templates.ts";
@@ -36,10 +36,8 @@ function Thumbnail({ template, locale }: { template: TemplateDefinition; locale:
 
 export function TemplateGallery() {
   const { editor, view } = useApp();
-  const studioLocale = useLocale();
   const t = useT();
-  const [override, setOverride] = useState<TemplateLocale | null>(() => readGalleryOverride());
-  const locale = override ?? readGalleryLocale(studioLocale);
+  const [locale, setLocale] = useState(readGalleryLocale);
   const close = () => editor.set({ modal: null });
   const insert = (template: TemplateDefinition) => {
     view.text.finish();
@@ -52,15 +50,15 @@ export function TemplateGallery() {
       view.viewport.focus({ preventScroll: true });
     });
   };
-  const title = locale === "ko" ? "시작 템플릿" : t("Starter templates");
+  const title = t("Starter templates");
   return (
     <Modal label={title} className="templates" onClose={close}>
       <header>
-        <h2 lang={locale}>{title}</h2>
+        <h2>{title}</h2>
         <div role="group" className="template-languages" aria-label={t("Template language")}>
           {(["en", "ko"] as const).map((key) => (
             <button key={key} type="button" lang={key} aria-pressed={key === locale} onClick={() => {
-              setOverride(key);
+              setLocale(key);
               setGalleryLocale(key);
             }}>{key === "en" ? t("English") : "한국어"}</button>
           ))}

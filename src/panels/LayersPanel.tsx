@@ -54,16 +54,17 @@ function buildRows(doc: CanvasDoc, frameIds: readonly string[], open: ReadonlySe
 
 /** What can be done with the selected row without a drag or a hover, which a touch screen does not have. */
 function RowActions({ id: single, onShift, onRename }: { id: string | null; onShift: (id: string, by: 1 | -1) => void; onRename: (id: string) => void }) {
+  const t = useT();
   const { editor } = useApp();
   const doc = useEditor((state) => state.doc);
   const lockHolder = single && !doc.nodes[single]?.locked ? ancestorsOf(doc, single).find((node) => node.locked) : undefined;
   return (
-    <footer className="row-actions" role="toolbar" aria-label="Selected layer">
+    <footer className="row-actions" role="toolbar" aria-label={t("Selected layer")}>
       <IconButton icon="up" label="Move up" keys="Alt Up" disabled={!single} onClick={() => single && onShift(single, -1)} />
       <IconButton icon="down" label="Move down" keys="Alt Down" disabled={!single} onClick={() => single && onShift(single, 1)} />
       <IconButton icon={single && isLocked(doc, single) ? "lock" : "unlock"} label={doc.nodes[single ?? ""]?.locked ? "Unlock layer" : "Lock layer"} {...(lockHolder ? { title: `Locked by "${lockHolder.name}"` } : {})} disabled={!single} onClick={() => single && editor.edit([{ op: "toggle", nodeId: single, locked: !doc.nodes[single]!.locked }], "Lock")} />
       <IconButton icon={doc.nodes[single ?? ""]?.hidden ? "eyeOff" : "eye"} label={doc.nodes[single ?? ""]?.hidden ? "Show layer" : "Hide layer"} disabled={!single} onClick={() => single && editor.edit([{ op: "toggle", nodeId: single, hidden: !doc.nodes[single]!.hidden }], "Hide")} />
-      <button type="button" className="button" disabled={!single} onClick={() => single && onRename(single)}>Rename</button>
+      <button type="button" className="button" disabled={!single} onClick={() => single && onRename(single)}>{t("Rename")}</button>
     </footer>
   );
 }
@@ -206,14 +207,14 @@ export function LayersPanel() {
                 }}
                 onPointerEnter={() => view.overlay.setHover(node.id)} onPointerLeave={() => view.overlay.setHover(null)}>
                 {depth > 0 && <span className="guides" aria-hidden="true" />}
-                {row.expandable ? <button type="button" className={`twist${row.open ? " is-open" : ""}`} tabIndex={-1} aria-label={row.open ? `Close ${node.name}` : `Open ${node.name}`} onClick={() => toggle(node.id, !row.open)}><Icon name="chevron" /></button> : <span className="twist" />}
+                {row.expandable ? <button type="button" className={`twist${row.open ? " is-open" : ""}`} tabIndex={-1} aria-label={t(row.open ? "Close {name}" : "Open {name}", { name: node.name })} onClick={() => toggle(node.id, !row.open)}><Icon name="chevron" /></button> : <span className="twist" />}
                 {renaming === node.id ? (
                   <NameField value={node.name} label="Layer name" onCommit={(name) => editor.edit([{ op: "rename", nodeId: node.id, name }], "Rename")} onDone={() => {
                     setRenaming(null);
                     focusRow(node.id);
                   }} />
                 ) : (
-                  <button type="button" role="treeitem" data-row={node.id} aria-description={node.component ? "Master component" : node.instanceOf ? "Instance" : undefined} className="row-name" aria-level={depth + 1} aria-selected={selected} aria-expanded={row.expandable ? row.open : undefined} tabIndex={active === index ? 0 : -1}
+                  <button type="button" role="treeitem" data-row={node.id} aria-description={node.component ? t("Master component") : node.instanceOf ? t("Instance") : undefined} className="row-name" aria-level={depth + 1} aria-selected={selected} aria-expanded={row.expandable ? row.open : undefined} tabIndex={active === index ? 0 : -1}
                     onClick={(event) => {
                       editor.select(rowSelection(selection, node.id, selected, event));
                       view.reveal(node.id);

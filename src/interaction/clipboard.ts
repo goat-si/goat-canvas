@@ -47,8 +47,10 @@ export async function copyWithNotice(editor: Editor, text: string, done: string,
 
 export async function copyCode(editor: Editor, id: string | null, format: "react" | "html" | "theme"): Promise<void> {
   const { doc } = editor.state;
-  const code = format === "theme" ? tailwindTheme(doc.tokens) : format === "react" ? exportReactTailwind(doc, id!) : exportInlineHtml(doc, id!);
-  const name = format === "theme" ? "Tailwind theme" : format === "react" ? "React + Tailwind" : "HTML";
+  if (format === "theme") return copyWithNotice(editor, tailwindTheme(doc.tokens), "Tailwind theme copied", "Tailwind theme CSS");
+  if (!id) throw new Error("Select a layer to copy");
+  const code = format === "react" ? exportReactTailwind(doc, id) : exportInlineHtml(doc, id);
+  const name = format === "react" ? "React + Tailwind" : "HTML";
   await copyWithNotice(editor, code, `${name} copied`, `${name} code`);
 }
 

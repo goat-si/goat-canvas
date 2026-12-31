@@ -1,3 +1,4 @@
+import { useT } from "../app/locale.ts";
 import { ARTBOARDS } from "../components/blocks.ts";
 import { canCreateComponent, createComponent } from "../components/componentActions.ts";
 import { altMod } from "../components/keys.ts";
@@ -23,15 +24,16 @@ const TYPES: Readonly<Record<string, string>> = { p: "Text", span: "Text", a: "L
 const typeOf = (tag: string) => TYPES[tag] ?? (/^h[1-6]$/.test(tag) ? "Heading" : "Box");
 
 function NewArtboards() {
+  const t = useT();
   const { editor, view } = useApp();
   return (
     <Section title="New artboard">
       <button className="button" type="button" aria-haspopup="dialog" onClick={() => editor.set({ modal: "templates" })}>
-        <Icon name="block" /> Starter templates
+        <Icon name="block" /> {t("Starter templates")}
       </button>
       <div className="preset-list">
         {ARTBOARDS.map((size) => (
-          <button key={`${size.width}x${size.height}`} type="button" onClick={() => addArtboard(editor, view, size)}><span>{size.name}</span><span>{size.width} × {size.height}</span></button>
+          <button key={`${size.width}x${size.height}`} type="button" onClick={() => addArtboard(editor, view, size)}><span>{t(size.name)}</span><span>{size.width} × {size.height}</span></button>
         ))}
       </div>
     </Section>
@@ -39,17 +41,18 @@ function NewArtboards() {
 }
 
 function Head({ bench: { editor, doc, nodes, first, frame, locked, view } }: { bench: Bench }) {
+  const t = useT();
   const own = nodes.filter((node) => node.locked);
   const holder = nodes.flatMap((node) => ancestorsOf(doc, node.id)).find((node) => node.locked);
   return (
     <header className="inspector-head">
-      <div><h2 title={first.name}>{nodes.length === 1 ? first.name : `${nodes.length} layers`}</h2>{nodes.length === 1 && <p title={`<${first.tag}>`}>{first.component ? "Master component" : first.instanceOf ? "Instance" : frame ? "Artboard" : typeOf(first.tag)}</p>}</div>
+      <div><h2 title={first.name}>{nodes.length === 1 ? first.name : t("{count} layers", { count: nodes.length })}</h2>{nodes.length === 1 && <p title={`<${first.tag}>`}>{t(first.component ? "Master component" : first.instanceOf ? "Instance" : frame ? "Artboard" : typeOf(first.tag))}</p>}</div>
       {nodes.length === 1 && canCreateComponent(doc, first.id) && (
         <IconButton icon="component" label="Create component" keys={altMod("K")} onClick={() => createComponent(view, first.id)} />
       )}
       {locked && (
-        <p className="locked-note"><span>{own.length > 0 ? "Locked" : `Inside a locked layer, "${holder?.name ?? ""}"`}</span>
-          {own.length > 0 && <button type="button" className="button" onClick={() => editor.edit(own.map((node) => ({ op: "toggle", nodeId: node.id, locked: false }) as const), "Unlock")}>Unlock</button>}
+        <p className="locked-note"><span>{own.length > 0 ? t("Locked") : t('Inside a locked layer, "{name}"', { name: holder?.name ?? "" })}</span>
+          {own.length > 0 && <button type="button" className="button" onClick={() => editor.edit(own.map((node) => ({ op: "toggle", nodeId: node.id, locked: false }) as const), "Unlock")}>{t("Unlock")}</button>}
         </p>
       )}
     </header>
@@ -57,8 +60,9 @@ function Head({ bench: { editor, doc, nodes, first, frame, locked, view } }: { b
 }
 
 export function Inspector() {
+  const t = useT();
   const bench = useBench();
-  if (!bench) return <><TokensSection /><p className="empty">Select a layer to change how it looks.</p><NewArtboards /></>;
+  if (!bench) return <><TokensSection /><p className="empty">{t("Select a layer to change how it looks.")}</p><NewArtboards /></>;
   const { nodes, first, drawing, locked } = bench;
   const instance = nodes.length === 1 && instanceRoot(bench.doc, first.id);
   return (

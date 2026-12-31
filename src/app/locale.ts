@@ -3,11 +3,214 @@ import { readPreference, writePreference } from "./preferences.ts";
 
 export type Locale = "en" | "ko";
 
-const STUDIO_KEYS = ["studio-locale", "locale"] as const;
 const listeners = new Set<() => void>();
 let current: Locale = initialLocale();
+let gallery: Locale | null = initialGallery();
 
 const KO: Readonly<Record<string, string>> = {
+  "Create component": "컴포넌트 만들기",
+  "Select a layer to change how it looks.": "레이어를 선택하면 모양을 편집할 수 있습니다.",
+  "Master component": "마스터 컴포넌트",
+  "Link": "링크",
+  "Image": "이미지",
+  "Drawing": "벡터",
+  "Button": "버튼",
+  "Input": "입력란",
+  "List": "목록",
+  "List item": "목록 항목",
+  "Label": "레이블",
+  "Divider": "구분선",
+  "Heading": "제목",
+  "Unlock": "잠금 해제",
+  "Inside a locked layer, \"{name}\"": "잠긴 레이어 ‘{name}’ 안에 있습니다",
+  "{count} layer": "레이어 {count}개",
+  "{file} saved": "{file} 저장됨",
+  "Tailwind theme copied": "Tailwind 테마 복사됨",
+  "React + Tailwind copied": "React + Tailwind 복사됨",
+  "HTML copied": "HTML 복사됨",
+  "PNG saved": "PNG 저장됨",
+  "SVG saved": "SVG 저장됨",
+  "PNG copied": "PNG 복사됨",
+  "SVG copied": "SVG 복사됨",
+  "{count} layers": "레이어 {count}개",
+  "Layer": "레이어",
+  "Layer name": "레이어 이름",
+  "Place in": "배치 위치",
+  "Open {name}": "{name} 펼치기",
+  "Close {name}": "{name} 접기",
+  "Locked by \"{name}\"": "‘{name}’ 잠김",
+  "Desktop": "데스크톱",
+  "Tablet": "태블릿",
+  "Mobile": "모바일",
+  "Laptop": "노트북",
+  "Small tablet": "소형 태블릿",
+  "OG card": "공유 카드",
+  "Hero": "히어로",
+  "Navbar": "탐색 메뉴",
+  "Pricing Card": "요금제 카드",
+  "Bento Grid": "벤토 그리드",
+  "Form Card": "입력 폼 카드",
+  "Badge": "배지",
+  "Avatar": "아바타",
+  "Duplicate this page": "이 페이지 복제",
+  "Switch to light theme": "라이트 테마로 전환",
+  "Switch to dark theme": "다크 테마로 전환",
+  "light": "라이트",
+  "dark": "다크",
+  "system": "시스템",
+  "Insert instance of {name}": "{name} 인스턴스 삽입",
+  "Panel height": "패널 높이",
+  "{label}. Drag to change": "{label}. 드래그해서 변경",
+  "{label} picker": "{label} 색상 선택",
+  "{label} value": "{label} 값",
+  "{label} opacity in percent": "{label} 불투명도(%)",
+  "Width": "너비",
+  "Height": "높이",
+  "Size": "크기",
+  "Line": "행간",
+  "Auto": "자동",
+  "Start": "시작",
+  "End": "끝",
+  "Shape": "모양",
+  "Type": "유형",
+  "Solid": "단색",
+  "Gradient": "그라디언트",
+  "Linear": "선형",
+  "Radial": "방사형",
+  "Center to edge": "중심에서 바깥쪽으로",
+  "Angle": "각도",
+  "Reverse": "반전",
+  "Stop {n}": "색상점 {n}",
+  "Stop {n} position": "색상점 {n} 위치",
+  "Stop {n} place in percent": "색상점 {n} 위치(%)",
+  "Remove stop {n}": "색상점 {n} 삭제",
+  "Add stop": "색상점 추가",
+  "Gradient presets": "그라디언트 프리셋",
+  "Paper": "종이",
+  "Graphite": "흑연",
+  "Mist": "안개",
+  "Sand": "모래",
+  "Moss": "이끼",
+  "Fade out": "투명하게",
+  "Colors in this document": "문서에 사용된 색상",
+  "Opacity": "불투명도",
+  "Opacity slider": "불투명도 조절",
+  "This fill was written by hand. Pick a type to replace it.": "직접 입력한 채우기입니다. 유형을 선택하면 바뀝니다.",
+  "Stroke and corners": "테두리와 모서리",
+  "Border color": "테두리 색상",
+  "Border width": "테두리 두께",
+  "Style": "스타일",
+  "Dashed": "파선",
+  "Dotted": "점선",
+  "Corner radius": "모서리 반경",
+  "Set each corner": "모서리별 설정",
+  "Corner top left": "왼쪽 위 모서리",
+  "Corner top right": "오른쪽 위 모서리",
+  "Corner bottom left": "왼쪽 아래 모서리",
+  "Corner bottom right": "오른쪽 아래 모서리",
+  "Shadow": "그림자",
+  "None": "없음",
+  "Small": "작게",
+  "Medium": "중간",
+  "Large": "크게",
+  "Custom": "사용자 지정",
+  "This one was written by hand. Pick another to replace it.": "직접 입력한 그림자입니다. 다른 항목을 선택하면 바뀝니다.",
+  "Layer {n} color": "그림자 {n} 색상",
+  "Layer {n} {part}": "그림자 {n} {part}",
+  "Remove layer {n}": "그림자 {n} 삭제",
+  "Inside": "안쪽",
+  "Add a layer": "그림자 추가",
+  "Add another layer": "그림자 더 추가",
+  "Blur": "흐림",
+  "Spread": "확산",
+  "Layer blur": "레이어 흐림",
+  "Backdrop blur": "배경 흐림",
+  "Light 300": "가늘게 300",
+  "Regular 400": "보통 400",
+  "Medium 500": "중간 500",
+  "Semibold 600": "약간 굵게 600",
+  "Bold 700": "굵게 700",
+  "Heavy 800": "매우 굵게 800",
+  "Export": "내보내기",
+  "Export Interactive Prototype (.html)": "인터랙티브 프로토타입 내보내기 (.html)",
+  "Save all visible artboards and links on this page": "이 페이지에 표시된 모든 아트보드와 링크 저장",
+  "Could not export prototype": "프로토타입을 내보낼 수 없습니다",
+  "Copy PNG": "PNG 복사",
+  "Save PNG": "PNG 저장",
+  "Copy SVG": "SVG 복사",
+  "Save SVG": "SVG 저장",
+  "PNG size": "PNG 크기",
+  "Go to {name}": "{name} 열기",
+  "No visible artboards on this page": "이 페이지에 표시할 아트보드가 없습니다",
+  "Fit": "맞춤",
+  "Hotspot hints": "링크 표시",
+  "Tokens": "토큰",
+  "Token change failed": "토큰을 변경하지 못했습니다",
+  "Contrast": "대비",
+  "pass": "통과",
+  "fail": "미달",
+  "Images and gradients need a rendered sample": "이미지나 그라디언트에서는 대비를 계산할 수 없습니다",
+  "Effects need a rendered sample": "효과가 적용되어 대비를 계산할 수 없습니다",
+  "The color notation could not be sampled": "이 색상 형식의 대비를 계산할 수 없습니다",
+  "New token": "토큰 추가",
+  "Cancel new token": "토큰 추가 취소",
+  "New token kind": "새 토큰 유형",
+  "New token name": "새 토큰 이름",
+  "New token value": "새 토큰 값",
+  "Name": "이름",
+  "Value": "값",
+  "Add": "추가",
+  "Name a value to reuse it across artboards.": "값에 이름을 붙여 여러 아트보드에서 사용하세요.",
+  "Token is in use": "사용 중인 토큰입니다",
+  "Delete token": "토큰 삭제",
+  "Delete {name}": "{name} 삭제",
+  "Bind {name} to {label}": "{label}에 {name} 연결",
+  "Color": "색상",
+  "Radius": "반경",
+  "Border": "테두리",
+  "{name} name": "{name} 이름",
+  "{name} value": "{name} 값",
+  "Enter a valid value for this token type": "토큰 유형에 맞는 값을 입력하세요",
+  "Use a name starting with a letter and containing only letters, numbers, or hyphens": "영문자로 시작하고 영문자, 숫자, 하이픈만 사용하세요",
+  "Use a shorter token name with a nonempty suffix": "접두사 뒤에 짧은 이름을 입력하세요",
+  "Enter a safe CSS value": "허용되는 CSS 값을 입력하세요",
+  "This token is in use. Remove its bindings before deleting it": "연결된 항목을 해제한 후 토큰을 삭제하세요",
+  "Tokens changed elsewhere": "다른 창에서 토큰이 변경되었습니다",
+  "That token no longer exists": "삭제된 토큰입니다",
+  "Design tokens": "디자인 토큰",
+  "Format": "형식",
+  "Tailwind theme CSS": "Tailwind 테마 CSS",
+  "Copy CSS": "CSS 복사",
+  "Copy": "복사",
+  "Save {file}": "{file} 저장",
+  "Wrap long lines": "자동 줄바꿈",
+  "Pick what to turn into code, here or on the canvas.": "여기 또는 캔버스에서 코드로 변환할 항목을 선택하세요.",
+  "{name} as {format}": "{name}의 {format} 코드",
+  "Put it": "삽입 위치",
+  "In \"{name}\"": "‘{name}’ 안에",
+  "View text": "텍스트 보기",
+  "Text not saved.": "텍스트가 저장되지 않았습니다.",
+  "Saving a copy of your text…": "텍스트 사본 저장 중…",
+  "Put mine next to it": "내 사본을 옆에 놓기",
+  "\"{name}\" has a saved conflict copy.": "‘{name}’의 충돌 사본이 있습니다.",
+  "Restore it to compare both versions.": "복원해서 두 버전을 비교하세요.",
+  "This window may not save files. Select the text and copy it.": "이 창에서 파일을 저장할 수 없습니다. 텍스트를 선택해 복사하세요.",
+  "This window may not use the clipboard. Select the text and copy it.": "이 창에서 클립보드를 사용할 수 없습니다. 텍스트를 선택해 복사하세요.",
+  "Your draft": "내 초안",
+  "Copied": "복사됨",
+  "Comment {n} by {name}": "{name}의 댓글 {n}",
+  "An agent": "에이전트",
+  "Another window": "다른 창",
+  "{who} changed {layers}": "{who}에서 {layers} 변경",
+  "Discard the copy of {name}": "{name} 사본 삭제",
+  "{count} conflict copies": "충돌 사본 {count}개",
+  "{count} conflict copy": "충돌 사본 {count}개",
+  "Select two or more artboards": "아트보드를 두 개 이상 선택하세요",
+  "Use the flex direction": "플렉스 방향에 맞춰 배치하세요",
+  "Select a single unwrapped flex group": "줄바꿈이 없는 플렉스 그룹 하나를 선택하세요",
+  "Comment deleted": "댓글이 삭제되었습니다",
+  "Choose a layer": "레이어 선택",
+  "Canvas": "캔버스",
   "Your designs could not be read": "디자인을 읽을 수 없습니다",
   "Nothing was changed or deleted. The storage answered: {detail}": "변경되거나 삭제된 항목은 없습니다. 저장소 응답은 다음과 같습니다: {detail}",
   "Try again": "다시 시도",
@@ -96,7 +299,7 @@ const KO: Readonly<Record<string, string>> = {
   "Detect mouse or trackpad": "마우스 또는 트랙패드 감지",
   "Always zoom": "항상 확대/축소",
   "Always scroll": "항상 스크롤",
-  "Theme: {theme}. Switch to {next}": "테마: {theme}. {next}(으)로 전환",
+  "Theme: {theme}. Switch to {next}": "현재 {theme} 테마. {next} 테마로 전환",
   "Saved": "저장됨",
   "Saving": "저장 중",
   "Unsaved changes": "저장되지 않은 변경",
@@ -255,52 +458,46 @@ function browserLocale(): Locale {
 }
 
 function initialLocale(): Locale {
-  for (const key of STUDIO_KEYS) {
-    const stored = readPreference(key);
-    if (isLocale(stored)) return stored;
-  }
-  return browserLocale();
+  const stored = readPreference("studio-locale");
+  return isLocale(stored) ? stored : browserLocale();
+}
+
+function initialGallery(): Locale | null {
+  const stored = readPreference("template-locale");
+  return isLocale(stored) ? stored : null;
 }
 
 export function readStudioLocale(): Locale {
-  for (const key of STUDIO_KEYS) {
-    const stored = readPreference(key);
-    if (isLocale(stored)) return stored;
-  }
   return current;
 }
 
-export function readGalleryLocale(studio = readStudioLocale()): Locale {
-  const stored = readPreference("template-locale");
-  return isLocale(stored) ? stored : studio;
-}
-
-export function readGalleryOverride(): Locale | null {
-  const stored = readPreference("template-locale");
-  return isLocale(stored) ? stored : null;
+export function readGalleryLocale(): Locale {
+  return gallery ?? current;
 }
 
 export function setStudioLocale(locale: Locale): void {
   current = locale;
   writePreference("studio-locale", locale);
-  writePreference("locale", locale);
-  for (const listener of [...listeners]) listener();
+  setGalleryLocale(locale);
+  for (const listener of listeners) listener();
 }
 
 export function setGalleryLocale(locale: Locale): void {
+  gallery = locale;
   writePreference("template-locale", locale);
 }
 
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 export function useLocale(): Locale {
-  return useSyncExternalStore(
-    (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
-    () => current,
-    () => current,
-  );
+  return useSyncExternalStore(subscribe, readStudioLocale, readStudioLocale);
 }
 
 export function translate(key: string, locale: Locale = current, values: Readonly<Record<string, string | number>> = {}): string {
-  const text = locale === "ko" ? (KO[key] ?? key) : key;
+  const text = locale === "ko" && Object.hasOwn(KO, key) ? KO[key]! : key;
   return text.replace(/\{(\w+)\}/g, (_match, name: string) => String(values[name] ?? `{${name}}`));
 }
 

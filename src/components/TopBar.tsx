@@ -17,7 +17,7 @@ function ThemeButton() {
   const t = useT();
   const theme = useEditor((state) => state.theme);
   const next = NEXT_THEME[theme];
-  return <IconButton icon={THEME_ICON[theme]} label={t("Theme: {theme}. Switch to {next}", { theme, next })} tip="down" className="theme-button" data-testid="theme" onClick={() => chooseTheme(view, next)} />;
+  return <IconButton icon={THEME_ICON[theme]} label={t("Theme: {theme}. Switch to {next}", { theme: t(theme), next: t(next) })} tip="down" className="theme-button" data-testid="theme" onClick={() => chooseTheme(view, next)} />;
 }
 
 function LocaleButton() {
@@ -25,7 +25,7 @@ function LocaleButton() {
   const t = useT();
   const next = locale === "en" ? "ko" : "en";
   const label = t(locale === "en" ? "Change language to Korean" : "Change language to English");
-  return <button type="button" className="locale-switch" aria-label={label} title={label} data-testid="locale-switch" onClick={() => setStudioLocale(next)}>{locale === "en" ? "한국어" : "EN"}</button>;
+  return <button type="button" className="locale-switch" lang={next} aria-label={label} title={label} data-testid="locale-switch" onClick={() => setStudioLocale(next)}>{locale === "en" ? "한국어" : "EN"}</button>;
 }
 
 function SaveStatus() {
@@ -132,7 +132,7 @@ export function TopBar() {
         <span className="doc-name" title={name}>{name}</span>
         <SaveStatus />
       </div>
-        <button type="button" className="command-field" aria-haspopup="dialog" aria-label={t("Insert or run a command")} data-testid="open-palette" onClick={() => editor.set({ modal: "palette" })}>
+      <button type="button" className="command-field" aria-haspopup="dialog" aria-label={t("Insert or run a command")} data-testid="open-palette" onClick={() => editor.set({ modal: "palette" })}>
         <Icon name="plus" /><span className="wide-label">{t("Insert, templates, commands")}</span><span className="compact-label">{t("Insert & search")}</span><kbd>{mod("K")}</kbd>
       </button>
       <div className="top-end">

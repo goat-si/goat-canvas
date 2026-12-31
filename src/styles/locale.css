@@ -16,3 +16,11 @@
 @media (pointer: coarse), (max-width: 420px) {
   .locale-switch { min-width: 44px; height: 44px; }
 }
+
+/* Studio typography stays outside the artboards' shadow roots. */
+#app :is(button, input, select, label, h1, h2, h3, .field-label, .field-short, .box-name, .count,
+  .token-kind, .token-contrast, .present-foot, .present-counter, .present-title small, .palette-row, .palette-row small,
+  .save-status, .sync, .sync span, .sync strong, .inspector-head p, .row-actions, .shortcut-row dt):lang(ko) {
+  font-weight: 600; letter-spacing: normal;
+}
+#app :is(button, select, label, .field-label, .field-short):lang(ko) { word-break: keep-all; }

@@ -1,3 +1,4 @@
+import { useLocale } from "../../app/locale.ts";
 import { useState } from "react";
 import { ColorField, Field, IconButton, MIXED, Section, Select } from "../../components/controls.tsx";
 import { changeCorner, CORNERS, readCorners, writeCorners } from "../paint.ts";
@@ -38,6 +39,7 @@ function CornerFields({ bench }: { bench: Bench }) {
 }
 
 export function StrokeSection({ bench }: { bench: Bench }) {
+  const ko = useLocale() === "ko";
   const { read, now, set, put, preview, scrub } = bench;
   const style = read("border-style");
   const border = (value: string) => ({ "border-width": value || null, "border-style": value && value !== "0px" ? (style && style !== MIXED ? style : "solid") : null });
@@ -46,7 +48,7 @@ export function StrokeSection({ bench }: { bench: Bench }) {
       <ColorField label="Border color" value={read("border-color")} onPreview={scrub("border-color")} onCommit={put("border-color", "Border color")} />
       <div className="grid-2">
         <Field label="Border width" short="Width" value={shorten(read("border-width"))} placeholder={now("border-top-width")} step={1} parse={length("border-width")} onCommit={(value) => set(border(value), "Border width")} onScrub={(value) => preview(value === null ? null : border(value))} />
-        <Select label="Style" value={style} options={STYLES} onChange={put("border-style", "Border style")} />
+        <Select label="Style" value={style} options={STYLES.map((option) => option.value === "solid" && ko ? { ...option, label: "실선" } : option)} onChange={put("border-style", "Border style")} />
       </div>
       <CornerFields bench={bench} />
     </Section>

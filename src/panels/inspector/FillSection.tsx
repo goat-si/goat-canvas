@@ -1,3 +1,4 @@
+import { useT } from "../../app/locale.ts";
 import { useMemo, useState } from "react";
 import { ColorField, Field, IconButton, MIXED, Section, Segments, ShortColor, Slider } from "../../components/controls.tsx";
 import { formatColor, parseColor } from "../../core/color.ts";
@@ -33,6 +34,7 @@ export function documentColors(doc: CanvasDoc): string[] {
 }
 
 function GradientEditor({ bench, gradient }: { bench: Bench; gradient: Gradient }) {
+  const t = useT();
   const [draft, setDraft] = useState<Gradient | null>(null);
   const radial = gradient.radial !== undefined;
   const store = (next: Gradient) => bench.set({ "background-image": formatGradient(next) }, "Gradient");
@@ -62,37 +64,39 @@ function GradientEditor({ bench, gradient }: { bench: Bench; gradient: Gradient 
         onPreview={(i, at) => show(at === null ? null : withStop(i, { at }), true)}
         onCommit={(i, at) => { if (at !== gradient.stops[i]!.at) store(withStop(i, { at })); }} />
       <div className="gradient-direction">
-        {radial ? <span>Center to edge</span> :
+        {radial ? <span>{t("Center to edge")}</span> :
           <Field label="Angle" value={String(gradient.angle)} step={1} parse={(text) => {
             const value = Number.parseFloat(text);
             return /^-?(?:\d*\.)?\d+(deg|°)?$/.test(text) && Number.isFinite(value) ? String(((value % 360) + 360) % 360) : null;
           }} onCommit={(text) => store({ ...gradient, angle: Number(text) })} onScrub={(text) => show(text === null ? null : { ...gradient, angle: Number(text) })} />}
-        <button className="button" type="button" onClick={() => store(reverseGradient(gradient))}>Reverse</button>
+        <button className="button" type="button" onClick={() => store(reverseGradient(gradient))}>{t("Reverse")}</button>
       </div>
       <ul className="stops">
         {gradient.stops.map((stop, i) => (
           <li key={i} className="stop">
-            <ShortColor label={`Stop ${i + 1}`} value={stop.color} onPreview={(color) => show(color === null ? null : withStop(i, { color }))} onCommit={(color) => store(withStop(i, { color }))} />
-            <Field label={`Stop ${i + 1} place in percent`} short="%" value={String(draft?.stops[i]?.at ?? stop.at)} step={1} parse={percent} onCommit={(text) => store(withStop(i, { at: Number(text) }))} onScrub={(text) => show(text === null ? null : withStop(i, { at: Number(text) }))} />
-            <IconButton icon="close" label={`Remove stop ${i + 1}`} className="is-small" disabled={gradient.stops.length < 3} onClick={() => store({ ...gradient, stops: gradient.stops.filter((_stop, at) => at !== i) })} />
+            <ShortColor label={t("Stop {n}", { n: i + 1 })} value={stop.color} onPreview={(color) => show(color === null ? null : withStop(i, { color }))} onCommit={(color) => store(withStop(i, { color }))} />
+            <Field label={t("Stop {n} place in percent", { n: i + 1 })} short="%" value={String(draft?.stops[i]?.at ?? stop.at)} step={1} parse={percent} onCommit={(text) => store(withStop(i, { at: Number(text) }))} onScrub={(text) => show(text === null ? null : withStop(i, { at: Number(text) }))} />
+            <IconButton icon="close" label={t("Remove stop {n}", { n: i + 1 })} className="is-small" disabled={gradient.stops.length < 3} onClick={() => store({ ...gradient, stops: gradient.stops.filter((_stop, at) => at !== i) })} />
           </li>
         ))}
       </ul>
-      <button type="button" className="button" onClick={addStop}>Add stop</button>
+      <button type="button" className="button" onClick={addStop}>{t("Add stop")}</button>
       <Presets bench={bench} radial={gradient.radial} />
     </>
   );
 }
 
 function Presets({ bench, radial }: { bench: Bench; radial: Gradient["radial"] }) {
+  const t = useT();
   return (
-    <div className="swatches" role="group" aria-label="Gradient presets">
-      {PRESETS.map(([name, gradient]) => <button key={name} type="button" className="swatch-button" style={{ "--swatch-fill": formatGradient({ ...gradient, radial }) } as React.CSSProperties} title={name} aria-label={name} onClick={() => bench.set({ "background-image": formatGradient({ ...gradient, radial }) }, "Gradient")} />)}
+    <div className="swatches" role="group" aria-label={t("Gradient presets")}>
+      {PRESETS.map(([name, gradient]) => <button key={name} type="button" className="swatch-button" style={{ "--swatch-fill": formatGradient({ ...gradient, radial }) } as React.CSSProperties} title={t(name)} aria-label={t(name)} onClick={() => bench.set({ "background-image": formatGradient({ ...gradient, radial }) }, "Gradient")} />)}
     </div>
   );
 }
 
 export function FillSection({ bench }: { bench: Bench }) {
+  const t = useT();
   const { read, set, put, preview, scrub, doc } = bench;
   const image = read("background-image");
   const gradient = image === MIXED ? null : parseFillGradient(image);
@@ -114,12 +118,12 @@ export function FillSection({ bench }: { bench: Bench }) {
   return (
     <Section title="Fill">
       <Segments label="Type" value={mode} options={[{ value: "solid", label: "Solid" }, { value: "gradient", label: "Gradient" }]} onChange={choose} />
-      {mode === "custom" && <p className="custom-value"><code>{image}</code>This fill was written by hand. Pick a type to replace it.</p>}
+      {mode === "custom" && <p className="custom-value"><code>{image}</code>{t("This fill was written by hand. Pick a type to replace it.")}</p>}
       {gradient ? <GradientEditor bench={bench} gradient={gradient} /> : (
         <>
           <ColorField label="Fill" value={fill} onPreview={scrub("background-color")} onCommit={put("background-color", "Fill")} />
           {colors.length > 0 && (
-            <div className="swatches" role="group" aria-label="Colors in this document">
+            <div className="swatches" role="group" aria-label={t("Colors in this document")}>
               {colors.map((color) => <button key={color} type="button" className="swatch-button" style={{ "--swatch-fill": `linear-gradient(${color}, ${color})` } as React.CSSProperties} title={color} aria-label={color} aria-pressed={selectedColor === color} onClick={() => set({ "background-color": color }, "Fill")} />)}
             </div>
           )}

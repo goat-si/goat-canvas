@@ -1,3 +1,4 @@
+import { useT } from "../app/locale.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isInside } from "../core/tree.ts";
 import { isImeKey } from "../interaction/ime.ts";
@@ -9,6 +10,7 @@ import "../styles/components.css";
 type Menu = { id: string; x: number; y: number };
 
 export function ComponentMenu() {
+  const t = useT();
   const { view, editor } = useApp();
   const [at, setAt] = useState<Menu | null>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -69,7 +71,7 @@ export function ComponentMenu() {
   }, [at]);
   if (!at || !actions.length) return null;
   return (
-    <div ref={menu} popover="auto" role="menu" aria-label="Component actions" className="menu component-menu"
+    <div ref={menu} popover="auto" role="menu" aria-label={t("Component actions")} className="menu component-menu"
       onKeyDown={(event) => {
         event.stopPropagation();
         if (isImeKey(event.nativeEvent)) return;
@@ -82,7 +84,7 @@ export function ComponentMenu() {
       }}>
       {actions.map(({ id, label, icon, run, keys, hint }) => (
         <button key={id} type="button" role="menuitem" title={hint} onClick={() => { setAt(null); run(); }}>
-          <Icon name={icon} />{label}{keys && <kbd>{keys}</kbd>}
+          <Icon name={icon} />{t(label)}{keys && <kbd>{keys}</kbd>}
         </button>
       ))}
     </div>
