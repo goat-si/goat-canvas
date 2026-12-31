@@ -1,3 +1,4 @@
+import { isImeKey } from "../interaction/ime.ts";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef } from "react";
 import type { PanelSide } from "../state/editor.ts";
 import { useApp } from "../state/useEditor.ts";
@@ -29,6 +30,7 @@ export function SheetGrip({ side }: { side: PanelSide }) {
   };
   const at = (event: PointerEvent) => drag.current!.from + ((drag.current!.y - event.clientY) / innerHeight) * 100;
   const onKey = (event: KeyboardEvent) => {
+    if (isImeKey(event.nativeEvent)) return;
     const next = { ArrowUp: share + 6, ArrowDown: share - 6, Home: LOWEST, End: HIGHEST }[event.key];
     if (next === undefined) return;
     event.preventDefault();

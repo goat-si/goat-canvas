@@ -27,8 +27,9 @@ export class Stage {
   render(doc: CanvasDoc, pageId: string): void {
     const page = doc.pages.find((item) => item.id === pageId);
     const ids = page?.frameIds.filter((id) => doc.frames[id]) ?? [];
+    const shown = new Set(ids);
     for (const [id, board] of this.boards) {
-      if (ids.includes(id)) continue;
+      if (shown.has(id)) continue;
       board.renderer.host.remove();
       board.label.remove();
       this.boards.delete(id);
@@ -40,7 +41,7 @@ export class Stage {
       if (board.frame !== frame) this.place(board, frame);
       board.frame = frame;
       if (board.label.textContent !== node.name) board.label.textContent = node.name;
-      board.renderer.host.hidden = board.label.hidden = Boolean(node.hidden);
+      if (board.renderer.host.hidden !== Boolean(node.hidden)) board.renderer.host.hidden = board.label.hidden = Boolean(node.hidden);
       board.renderer.render(doc);
     }
     this.doc = doc;
@@ -64,10 +65,15 @@ export class Stage {
 
   private place(board: Board, rect: Rect): void {
     const { host } = board.renderer;
-    host.style.cssText = `left:${rect.x}px;top:${rect.y}px;width:${rect.width}px;height:${rect.height}px`;
-    board.label.style.left = `${rect.x}px`;
-    board.label.style.top = `${rect.y}px`;
-    board.label.style.setProperty("--board-width", `${rect.width}px`);
+    const { style } = host;
+    const { label } = board;
+    if (style.left !== `${rect.x}px`) label.style.left = style.left = `${rect.x}px`;
+    if (style.top !== `${rect.y}px`) label.style.top = style.top = `${rect.y}px`;
+    if (style.width !== `${rect.width}px`) {
+      style.width = `${rect.width}px`;
+      label.style.setProperty("--board-width", style.width);
+    }
+    if (style.height !== `${rect.height}px`) style.height = `${rect.height}px`;
   }
 
   /** Moves or sizes an artboard on screen only. */

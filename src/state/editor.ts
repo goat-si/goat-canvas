@@ -1,3 +1,4 @@
+import type { PaletteId } from "../styles/goat2Palettes.ts";
 import { readTheme, type Theme } from "../app/preferences.ts";
 import { addComment, type CommentAnchor, deleteComment, replyToComment, resolveComment } from "../core/comments.ts";
 import { diffDocs, EMPTY_HISTORY, type History, record, step } from "../core/history.ts";
@@ -13,7 +14,7 @@ import type { ConflictNotice, DocSync, SaveStatus } from "../storage/sync.ts";
 
 export type Tool = "select" | "hand" | "frame" | "box" | "text" | "comment";
 export type RightTab = "design" | "code" | "comments";
-export type Modal = "palette" | "import";
+export type Modal = "palette" | "import" | "templates";
 export type PanelSide = "left" | "right";
 /** Under this width the panels take turns, because two of them would leave no canvas. */
 export const NARROW = 860;
@@ -71,6 +72,7 @@ export interface EditorState {
   readonly dotGrid: boolean;
   readonly wheelMode: WheelMode;
   readonly theme: Theme;
+  readonly palette: PaletteId;
   readonly dialog: TextDialog | null;
   readonly modal: Modal | null;
   readonly outside: OutsideChange | null;
@@ -99,7 +101,7 @@ export class Editor {
     this.state = {
       phase: { name: "loading" }, doc, pageId: doc.pages[0]!.id, selection: [], editingId: null, tool: "select", history: EMPTY_HISTORY, status: { state: "saved" }, storage: null,
       drafts: [], conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= NARROW, wheelMode: "auto", dotGrid: false,
-      theme: typeof document === "undefined" ? "system" : readTheme(), dialog: null, modal: null, outside: null,
+      palette: "stock", theme: typeof document === "undefined" ? "system" : readTheme(), dialog: null, modal: null, outside: null,
     };
   }
 

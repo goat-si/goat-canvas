@@ -7,6 +7,7 @@ import {
   computeGroupMemberStyles, computeResizeRect, groupResizeGesture, moveLayersGesture, type PointerState,
 } from "../../src/interaction/gestures.ts";
 import { PointerEngine } from "../../src/interaction/pointerEngine.ts";
+import { FrameRenderer } from "../../src/renderer/frameRenderer.ts";
 import { Editor } from "../../src/state/editor.ts";
 
 function makeRect(x: number, y: number, width: number, height: number): DOMRect {
@@ -50,7 +51,10 @@ function buildMultiSelectFixture() {
   const editor = new Editor(doc);
   editor.set({ selection: ["a", "b"] });
 
-  const domElements = new Map<string, HTMLDivElement>();
+  const renderer = new FrameRenderer("board");
+  renderer.render(doc);
+  document.body.append(renderer.host);
+  const domElements = new Map<string, HTMLElement>();
   const rects: Record<string, { x: number; y: number; width: number; height: number }> = {
     board: { x: 0, y: 0, width: 800, height: 600 },
     a: { x: 40, y: 50, width: 100, height: 80 },
@@ -59,19 +63,12 @@ function buildMultiSelectFixture() {
     nested: { x: 420, y: 70, width: 60, height: 40 },
   };
   for (const [id, r] of Object.entries(rects)) {
-    const el = document.createElement("div");
-    el.style.position = "absolute";
-    el.style.left = `${r.x}px`;
-    el.style.top = `${r.y}px`;
-    el.style.width = `${r.width}px`;
-    el.style.height = `${r.height}px`;
+    const el = renderer.elementOf(id) as HTMLElement;
     el.getBoundingClientRect = () => makeRect(r.x, r.y, r.width, r.height);
-    document.body.append(el);
     domElements.set(id, el);
   }
 
-  const previews: Array<{ id: string; styles: Record<string, string | null> }> = [];
-  const restored: string[] = [];
+  const previews = vi.spyOn(renderer, "preview").mock.calls;
   const snapHistory: unknown[] = [];
 
   const viewport = document.createElement("div");
@@ -80,12 +77,6 @@ function buildMultiSelectFixture() {
   viewport.releasePointerCapture = () => {};
   viewport.focus = () => {};
   document.body.append(viewport);
-
-  const rendererStub = {
-    frameId: "board",
-    preview: (id: string, styles: Record<string, string | null>) => previews.push({ id, styles }),
-    restore: (id: string) => restored.push(id),
-  };
 
   const view = {
     editor,
@@ -106,7 +97,7 @@ function buildMultiSelectFixture() {
     stage: {
       elementOf: (id: string) => domElements.get(id) ?? null,
       styledElementOf: (id: string) => domElements.get(id) ?? null,
-      rendererFor: () => rendererStub,
+      rendererFor: () => renderer,
       previewFrame: vi.fn(),
       restoreFrame: vi.fn(),
       hit: vi.fn(),
@@ -114,11 +105,11 @@ function buildMultiSelectFixture() {
   } as unknown as CanvasView;
 
   const cleanup = () => {
-    for (const el of domElements.values()) el.remove();
+    renderer.host.remove();
     viewport.remove();
   };
 
-  return { editor, view, previews, restored, snapHistory, domElements, cleanup };
+  return { editor, view, previews, snapHistory, domElements, cleanup };
 }
 
 describe("resize modifiers — Shift aspect lock & Alt resize-from-center", () => {

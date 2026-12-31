@@ -1,3 +1,4 @@
+import { isImeKey } from "../interaction/ime.ts";
 import { visibleComments } from "../core/comments.ts";
 import { useState } from "react";
 import { Messages } from "../components/CommentLayer.tsx";
@@ -53,6 +54,7 @@ export function RightPanel() {
     <aside className="panel is-right" aria-label="Properties">
       <SheetGrip side="right" />
       <div className="tabs" role="tablist" onKeyDown={(event) => {
+        if (isImeKey(event.nativeEvent)) return;
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         const at = TABS.findIndex(([id]) => id === tab) + (event.key === "ArrowRight" ? 1 : -1);
         const [next] = TABS[(at + TABS.length) % TABS.length]!;

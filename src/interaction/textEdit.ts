@@ -1,3 +1,4 @@
+import { isImeKey } from "./ime.ts";
 import { isLocked } from "../core/tree.ts";
 import { isVoidTag } from "../core/sanitizer.ts";
 import type { CanvasDoc } from "../core/types.ts";
@@ -46,7 +47,7 @@ export class TextEditor {
 
     const onKey = (event: KeyboardEvent) => {
       event.stopPropagation();
-      if (event.isComposing) return;
+      if (isImeKey(event)) return;
       if (event.key === "Escape") this.finish(false);
       else if (event.key === "Enter" && !event.shiftKey) this.finish();
       else if (event.key === " " && element.tagName === "BUTTON") document.execCommand("insertText", false, " ");
@@ -55,7 +56,7 @@ export class TextEditor {
     };
     // A button treats the space bar as a press. Typing in one must not do that.
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key === " ") event.preventDefault();
+      if (event.key === " " && !isImeKey(event)) event.preventDefault();
     };
     const onBlur = () => this.finish();
     element.addEventListener("keydown", onKey);

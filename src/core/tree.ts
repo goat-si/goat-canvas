@@ -48,7 +48,7 @@ export function isInside(doc: CanvasDoc, nodeId: string, containerId: string): b
 /** Drops every layer whose ancestor is in the list too. Keeps document order of the input. */
 export function topMost(doc: CanvasDoc, ids: readonly string[]): string[] {
   const set = new Set(ids);
-  return ids.filter((id, i) => ids.indexOf(id) === i && doc.nodes[id] && !ancestorsOf(doc, id).some((node) => set.has(node.id)));
+  return [...set].filter((id) => doc.nodes[id] && !ancestorsOf(doc, id).some((node) => set.has(node.id)));
 }
 
 /** The nearest drawing that holds this layer, or the layer itself. People select a drawing as one thing. */

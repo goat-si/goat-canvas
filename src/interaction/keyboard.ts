@@ -1,3 +1,4 @@
+import { isImeKey } from "./ime.ts";
 import { isLocked, topMost } from "../core/tree.ts";
 import type { LayerPatchOp } from "../core/types.ts";
 import type { Tool } from "../state/editor.ts";
@@ -54,25 +55,28 @@ function selectSiblings(view: CanvasView): void {
   view.editor.select(parent ? parent.children : doc.pages.find((page) => page.id === pageId)?.frameIds ?? []);
 }
 
+function commandKey(view: CanvasView, event: KeyboardEvent, key: string): void {
+  const { editor } = view;
+  if (key === "z") event.shiftKey ? editor.redo() : editor.undo();
+  else if (key === "y") editor.redo();
+  else if (key === "d") duplicateSelection(view);
+  else if (key === "a") selectSiblings(view);
+  else if (key === "enter") void sendToChat(editor);
+  else if (key === "=" || key === "+") view.zoomBy(1.25);
+  else if (key === "-") view.zoomBy(0.8);
+  else if (key === "0") view.zoomTo100(true);
+  else return;
+  event.preventDefault();
+}
+
 export function listenToKeyboard(view: CanvasView): () => void {
   const { editor } = view;
   const onKey = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing || editor.state.dialog) return;
-    const command = event.metaKey || event.ctrlKey;
+    if (event.defaultPrevented || isImeKey(event) || editor.state.dialog) return;
     const key = event.key.toLowerCase();
     if (isTyping(event.target)) return;
     const done = () => event.preventDefault();
-    if (command) {
-      if (key === "z") (event.shiftKey ? editor.redo() : editor.undo()), done();
-      else if (key === "y") editor.redo(), done();
-      else if (key === "d") duplicateSelection(view), done();
-      else if (key === "a") selectSiblings(view), done();
-      else if (key === "enter") void sendToChat(editor), done();
-      else if (key === "=" || key === "+") view.zoomBy(1.25), done();
-      else if (key === "-") view.zoomBy(0.8), done();
-      else if (key === "0") view.zoomTo100(true), done();
-      return;
-    }
+    if (event.metaKey || event.ctrlKey) return commandKey(view, event, key);
     if (event.altKey) return;
     if (event.key === "Escape") {
       const { tool, openComment, selection, doc } = editor.state;

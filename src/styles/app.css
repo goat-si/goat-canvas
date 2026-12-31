@@ -1,13 +1,10 @@
-/* One set of tokens. The scheme picks the side: the system's, or the one a person chose. */
+/* The four palette-dependent roles are set together by syncAppearance before the editor opens. */
 :root {
   color-scheme: light dark;
   --hairline-width: 1px;
   --shell: light-dark(#f1f2f4, #0b0b0d);
-  --canvas: light-dark(#fbfcfd, #16171a);
   --panel: light-dark(#f6f6f8, #101013);
-  --raised: light-dark(#fff, #363940);
-  --well: light-dark(#f5f6f8, #101114);
-  --active: light-dark(#fff, #2c3038);
+  --overlay: light-dark(#fff, #363940);
   --line: light-dark(rgb(21 23 27 / 0.1), rgb(255 255 255 / 0.11));
   --line-strong: light-dark(rgb(21 23 27 / 0.18), rgb(255 255 255 / 0.18));
   --well-rim: light-dark(rgb(21 23 27 / 0.06), rgb(255 255 255 / 0.065));
@@ -20,7 +17,6 @@
   --solid: var(--ink);
   --solid-hover: light-dark(#363e49, #fff);
   --on-solid: light-dark(#fff, #0b0b0d);
-  --select: light-dark(#115ea6, #83c1ff);
   --select-soft: color-mix(in srgb, var(--select) 16%, transparent);
   --on-select: var(--on-solid);
   --agent: light-dark(#9a4708, #fcd34d);
@@ -33,7 +29,7 @@
   --shadow-well: inset 0 1px 1.5px light-dark(rgb(21 23 27 / 0.07), rgb(0 0 0 / 0.45));
   --radius: 8px;
   --top: 40px;
-  --font: -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", system-ui, sans-serif;
+  --font: -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 @media (resolution >= 1.5x) {
@@ -45,7 +41,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body, #app { height: 100%; margin: 0; }
-body { background: var(--shell); color: var(--ink); font: 400 13px/1.45 var(--font); overflow: hidden; -webkit-font-smoothing: antialiased; }
+body { background: var(--shell); color: var(--ink); font: 400 clamp(12px, 0.8125rem, 16px)/1.45 var(--font); overflow: hidden; -webkit-font-smoothing: antialiased; }
 button, input, textarea, select { font: inherit; color: inherit; }
 h1, h2, h3, p, ul { margin: 0; padding: 0; }
 ul { list-style: none; }
@@ -63,15 +59,16 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
   grid-template-areas: "top top top" "left stage right";
 }
 
-.top-bar { grid-area: top; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 7px; background: var(--shell); z-index: 30; }
+.top-bar { grid-area: top; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 7px; background: var(--shell); box-shadow: inset 0 calc(-1 * var(--hairline-width)) var(--line-strong); z-index: 30; }
 .top-start, .top-end { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .top-start { flex: 1 1 0; }
 .top-end { flex: 1 0 auto; justify-content: flex-end; }
 .command-field { display: flex; align-items: center; gap: 7px; flex: 0 1 300px; min-width: 0; height: 28px; padding: 0 5px 0 8px; border: var(--hairline-width) solid var(--line-strong); border-radius: 7px; background: var(--well); box-shadow: var(--shadow-well); color: var(--ink-2); text-align: left; }
 .command-field:hover { color: var(--ink); border-color: var(--ink-3); }
 .command-field span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.command-field .compact-label { display: none; }
 .command-field .icon { width: 14px; height: 14px; }
-kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 4px; background: var(--hover); color: var(--ink-2); font: 500 12px/1 var(--font); font-variant-numeric: tabular-nums; white-space: nowrap; }
+kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 4px; background: var(--raised); box-shadow: 0 0 0 var(--hairline-width) var(--line-strong), var(--shadow-key); color: var(--ink-2); font: 600 12px/1 var(--font); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .doc-name { margin-left: 6px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .save-status { margin-left: 8px; color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; }
 .save-status.is-bad { color: var(--danger); font-weight: 600; }
@@ -84,7 +81,7 @@ kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; 
 .icon-button.is-small[aria-pressed="true"] { background: var(--press); color: var(--ink); }
 
 /* Hints with the shortcut. They wait a little, and there is none on a touch screen. */
-.tip { position: absolute; left: 50%; z-index: 50; display: none; align-items: center; gap: 7px; padding: 5px 6px 5px 8px; border-radius: 6px; background: var(--solid); color: var(--on-solid); font-size: 12px; font-weight: 500; line-height: 16px; white-space: nowrap; pointer-events: none; translate: -50% 0; }
+.tip { position: absolute; left: 50%; z-index: 50; display: none; align-items: center; gap: 7px; padding: 5px 6px 5px 8px; border-radius: 6px; background: var(--solid); color: var(--on-solid); font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; pointer-events: none; translate: -50% 0; }
 .tip:not(:has(kbd)) { padding-right: 8px; }
 .tip.is-down { top: calc(100% + 7px); }
 .tip.is-up { bottom: calc(100% + 9px); }
@@ -96,7 +93,7 @@ kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; 
 .icon-button:disabled { color: var(--ink-3); opacity: 0.45; background: transparent; }
 .top-bar .icon-button[aria-pressed="true"] { background: var(--press); color: var(--ink); }
 
-.button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 28px; padding: 4px 10px; border: var(--hairline-width) solid var(--line-strong); border-radius: var(--radius); background: var(--raised); box-shadow: var(--shadow-key); font-weight: 500; white-space: nowrap; }
+.button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 28px; padding: 4px 10px; border: var(--hairline-width) solid var(--line-strong); border-radius: var(--radius); background: var(--raised); box-shadow: var(--shadow-key); font-weight: 600; white-space: nowrap; }
 .button:hover { border-color: var(--ink-3); }
 .button:active { box-shadow: var(--shadow-well); }
 .button .icon { width: 14px; height: 14px; }
@@ -112,7 +109,7 @@ kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; 
 .zoom { position: relative; display: flex; align-items: center; margin: 0 4px; }
 .zoom-value { min-width: 48px; height: 28px; border: 0; border-radius: var(--radius); background: transparent; font-variant-numeric: tabular-nums; color: var(--ink-2); }
 .zoom-value:hover, .zoom-value[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
-.menu { position: absolute; top: 36px; right: 0; z-index: 40; width: min(232px, calc(100vw - 24px)); max-height: calc(100dvh - 58px); overflow: auto; padding: 4px; border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-pop); }
+.menu { position: absolute; top: 36px; right: 0; z-index: 40; width: min(232px, calc(100vw - 24px)); max-height: calc(100dvh - 58px); overflow: auto; padding: 4px; border-radius: 12px; background: var(--overlay); box-shadow: var(--shadow-pop); }
 .menu button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 30px; padding: 4px 8px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; }
 .menu button kbd { margin-left: auto; }
 .menu button .icon { margin-left: 8px; }
@@ -137,25 +134,23 @@ kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; 
 }
 /* A dock beside a chat, or a phone. */
 @media (max-width: 520px) {
-  .doc-name, .theme-button, .command-field span { display: none; }
-  .command-field { flex: none; width: 36px; justify-content: center; padding: 0; border: 0; background: transparent; box-shadow: none; }
-  .command-field .icon { width: 16px; height: 16px; }
+  .doc-name, .theme-button { display: none; }
   .menu { position: fixed; top: calc(var(--top) + 4px); right: 8px; }
   .top-bar { gap: 4px; padding: 0 5px; }
   .save-status { max-width: 9ch; margin-left: 5px; }
-  .command-field kbd { display: none; }
+  .command-field kbd, .command-field .wide-label { display: none; }
+  .command-field .compact-label { display: block; }
   .zoom { margin: 0; }
   .zoom-value { min-width: 42px; padding: 0 4px; }
 }
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 420px) {
   :root { --top: 52px; }
   .icon-button, .icon-button.is-small { width: 44px; height: 44px; }
   .button, .menu button, .text-button, .command-field { min-height: 44px; }
   .zoom-value { height: 44px; }
 }
-@media (pointer: coarse) and (max-width: 520px) {
-  .top-bar .icon-button { width: 44px; }
-  .command-field { width: 44px; }
+@media (pointer: coarse) and (max-width: 520px), (max-width: 420px) {
+  .top-bar .icon-button, .zoom-value, .command-field { min-width: 44px; }
 }
 html[data-reduced-motion="true"] *, html[data-reduced-motion="true"] *::before, html[data-reduced-motion="true"] *::after { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) {

@@ -21,7 +21,13 @@ interface GoatComposerChip {
   readonly summary?: string;
   readonly meta?: Record<string, unknown>;
 }
+interface GoatTheme {
+  readonly palette?: string;
+  readonly mode?: "light" | "dark" | "system";
+  readonly onChange?: (callback: (theme: GoatTheme) => void) => () => void;
+}
 interface GoatBridge {
+  readonly theme?: GoatTheme;
   readonly storage?: GoatStorage;
   readonly composer?: { attachChip(chip: GoatComposerChip): Promise<void> };
   readonly tools?: { handle(name: string, fn: (args: unknown) => unknown | Promise<unknown>): () => void };

@@ -1,3 +1,4 @@
+import { isImeKey } from "../interaction/ime.ts";
 import { type ButtonHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { type Color, formatColor, parseColor } from "../core/color.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -92,16 +93,16 @@ export function Field({ label, short, brief, value, placeholder, mixed = MIXED, 
           setDraft(event.target.value);
           setInvalid(false);
         }}
-        onBlur={() => {
-          if (draft !== null && !commit(draft)) {
+        onBlur={(event) => {
+          if (draft !== null && !commit(event.currentTarget.value)) {
             setDraft(null);
             setInvalid(false);
           }
         }}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
+          if (isImeKey(event.nativeEvent)) return;
           if (event.key === "Enter") {
-            if (draft !== null) commit(draft);
+            if (draft !== null) commit(event.currentTarget.value);
             event.currentTarget.select();
           } else if (event.key === "Escape") {
             setDraft(null);
@@ -288,7 +289,7 @@ export function NameField({ value, label, onCommit, onDone }: { value: string; l
       onBlur={() => document.activeElement !== input.current && finish(true)}
       onKeyDown={(event) => {
         event.stopPropagation();
-        if (event.nativeEvent.isComposing) return;
+        if (isImeKey(event.nativeEvent)) return;
         if (event.key === "Enter") finish(true);
         if (event.key === "Escape") finish(false);
       }}

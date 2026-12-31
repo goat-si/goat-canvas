@@ -1,3 +1,4 @@
+import { isImeKey } from "../interaction/ime.ts";
 import { useState } from "react";
 import { IconButton, NameField } from "../components/controls.tsx";
 import { useApp, useEditor } from "../state/useEditor.ts";
@@ -15,7 +16,7 @@ export function Pages() {
           <li key={page.id} className={page.id === pageId ? "is-current" : ""}>
             {renaming === page.id
               ? <NameField value={page.name} label="Page name" onCommit={(name) => editor.renamePage(page.id, name)} onDone={() => setRenaming(null)} />
-              : <button type="button" aria-current={page.id === pageId ? "page" : undefined} onClick={() => editor.openPage(page.id)} onDoubleClick={() => setRenaming(page.id)} onKeyDown={(event) => event.key === "F2" && setRenaming(page.id)}>{page.name}<span className="count">{page.frameIds.length}</span></button>}
+              : <button type="button" aria-current={page.id === pageId ? "page" : undefined} onClick={() => editor.openPage(page.id)} onDoubleClick={() => setRenaming(page.id)} onKeyDown={(event) => !isImeKey(event.nativeEvent) && event.key === "F2" && setRenaming(page.id)}>{page.name}<span className="count">{page.frameIds.length}</span></button>}
             {renaming !== page.id && (
               <span className="page-actions">
                 <IconButton icon="pencil" label={`Rename ${page.name}`} onClick={() => setRenaming(page.id)} />

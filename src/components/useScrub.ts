@@ -1,3 +1,4 @@
+import { isImeKey } from "../interaction/ime.ts";
 import { type MouseEvent, type PointerEvent, useEffect, useRef } from "react";
 import { addToNumber, dragAmount } from "./number.ts";
 
@@ -47,7 +48,7 @@ export function useScrub(scrub: Scrub | null) {
       if (element instanceof HTMLInputElement) event.preventDefault();
       element.setPointerCapture(pointerId);
       const onKey = (key: KeyboardEvent) => {
-        if (key.key !== "Escape") return;
+        if (isImeKey(key) || key.key !== "Escape") return;
         key.preventDefault();
         key.stopImmediatePropagation();
         finish.current(false);

@@ -320,10 +320,12 @@ export function collectSnapTargets(
     return targets;
   }
 
+  const visitedParents = new Set<string>();
   for (const id of movingIds) {
     const node = doc.nodes[id];
     const parentId = node?.parentId;
-    if (!parentId) continue;
+    if (!parentId || visitedParents.has(parentId)) continue;
+    visitedParents.add(parentId);
     const parent = doc.nodes[parentId];
     if (!parent) continue;
     const parentFrame = doc.frames[parentId];

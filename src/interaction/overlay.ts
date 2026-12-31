@@ -26,12 +26,16 @@ function box(parent: HTMLElement, className: string, data: Record<string, string
   return element;
 }
 
+function hide(element: HTMLElement, hidden = true): void {
+  if (element.hidden !== hidden) element.hidden = hidden;
+}
+
 function place(element: HTMLElement, rect: Rect | null): void {
-  element.hidden = !rect;
+  hide(element, !rect);
   if (!rect) return;
   element.style.transform = `translate(${rect.x}px, ${rect.y}px)`;
-  element.style.width = `${rect.width}px`;
-  element.style.height = `${rect.height}px`;
+  if (element.style.width !== `${rect.width}px`) element.style.width = `${rect.width}px`;
+  if (element.style.height !== `${rect.height}px`) element.style.height = `${rect.height}px`;
 }
 
 export interface GapHandle {
@@ -209,7 +213,7 @@ export class Overlay {
       this.outlines[i] ??= box(this.root, "ov-outline");
       place(this.outlines[i], rects[i] ?? null);
     });
-    for (const spare of this.outlines.slice(ids.length)) spare.hidden = true;
+    for (const spare of this.outlines.slice(ids.length)) hide(spare);
     place(this.hover, this.hoverId && !this.busy && !ids.includes(this.hoverId) && !editingId ? this.rectOf(this.hoverId) : null);
 
     const rect = single ? rects[0] ?? null : multi ? unionRects(validRects) : null;
@@ -219,10 +223,11 @@ export class Overlay {
     this.frameBox.classList.toggle("is-group", multi);
     this.frameBox.classList.toggle("is-small", Boolean(rect && (rect.width < 28 || rect.height < 28)));
     this.frameBox.style.boxShadow = multi ? "inset 0 0 0 1px var(--select, #1463e6)" : "";
-    this.size.hidden = !rect || Boolean(editingId);
+    hide(this.size, !rect || Boolean(editingId));
     if (rect) {
       const zoom = this.zoom();
-      this.size.textContent = `${Math.round(rect.width / zoom)} × ${Math.round(rect.height / zoom)}`;
+      const caption = `${Math.round(rect.width / zoom)} × ${Math.round(rect.height / zoom)}`;
+      if (this.size.textContent !== caption) this.size.textContent = caption;
       this.size.style.transform = `translate(${rect.x + rect.width / 2}px, ${rect.y + rect.height + 6}px) translateX(-50%)`;
       if (single) {
         const element = this.stage.elementOf(single);
@@ -252,8 +257,8 @@ export class Overlay {
         line.style.cssText = `position:absolute;top:0;left:0;background:${GUIDE_COLOR};pointer-events:none;z-index:3`;
         this.snapLines[i] = line;
       }
-      line.dataset.axis = guide.axis;
-      line.dataset.edge = guide.edge;
+      if (line.dataset.axis !== guide.axis) line.dataset.axis = guide.axis;
+      if (line.dataset.edge !== guide.edge) line.dataset.edge = guide.edge;
       const pos = Math.round(guide.position * cam.z + (guide.axis === "x" ? cam.x : cam.y));
       const start = Math.round(guide.start * cam.z + (guide.axis === "x" ? cam.y : cam.x));
       const end = Math.round(guide.end * cam.z + (guide.axis === "x" ? cam.y : cam.x));
@@ -267,8 +272,8 @@ export class Overlay {
           badge.style.cssText = BADGE_STYLE;
           this.snapBadges[badgeIndex] = badge;
         }
-        badge.textContent = guide.label;
-        badge.hidden = false;
+        if (badge.textContent !== guide.label) badge.textContent = guide.label;
+        hide(badge, false);
         const mid = start + length / 2;
         badge.style.transform = guide.axis === "x"
           ? `translate(${pos + 6}px, ${Math.round(mid)}px) translateY(-50%)`
@@ -276,8 +281,8 @@ export class Overlay {
         badgeIndex += 1;
       }
     }
-    for (const spare of this.snapLines.slice(guides.length)) spare.hidden = true;
-    for (const spare of this.snapBadges.slice(badgeIndex)) spare.hidden = true;
+    for (const spare of this.snapLines.slice(guides.length)) hide(spare);
+    for (const spare of this.snapBadges.slice(badgeIndex)) hide(spare);
   }
 
   private updateRedlines(selectionRect: Rect | null, ids: readonly string[], editing: boolean): void {
@@ -318,7 +323,7 @@ export class Overlay {
         seg.style.cssText = `position:absolute;top:0;left:0;background:${GUIDE_COLOR};pointer-events:none;z-index:3`;
         this.redlineEls[i] = seg;
       }
-      seg.dataset.side = line.side;
+      if (seg.dataset.side !== line.side) seg.dataset.side = line.side;
       const sx1 = Math.round(line.x1 * cam.z + cam.x);
       const sy1 = Math.round(line.y1 * cam.z + cam.y);
       const sx2 = Math.round(line.x2 * cam.z + cam.x);
@@ -334,9 +339,9 @@ export class Overlay {
         badge.style.cssText = BADGE_STYLE;
         this.redlineBadges[i] = badge;
       }
-      badge.dataset.side = line.side;
-      badge.textContent = `${line.distance}`;
-      badge.hidden = false;
+      if (badge.dataset.side !== line.side) badge.dataset.side = line.side;
+      if (badge.textContent !== `${line.distance}`) badge.textContent = `${line.distance}`;
+      hide(badge, false);
       const midX = (sx1 + sx2) / 2;
       const midY = (sy1 + sy2) / 2;
       badge.style.transform = line.axis === "x"
@@ -363,14 +368,14 @@ export class Overlay {
         extIndex += 1;
       }
     }
-    for (const spare of this.redlineEls.slice(lines.length)) spare.hidden = true;
-    for (const spare of this.redlineBadges.slice(lines.length)) spare.hidden = true;
-    for (const spare of this.redlineExts.slice(extIndex)) spare.hidden = true;
+    for (const spare of this.redlineEls.slice(lines.length)) hide(spare);
+    for (const spare of this.redlineBadges.slice(lines.length)) hide(spare);
+    for (const spare of this.redlineExts.slice(extIndex)) hide(spare);
   }
 
   private hideSpacing(): void {
-    for (const pad of this.pads.values()) pad.hidden = true;
-    for (const gap of this.gaps) gap.hidden = true;
+    for (const pad of this.pads.values()) hide(pad);
+    for (const gap of this.gaps) hide(gap);
   }
 
   private placeSpacing(id: string, rect: Rect, element: Element, off: boolean): void {
@@ -394,9 +399,9 @@ export class Overlay {
     const gaps = this.gapHandles(id);
     gaps.forEach((gap, i) => {
       this.gaps[i] ??= box(this.root, "ov-gap");
-      this.gaps[i].dataset.gap = gap.axis;
+      if (this.gaps[i].dataset.gap !== gap.axis) this.gaps[i].dataset.gap = gap.axis;
       place(this.gaps[i], gap.rect);
     });
-    for (const spare of this.gaps.slice(gaps.length)) spare.hidden = true;
+    for (const spare of this.gaps.slice(gaps.length)) hide(spare);
   }
 }

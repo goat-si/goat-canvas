@@ -1,3 +1,4 @@
+import { isImeKey } from "./interaction/ime.ts";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ARTBOARDS } from "./components/blocks.ts";
 import { CanvasTools } from "./components/CanvasTools.tsx";
@@ -8,6 +9,7 @@ import { ImportDialog } from "./components/ImportDialog.tsx";
 import { addArtboard } from "./components/insert.ts";
 import { ConflictBar, Dialog, Toasts } from "./components/Notices.tsx";
 import { SelectionBar } from "./components/SelectionBar.tsx";
+import { TemplateGallery } from "./components/TemplateGallery.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { CanvasView } from "./interaction/canvasView.ts";
 import { listenToKeyboard } from "./interaction/keyboard.ts";
@@ -49,10 +51,10 @@ function finishTyping(): boolean {
 function listenToAppKeys(view: CanvasView): () => void {
   const { editor } = view;
   const onKey = (event: KeyboardEvent) => {
-    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.isComposing || editor.state.dialog) return;
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || isImeKey(event) || editor.state.dialog) return;
     const { modal } = editor.state;
     if (event.key.toLowerCase() === "k") {
-      if (modal === "import") return;
+      if (modal && modal !== "palette") return;
       view.text.finish();
       editor.set({ modal: modal === "palette" ? null : "palette" });
     } else if ((event.code === "Quote" || event.key === "'") && !modal) {
@@ -145,6 +147,7 @@ function Minimap() {
 
 function OpenModal() {
   const modal = useEditor((state) => state.modal);
+  if (modal === "templates") return <TemplateGallery />;
   return modal === "palette" ? <CommandPalette /> : modal === "import" ? <ImportDialog /> : null;
 }
 
@@ -181,6 +184,7 @@ function CanvasState() {
           <p>Start with an artboard. You can also draw one with F, or paste HTML.</p>
           <div>{ARTBOARDS.map((size) => <button key={size.name} type="button" className="button" title={`${size.width} × ${size.height}`} onClick={() => addArtboard(editor, view, size)}>{size.name}</button>)}</div>
           <div>
+            <button type="button" className="button" onClick={() => editor.set({ modal: "templates" })}>Starter templates</button>
             <button type="button" className="button is-quiet" onClick={() => editor.set({ modal: "palette" })}>Insert a block</button>
             <button type="button" className="button is-quiet" onClick={() => editor.set({ modal: "import" })}>Import HTML</button>
           </div>

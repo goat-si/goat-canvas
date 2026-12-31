@@ -1,12 +1,15 @@
+import { isImeKey } from "../interaction/ime.ts";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { useApp } from "../state/useEditor.ts";
+import { choosePalette, GOAT2_PALETTES } from "../styles/goat2Palettes.ts";
+import { useApp, useEditor } from "../state/useEditor.ts";
 import { type Command, listCommands, searchCommands } from "./commands.ts";
 import { Icon } from "./icons.tsx";
 import { Modal } from "./Modal.tsx";
 
 export function CommandPalette() {
   const { editor, view } = useApp();
+  const palette = useEditor((state) => state.palette);
   // The list is made once per opening. Nothing behind an open dialog changes what it offers.
   const [commands] = useState(() => listCommands(view));
   const [query, setQuery] = useState("");
@@ -30,7 +33,7 @@ export function CommandPalette() {
     });
   };
   const onKey = (event: KeyboardEvent) => {
-    if (event.nativeEvent.isComposing || flat.length === 0) return;
+    if (isImeKey(event.nativeEvent) || flat.length === 0) return;
     const next = { ArrowDown: (at + 1) % flat.length, ArrowUp: (at - 1 + flat.length) % flat.length, PageDown: Math.min(flat.length - 1, at + 8), PageUp: Math.max(0, at - 8) }[event.key];
     if (next !== undefined) setAt(next);
     else if (event.key === "Enter" && active) run(active);
@@ -63,7 +66,15 @@ export function CommandPalette() {
         ))}
       </div>
       {flat.length === 0 && <p className="palette-empty" role="status">Nothing matches "{query}". Try "button", "mobile" or "theme".</p>}
-      <footer className="palette-foot" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> Choose</span><span><kbd>↵</kbd> Run</span></footer>
+      <footer className="palette-foot">
+        <span aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> Choose</span>
+        <span aria-hidden="true"><kbd>↵</kbd> Run</span>
+        <label>Color palette
+          <select value={palette} onChange={(event) => choosePalette(event.target.value)}>
+            {GOAT2_PALETTES.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>
+      </footer>
     </Modal>
   );
 }

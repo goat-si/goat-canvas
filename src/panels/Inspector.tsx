@@ -1,5 +1,6 @@
 import { ARTBOARDS } from "../components/blocks.ts";
 import { Section } from "../components/controls.tsx";
+import { Icon } from "../components/icons.tsx";
 import { addArtboard } from "../components/insert.ts";
 import { ancestorsOf } from "../core/tree.ts";
 import { useApp } from "../state/useEditor.ts";
@@ -19,6 +20,9 @@ function NewArtboards() {
   const { editor, view } = useApp();
   return (
     <Section title="New artboard">
+      <button className="button" type="button" aria-haspopup="dialog" onClick={() => editor.set({ modal: "templates" })}>
+        <Icon name="block" /> Starter templates
+      </button>
       <div className="preset-list">
         {ARTBOARDS.map((size) => (
           <button key={`${size.width}x${size.height}`} type="button" onClick={() => addArtboard(editor, view, size)}><span>{size.name}</span><span>{size.width} × {size.height}</span></button>

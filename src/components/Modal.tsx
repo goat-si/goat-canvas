@@ -1,3 +1,4 @@
+import { isImeKey } from "../interaction/ime.ts";
 import { type ReactNode, useEffect, useRef } from "react";
 
 const HELD = ["keydown", "copy", "cut", "paste"] as const;
@@ -9,6 +10,7 @@ const hold = (event: Event) => event.stopPropagation();
  */
 export function Modal({ label, className, onClose, children }: { label: string; className: string; onClose: () => void; children: ReactNode }) {
   const element = useRef<HTMLDialogElement>(null);
+  const converting = useRef(false);
   useEffect(() => {
     const dialog = element.current!;
     const before = document.activeElement;
@@ -23,6 +25,13 @@ export function Modal({ label, className, onClose, children }: { label: string; 
   }, []);
   return (
     <dialog ref={element} className={`dialog ${className}`} aria-label={label}
+      onKeyDownCapture={(event) => {
+        converting.current = event.key === "Escape" && isImeKey(event.nativeEvent);
+      }}
+      onCancel={(event) => {
+        if (converting.current) event.preventDefault();
+        converting.current = false;
+      }}
       onClose={(event) => event.target === event.currentTarget && !event.currentTarget.open && onClose()}
       onPointerDown={(event) => event.target === event.currentTarget && onClose()}>
       <div className="dialog-body">{children}</div>

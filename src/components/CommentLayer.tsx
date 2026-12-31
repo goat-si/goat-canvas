@@ -1,9 +1,10 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { readPreference, writePreference } from "../app/preferences.ts";
 import { type CommentAnchor, visibleComments } from "../core/comments.ts";
 import { sameList } from "../core/tree.ts";
 import type { CanvasComment } from "../core/types.ts";
 import type { CanvasView } from "../interaction/canvasView.ts";
+import { isImeKey } from "../interaction/ime.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { IconButton } from "./controls.tsx";
 
@@ -49,25 +50,25 @@ function Composer({ label, action, onSubmit }: { label: string; action: string; 
   const [name, setName] = useState(readAuthor);
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => field.current?.focus({ preventScroll: true }), []);
-  const submit = (event?: FormEvent) => {
-    event?.preventDefault();
+  const submit = () => {
     if (!body.trim()) return;
     onSubmit(saveAuthor(name), body);
     setBody("");
   };
+  // An implicit form submit from the name field carries no composition flags.
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key !== "Enter" || event.shiftKey || isImeKey(event.nativeEvent)) return;
+    event.preventDefault();
+    submit();
+  };
   return (
-    <form className="composer" onSubmit={submit}>
-      <textarea ref={field} rows={2} value={body} aria-label={label} placeholder={label} onChange={(event) => setBody(event.target.value)} onKeyDown={(event) => {
-        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          submit();
-        }
-      }} />
+    <div className="composer">
+      <textarea ref={field} rows={2} value={body} aria-label={label} placeholder={label} onChange={(event) => setBody(event.target.value)} onKeyDown={onKey} />
       <div>
-        <input value={name} aria-label="Your name" placeholder="Your name" autoComplete="off" onChange={(event) => setName(event.target.value)} />
-        <button type="submit" className="button is-solid" disabled={!body.trim()}>{action}</button>
+        <input value={name} aria-label="Your name" placeholder="Your name" autoComplete="off" onChange={(event) => setName(event.target.value)} onKeyDown={onKey} />
+        <button type="button" onClick={submit} className="button is-solid" disabled={!body.trim()}>{action}</button>
       </div>
-    </form>
+    </div>
   );
 }
 
@@ -105,7 +106,7 @@ function Popover() {
   const close = () => editor.set({ openComment: null });
   return (
     <div ref={box} className="popover" role="dialog" aria-label={comment ? "Comment" : "New comment"} onKeyDown={(event) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || isImeKey(event.nativeEvent)) return;
       event.stopPropagation();
       close();
     }}>

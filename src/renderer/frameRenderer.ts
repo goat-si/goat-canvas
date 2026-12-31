@@ -6,6 +6,12 @@ import type { CanvasDoc, LayerNode, StyleMap } from "../core/types.ts";
 type LayerElement = HTMLElement | SVGElement;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const FOCUSABLE = new Set(["button", "input", "textarea"]);
+// Movement and resize use independent longhands (the document expands inset).
+const GEOMETRY = new Set(["translate", "opacity", "left", "top", "right", "bottom", "width", "height"]);
+type Preview = {
+  geometry: Map<string, string | null>;
+  other?: [string, string | null][];
+};
 
 const rootRule = Object.entries(ROOT_STYLES).map(([name, value]) => `${name}:${value}`).join(";");
 export const SHADOW_CSS = `${BASELINE_CSS}
@@ -38,6 +44,7 @@ export class FrameRenderer {
   private readonly elements = new Map<string, LayerElement>();
   private tokens: CanvasDoc["tokens"];
   private readonly drawn = new Map<string, LayerNode>();
+  private readonly previews = new WeakMap<LayerElement, Preview>();
 
   constructor(frameId: string) {
     this.frameId = frameId;
@@ -75,9 +82,35 @@ export class FrameRenderer {
   preview(id: string, styles: Readonly<Record<string, string | null>>): void {
     const element = this.elements.get(id);
     if (!element) return;
-    for (const [name, value] of Object.entries(styles)) {
+    let preview = this.previews.get(element);
+    if (!preview) {
+      preview = { geometry: new Map() };
+      this.previews.set(element, preview);
+    }
+    // A raw inset preview can overwrite any cached side. Keep it and its overrides in input order.
+    const inset = "inset" in styles || preview.other?.some(([name]) => name === "inset");
+    if (inset) preview.geometry.clear();
+    const other: [string, string | null][] = [];
+    for (const name in styles) {
+      const value = styles[name]!;
+      if (CANVAS_INERT.has(name)) continue;
+      if (inset || !GEOMETRY.has(name)) {
+        other.push([name, value]);
+        continue;
+      }
+      if (preview.geometry.get(name) === value) continue;
+      preview.geometry.set(name, value);
+      this.setStyle(element.style, name, value);
+    }
+    // Shorthands and their longhands can overwrite one another. Compare them in declaration order.
+    const previous = preview.other;
+    if (!other.length || (previous?.length === other.length && other.every(([name, value], i) =>
+      previous[i]![0] === name && previous[i]![1] === value))) return;
+    preview.other = other;
+    for (const [name, value] of other) {
       if (value === null) element.style.removeProperty(name);
-      else element.style.setProperty(name, value);
+      else element.style.setProperty(name, scopeValue(name, value, this.frameId));
+      this.writes += 1;
     }
   }
 
@@ -85,8 +118,35 @@ export class FrameRenderer {
     const element = this.elements.get(id);
     const node = this.drawn.get(id);
     if (!element || !node) return;
-    element.removeAttribute("style");
-    this.writeStyles(element, {}, resolveStyleTokens(effectiveStyles(node), this.tokens));
+    const preview = this.previews.get(element);
+    this.previews.delete(element);
+    const styles = resolveStyleTokens(effectiveStyles(node), this.tokens);
+    const { style } = element;
+    if (!preview?.other && !("inset" in styles)) {
+      // Move gestures can also write translate and opacity directly, without a preview.
+      for (const name of GEOMETRY) {
+        if (name === "translate" || name === "opacity" || preview?.geometry.has(name)) {
+          this.setStyle(style, name, styles[name] ?? null);
+        }
+      }
+      return;
+    }
+    // Let CSSOM expand overlapping declarations, then change only differing longhands on the layer.
+    const target = document.createElement("div").style;
+    for (const name in styles) {
+      if (!CANVAS_INERT.has(name)) target.setProperty(name, scopeValue(name, styles[name]!, this.frameId));
+    }
+    for (const name of Array.from(style)) {
+      if (!target.getPropertyValue(name)) this.setStyle(style, name, null);
+    }
+    for (const name of Array.from(target)) this.setStyle(style, name, target.getPropertyValue(name));
+  }
+
+  private setStyle(style: CSSStyleDeclaration, name: string, value: string | null): void {
+    if (style.getPropertyValue(name) === (value ?? "")) return;
+    if (value === null) style.removeProperty(name);
+    else style.setProperty(name, value);
+    this.writes += 1;
   }
 
   private draw(doc: CanvasDoc, node: LayerNode, seen: Set<string>): LayerElement {
@@ -103,6 +163,12 @@ export class FrameRenderer {
       this.writes += 1;
     }
     if (before !== node || this.tokens !== doc.tokens) {
+      const preview = this.previews.get(element);
+      if (preview) {
+        // A render can replace preview values. Invalidate the cache and reconcile against the new node on restore.
+        preview.geometry.clear();
+        preview.other = [];
+      }
       const oldStyles = before ? resolveStyleTokens(effectiveStyles(before), this.tokens) : {};
       this.writeStyles(element, oldStyles, resolveStyleTokens(effectiveStyles(node), doc.tokens));
       const svg = isSvgTag(node.tag);

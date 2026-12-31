@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ColorField, Field, Section, Segments, Select } from "../../components/controls.tsx";
 import { Icon } from "../../components/icons.tsx";
 import { MONO, SANS } from "../../core/baseline.ts";
+import { isImeKey } from "../../interaction/ime.ts";
 import { type Bench, shorten } from "../useBench.ts";
 import { LengthField } from "./LengthField.tsx";
 
@@ -43,7 +44,7 @@ function TextContent({ bench: { editor, first } }: { bench: Bench }) {
           setDraft(text);
         }}
         onKeyDown={(event) => {
-          if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+          if (event.key !== "Escape" || isImeKey(event.nativeEvent)) return;
           event.stopPropagation();
           editing.current = null;
           event.currentTarget.blur();

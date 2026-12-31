@@ -4,7 +4,7 @@ import { type Point, type Rect, toCanvas, unionRects } from "../renderer/camera.
 import type { CanvasView } from "./canvasView.ts";
 import { canHold, type DropTarget, findDrop, flowAxis, moveOps } from "./drop.ts";
 import { containsPoint, type Handle, intersects, type Side } from "./overlay.ts";
-import { collectSnapTargets, computeMoveSnap, computeResizeSnap, screenRectToCanvas } from "./snapGuides.ts";
+import { collectSnapTargets, computeMoveSnap, computeResizeSnap, screenRectToCanvas, type SnapTarget } from "./snapGuides.ts";
 
 export interface PointerState {
   /** Browser window coordinates. */
@@ -43,8 +43,26 @@ export interface GroupMemberSnapshot {
 
 const round = Math.round;
 const between = (a: Point, b: Point): Rect => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) });
-const snapBypassedForMove = (pointer: PointerState): boolean => Boolean(pointer.alt || pointer.meta || pointer.ctrl);
-const snapBypassedForResize = (pointer: PointerState): boolean => Boolean(pointer.meta || pointer.ctrl);
+function moveDelta(start: PointerState, pointer: PointerState, zoom: number, bounds: Rect | null, targets: readonly SnapTarget[]) {
+  const dx = (pointer.client.x - start.client.x) / zoom;
+  const dy = (pointer.client.y - start.client.y) / zoom;
+  const lockAxis = pointer.shift ? (Math.abs(dx) >= Math.abs(dy) ? "x" : "y") : undefined;
+  const x = lockAxis === "y" ? 0 : dx;
+  const y = lockAxis === "x" ? 0 : dy;
+  if (!bounds) return { x, y, guides: [] as const };
+  const candidate = { ...bounds, x: bounds.x + x, y: bounds.y + y };
+  const snap = computeMoveSnap(candidate, targets, { zoom, lockAxis, bypass: Boolean(pointer.alt || pointer.meta || pointer.ctrl) });
+  return { x: x + snap.dx, y: y + snap.dy, guides: snap.guides };
+}
+
+function resizeBounds(origin: Rect, handle: Handle, start: PointerState, pointer: PointerState, zoom: number, minimum: number, targets: readonly SnapTarget[]) {
+  const dx = (pointer.client.x - start.client.x) / zoom;
+  const dy = (pointer.client.y - start.client.y) / zoom;
+  const limits = { minWidth: minimum, minHeight: minimum };
+  const raw = computeResizeRect(origin, handle, dx, dy, { ...limits, shift: pointer.shift, alt: pointer.alt });
+  const bypass = Boolean(pointer.meta || pointer.ctrl || (pointer.shift && handle.length === 2));
+  return computeResizeSnap(raw, handle, targets, { ...limits, zoom, bypass, fromCenter: pointer.alt, origin });
+}
 
 /**
  * Computes a resized bounding rectangle for any of the 8 handles, supporting:
@@ -152,29 +170,11 @@ export function moveFramesGesture(view: CanvasView, ids: readonly string[], star
   const originBounds = unionRects(frames.map((frame) => ({ x: frame.x, y: frame.y, width: frame.width, height: frame.height })));
   const snapTargets = collectSnapTargets(doc, pageId, frames.map((frame) => frame.id), () => null);
 
-  const solveDelta = (pointer: PointerState) => {
-    const zoom = view.camera.camera.z;
-    let dx = (pointer.client.x - start.client.x) / zoom;
-    let dy = (pointer.client.y - start.client.y) / zoom;
-    let lockAxis: "x" | "y" | undefined;
-    if (pointer.shift) {
-      if (Math.abs(dx) >= Math.abs(dy)) {
-        dy = 0;
-        lockAxis = "x";
-      } else {
-        dx = 0;
-        lockAxis = "y";
-      }
-    }
-    if (!originBounds) return { dx, dy, guides: [] as const };
-    const candidate: Rect = { ...originBounds, x: originBounds.x + dx, y: originBounds.y + dy };
-    const snap = computeMoveSnap(candidate, snapTargets, { zoom, bypass: snapBypassedForMove(pointer), ...(lockAxis ? { lockAxis } : {}) });
-    return { dx: dx + snap.dx, dy: dy + snap.dy, guides: snap.guides };
-  };
+  const solveDelta = (pointer: PointerState) => moveDelta(start, pointer, view.camera.camera.z, originBounds, snapTargets);
 
   return {
     move(pointer) {
-      const { dx, dy, guides } = solveDelta(pointer);
+      const { x: dx, y: dy, guides } = solveDelta(pointer);
       for (const frame of frames) {
         view.stage.previewFrame(frame.id, { ...frame, x: round(frame.x + dx), y: round(frame.y + dy) });
       }
@@ -185,7 +185,7 @@ export function moveFramesGesture(view: CanvasView, ids: readonly string[], star
       for (const frame of frames) view.stage.restoreFrame(frame.id);
       view.overlay.setSnapGuides([]);
       if (!commit || !moved) return;
-      const { dx, dy } = solveDelta(pointer);
+      const { x: dx, y: dy } = solveDelta(pointer);
       view.editor.edit(frames.map((frame) => ({
         op: "update_style",
         nodeId: frame.id,
@@ -209,7 +209,7 @@ export function moveLayersGesture(view: CanvasView, selection: readonly string[]
     const style = getComputedStyle(element);
     return {
       id,
-      element,
+      renderer: view.stage.rendererFor(id)!,
       free: style.position === "absolute",
       left: Number.parseFloat(style.left) || 0,
       top: Number.parseFloat(style.top) || 0,
@@ -219,32 +219,16 @@ export function moveLayersGesture(view: CanvasView, selection: readonly string[]
   const free = parts.filter((part) => part.free);
   const flow = parts.filter((part) => !part.free).map((part) => part.id);
   const freeBounds = unionRects(free.map((part) => part.canvasRect).filter((rect): rect is Rect => rect !== null));
-  const snapTargets = free.length > 0 ? collectSnapTargets(doc, pageId, free.map((part) => part.id), rectOfCanvas) : [];
+  // A click only selects. Measure siblings once the pointer actually starts a drag.
+  let snapTargets: ReturnType<typeof collectSnapTargets> | undefined;
 
   let drop: DropTarget | null = null;
   const solveDelta = (pointer: PointerState) => {
-    const zoom = view.camera.camera.z;
-    let x = (pointer.client.x - start.client.x) / zoom;
-    let y = (pointer.client.y - start.client.y) / zoom;
-    let lockAxis: "x" | "y" | undefined;
-    if (pointer.shift) {
-      if (Math.abs(x) >= Math.abs(y)) {
-        y = 0;
-        lockAxis = "x";
-      } else {
-        x = 0;
-        lockAxis = "y";
-      }
-    }
-    if (freeBounds && free.length > 0) {
-      const candidate: Rect = { ...freeBounds, x: freeBounds.x + x, y: freeBounds.y + y };
-      const snap = computeMoveSnap(candidate, snapTargets, { zoom, bypass: snapBypassedForMove(pointer), ...(lockAxis ? { lockAxis } : {}) });
-      return { x: x + snap.dx, y: y + snap.dy, guides: snap.guides };
-    }
-    return { x, y, guides: [] as const };
+    if (freeBounds) snapTargets ??= collectSnapTargets(doc, pageId, free.map((part) => part.id), rectOfCanvas);
+    return moveDelta(start, pointer, view.camera.camera.z, freeBounds, snapTargets ?? []);
   };
   const clear = () => {
-    for (const { id } of parts) view.stage.rendererFor(id)?.restore(id);
+    for (const { id, renderer } of parts) renderer.restore(id);
     view.overlay.setDrop(null, null);
     view.overlay.setSnapGuides([]);
   };
@@ -252,10 +236,9 @@ export function moveLayersGesture(view: CanvasView, selection: readonly string[]
     cursor: "grabbing",
     move(pointer) {
       const { x, y, guides } = solveDelta(pointer);
-      for (const { element, free: isFree } of parts) {
-        element.style.translate = `${isFree ? round(x) : x}px ${isFree ? round(y) : y}px`;
-        if (!isFree) element.style.opacity = "0.55";
-      }
+      const translated = { translate: `${round(x)}px ${round(y)}px` };
+      const lifted = { translate: `${x}px ${y}px`, opacity: "0.55" };
+      for (const part of parts) part.renderer.preview(part.id, part.free ? translated : lifted);
       view.overlay.setSnapGuides(guides);
       if (flow.length > 0) {
         drop = findDrop(doc, view.stage, view.overlay, pointer.client, flow);
@@ -295,10 +278,10 @@ export function resizeGesture(view: CanvasView, id: string, handle: Handle, star
     : screenRect
       ? screenRectToCanvas(screenRect, cam)
       : { x: origin.left, y: origin.top, width: from.width, height: from.height };
-  const east = handle.includes("e");
   const west = handle.includes("w");
   const north = handle.includes("n");
-  const south = handle.includes("s");
+  const horizontal = west || handle.includes("e");
+  const vertical = north || handle.includes("s");
   const node = doc.nodes[id]!;
   const parent = node.parentId ? view.stage.styledElementOf(node.parentId) : null;
   const parentAxis = parent && getComputedStyle(parent).display.includes("flex") ? flowAxis(parent) : null;
@@ -312,36 +295,25 @@ export function resizeGesture(view: CanvasView, id: string, handle: Handle, star
   const snapTargets = collectSnapTargets(doc, pageId, [id], rectOfCanvas, { includeSiblings: zoom >= 0.5 });
 
   const solve = (pointer: PointerState) => {
-    const dx = (pointer.client.x - start.client.x) / zoom;
-    const dy = (pointer.client.y - start.client.y) / zoom;
-    const raw = computeResizeRect(canvasOrigin, handle, dx, dy, { shift: pointer.shift, alt: pointer.alt, minWidth: least, minHeight: least });
-    const corner = (east || west) && (north || south);
-    // Avoid distorting a Shift aspect-locked corner with single-axis snapping.
-    const bypass = snapBypassedForResize(pointer) || (pointer.shift && corner);
-    const snapped = computeResizeSnap(raw, handle, snapTargets, {
-      zoom,
-      bypass,
-      minWidth: least,
-      minHeight: least,
-      fromCenter: pointer.alt,
-      origin: canvasOrigin,
-    });
+    const snapped = resizeBounds(canvasOrigin, handle, start, pointer, zoom, least, snapTargets);
     const finalRect = snapped.rect;
-    const next: Record<string, string | number | null> = {};
-    if (east || west) next.width = `${round(finalRect.width)}px`;
-    if (north || south) next.height = `${round(finalRect.height)}px`;
+    const next: Record<string, string | null> = {};
+    if (horizontal) next.width = `${round(finalRect.width)}px`;
+    if (vertical) next.height = `${round(finalRect.height)}px`;
     if (frame || free) {
-      const ddx = finalRect.x - canvasOrigin.x;
-      const ddy = finalRect.y - canvasOrigin.y;
-      if (west || (pointer.alt && (east || west))) next.left = `${round(origin.left + ddx)}px`;
-      if (north || (pointer.alt && (north || south))) next.top = `${round(origin.top + ddy)}px`;
-      if (free && (west || (pointer.alt && (east || west)))) next.right = null;
-      if (free && (north || (pointer.alt && (north || south)))) next.bottom = null;
+      if (west || (pointer.alt && horizontal)) {
+        next.left = `${round(origin.left + (finalRect.x - canvasOrigin.x))}px`;
+        if (free) next.right = null;
+      }
+      if (north || (pointer.alt && vertical)) {
+        next.top = `${round(origin.top + (finalRect.y - canvasOrigin.y))}px`;
+        if (free) next.bottom = null;
+      }
     } else if ((parentAxis === "x" && next.width) || (parentAxis === "y" && next.height)) {
       // A growing item ignores its size, so a size set by hand switches growing and shrinking off.
       Object.assign(next, { flex: "0 0 auto", "flex-grow": null, "flex-shrink": null, "flex-basis": null });
     }
-    return { styles: next as StyleInput, guides: snapped.guides };
+    return { styles: next, guides: snapped.guides };
   };
 
   return {
@@ -351,7 +323,7 @@ export function resizeGesture(view: CanvasView, id: string, handle: Handle, star
       if (frame) {
         const px = (value: unknown, fallback: number) => (value === undefined ? fallback : Number.parseFloat(String(value)));
         view.stage.previewFrame(id, { x: px(next.left, frame.x), y: px(next.top, frame.y), width: px(next.width, frame.width), height: px(next.height, frame.height) });
-      } else view.stage.rendererFor(id)?.preview(id, next as Record<string, string | null>);
+      } else view.stage.rendererFor(id)?.preview(id, next);
       view.overlay.setSnapGuides(guides);
       view.overlay.invalidate();
     },
@@ -409,25 +381,8 @@ export function groupResizeGesture(view: CanvasView, selection: readonly string[
 
   const minGroup = members.some((member) => member.kind === "frame") ? 8 : 2;
   const snapTargets = collectSnapTargets(doc, pageId, ids, rectOfCanvas, { includeSiblings: zoom >= 0.5 });
-  const east = handle.includes("e");
-  const west = handle.includes("w");
-  const north = handle.includes("n");
-  const south = handle.includes("s");
-
   const solve = (pointer: PointerState) => {
-    const dx = (pointer.client.x - start.client.x) / zoom;
-    const dy = (pointer.client.y - start.client.y) / zoom;
-    const raw = computeResizeRect(fromGroup, handle, dx, dy, { shift: pointer.shift, alt: pointer.alt, minWidth: minGroup, minHeight: minGroup });
-    const corner = (east || west) && (north || south);
-    const bypass = snapBypassedForResize(pointer) || (pointer.shift && corner);
-    const snapped = computeResizeSnap(raw, handle, snapTargets, {
-      zoom,
-      bypass,
-      minWidth: minGroup,
-      minHeight: minGroup,
-      fromCenter: pointer.alt,
-      origin: fromGroup,
-    });
+    const snapped = resizeBounds(fromGroup, handle, start, pointer, zoom, minGroup, snapTargets);
     return {
       updates: computeGroupMemberStyles(members, fromGroup, snapped.rect, handle),
       guides: snapped.guides,

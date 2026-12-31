@@ -1,3 +1,4 @@
+import { isImeKey } from "./ime.ts";
 import type { CommentAnchor } from "../core/comments.ts";
 import { isInside, isLocked } from "../core/tree.ts";
 import { toCanvas } from "../renderer/camera.ts";
@@ -256,6 +257,7 @@ export class PointerEngine {
     this.view.overlay.setAltMeasure(on);
   }
   private readonly onKey = (event: KeyboardEvent): void => {
+    if (isImeKey(event)) return;
     if (event.key === "Escape" && this.gesture) {
       event.stopPropagation();
       event.preventDefault();

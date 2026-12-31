@@ -9,7 +9,7 @@
 .artboard-host { position: absolute; background: #ffffff; box-shadow: 0 0 0 calc(var(--hairline-width) * var(--inverse-zoom, 1)) var(--line-strong), 0 calc(1px * var(--inverse-zoom, 1)) calc(4px * var(--inverse-zoom, 1)) rgb(0 0 0 / 0.08); }
 .artboard-label {
   position: absolute; max-width: calc(var(--board-width) / var(--inverse-zoom, 1)); padding: 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--ink-2); font-size: 12px; font-weight: 500; line-height: 16px; transform: scale(var(--inverse-zoom, 1)) translateY(-100%); transform-origin: 0 0;
+  color: var(--ink-2); font-size: 12px; font-weight: 600; line-height: 16px; transform: scale(var(--inverse-zoom, 1)) translateY(-100%); transform-origin: 0 0;
 }
 .artboard-label:hover { color: var(--ink); }
 
@@ -20,7 +20,7 @@
 .ov-marquee { background: var(--select-soft); box-shadow: inset 0 0 0 1px var(--select); }
 .ov-drop { background: var(--select); border-radius: 1px; }
 .ov-drop-parent { box-shadow: inset 0 0 0 1px var(--select); background: var(--select-soft); }
-.ov-size { padding: 1px 6px; border-radius: 4px; background: var(--select); color: var(--on-select); font-size: 12px; font-weight: 500; line-height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ov-size { padding: 1px 6px; border-radius: 4px; background: var(--select); color: var(--on-select); font-size: 12px; font-weight: 600; line-height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .ov-handle { position: absolute; pointer-events: auto; width: 18px; height: 18px; margin: -9px; }
 .ov-handle::after { content: ""; position: absolute; inset: 5px; background: #fff; box-shadow: 0 0 0 1px var(--select); border-radius: 1.5px; }
@@ -52,7 +52,7 @@
 @keyframes pulse { 0% { opacity: 0; } 12% { opacity: 1; } 60% { opacity: 1; } 100% { opacity: 0; } }
 
 .minimap { position: absolute; bottom: 14px; right: 12px; display: grid; justify-items: end; gap: 6px; z-index: 10; }
-.minimap .icon-button { background: var(--raised); box-shadow: var(--shadow-key); }
+.minimap .icon-button { background: var(--overlay); box-shadow: var(--shadow-key); }
 .minimap .icon-button:hover { background: var(--hover); }
 @container (max-width: 640px) {
   .minimap { bottom: 118px; }
@@ -65,19 +65,19 @@
   .minimap { top: 8px; right: 8px; bottom: auto; display: flex; align-items: flex-start; }
   .minimap .canvas-minimap { width: 112px; height: auto; }
 }
-.tools { position: absolute; left: 50%; bottom: 12px; z-index: 12; display: flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-pop); translate: -50% 0; }
+.tools { position: absolute; left: 50%; bottom: 12px; z-index: 12; display: flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--overlay); box-shadow: var(--shadow-pop); translate: -50% 0; }
 .tools .icon-button { width: 36px; height: 34px; border-radius: 8px; }
 .tools .icon-button[aria-pressed="true"] { background: var(--solid); color: var(--on-solid); }
 .tools, .selection-bar { max-width: calc(100% - 12px); }
 
-.selection-bar { position: absolute; left: 50%; bottom: 62px; z-index: 11; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 9px; background: var(--raised); box-shadow: var(--shadow-pop); translate: -50% 0; }
+.selection-bar { position: absolute; left: 50%; bottom: 62px; z-index: 11; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 9px; background: var(--overlay); box-shadow: var(--shadow-pop); translate: -50% 0; }
 .selection-bar .button { margin-right: 2px; }
 
 .comment-layer { position: absolute; inset: 0; z-index: 9; pointer-events: none; overflow: hidden; }
 .comment-layer > * { position: absolute; top: 0; left: 0; pointer-events: auto; visibility: hidden; }
 .pin { display: grid; place-items: center; min-width: 26px; height: 26px; padding: 0 7px; border: 1.5px solid var(--on-solid); border-radius: 13px 13px 13px 2px; background: var(--solid); color: var(--on-solid); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .pin[aria-pressed="true"] { background: var(--raised); border-color: var(--solid); color: var(--ink); }
-.comment-layer > .popover { visibility: visible; z-index: 2; width: min(300px, calc(100% - 16px)); max-height: min(420px, calc(100% - 16px)); display: flex; flex-direction: column; border-radius: 10px; background: var(--raised); box-shadow: var(--shadow-pop); }
+.comment-layer > .popover { visibility: visible; z-index: 2; width: min(300px, calc(100% - 16px)); max-height: min(420px, calc(100% - 16px)); display: flex; flex-direction: column; border-radius: 10px; background: var(--overlay); box-shadow: var(--shadow-pop); }
 .popover > header { display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 12px; border-bottom: var(--hairline-width) solid var(--line); }
 .popover h2 { flex: 1; font-size: 13px; font-weight: 600; }
 .messages { display: grid; gap: 12px; padding: 12px; overflow: auto; }
@@ -91,21 +91,21 @@
 .composer ::placeholder { color: var(--ink-3); opacity: 1; }
 
 .toasts { position: absolute; right: 16px; bottom: 124px; z-index: 14; display: grid; gap: 8px; width: min(340px, calc(100% - 32px)); pointer-events: none; }
-.toast { display: flex; align-items: flex-start; gap: 8px; padding: 8px 6px 8px 14px; border-radius: 9px; background: var(--raised); box-shadow: var(--shadow-pop); pointer-events: auto; animation: rise 0.16s ease-out; }
+.toast { display: flex; align-items: flex-start; gap: 8px; padding: 8px 6px 8px 14px; border-radius: 9px; background: var(--overlay); box-shadow: var(--shadow-pop); pointer-events: auto; animation: rise 0.16s ease-out; }
 .toast > div { flex: 1; padding: 4px 0; min-width: 0; }
 .toast strong { font-weight: 600; }
 .toast.is-error strong { color: var(--danger); }
 .toast p { color: var(--ink-2); overflow-wrap: anywhere; }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 
-.conflict-bar { position: absolute; top: 12px; left: 50%; z-index: 13; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 24px); padding: 8px 8px 8px 14px; border-radius: 10px; background: var(--raised); box-shadow: var(--shadow-pop); translate: -50% 0; }
+.conflict-bar { position: absolute; top: 12px; left: 50%; z-index: 13; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 24px); padding: 8px 8px 8px 14px; border-radius: 10px; background: var(--overlay); box-shadow: var(--shadow-pop); translate: -50% 0; }
 .conflict-bar p { flex: 1 1 280px; }
 .empty-page { position: absolute; inset: 0; display: grid; place-content: center; gap: 6px; padding: 0 24px; text-align: center; text-wrap: balance; pointer-events: none; color: var(--ink-2); }
 .empty-page div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
 .empty-page .button { pointer-events: auto; }
 .empty-page h1 { font-size: 18px; color: var(--ink); }
 
-.dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; border: 0; border-radius: 12px; background: var(--raised); color: var(--ink); box-shadow: var(--shadow-pop); }
+.dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; border: 0; border-radius: 12px; background: var(--overlay); color: var(--ink); box-shadow: var(--shadow-pop); }
 .dialog::backdrop { background: light-dark(rgb(18 20 24 / 0.28), rgb(0 0 0 / 0.5)); }
 .dialog > header { display: flex; align-items: center; justify-content: space-between; padding: 10px 10px 0 16px; }
 .dialog h2 { font-size: 15px; }
@@ -122,14 +122,14 @@
   .toasts { right: 10px; bottom: 104px; width: calc(100% - 20px); }
   .conflict-bar { top: 8px; }
 }
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 420px) {
   .tools .icon-button { width: 44px; height: 44px; }
   .selection-bar { bottom: 72px; }
   .toasts { bottom: 146px; }
   .ov-handle { width: 32px; height: 32px; margin: -16px; }
   .ov-handle::after { inset: 12px; }
 }
-@media (pointer: coarse) and (max-width: 520px) {
+@media (pointer: coarse) and (max-width: 520px), (max-width: 420px) {
   .selection-bar { bottom: 68px; }
   .selection-bar .button { min-width: 44px; padding: 0; gap: 0; }
   .selection-bar .button span { display: none; }

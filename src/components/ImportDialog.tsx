@@ -1,3 +1,4 @@
+import { isImeKey } from "../interaction/ime.ts";
 import { useDeferredValue, useMemo, useState } from "react";
 import { importHtml, type ImportOptions } from "../core/importHtml.ts";
 import type { LayerNodeInput } from "../core/types.ts";
@@ -65,7 +66,9 @@ export function ImportDialog() {
       <header><h2>Import HTML</h2><IconButton icon="close" label="Close" onClick={close} /></header>
       <p>Paste HTML or choose a file. Inline CSS and supported Tailwind utilities become editable layers. Scripts, style sheets and external images are removed.</p>
       <textarea data-autofocus="" className="import-code" rows={11} spellCheck={false} aria-label="HTML code" aria-describedby="import-report" placeholder={'<div class="p-6 rounded-xl">\n  <h1>Hello</h1>\n</div>'} value={source} onChange={(event) => setSource(event.target.value)} onKeyDown={(event) => {
-        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) submit();
+        if (isImeKey(event.nativeEvent) || event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+        event.preventDefault();
+        submit();
       }} />
       <div className="import-row">
         <label className="button file-button"><Icon name="file" />Choose file<input type="file" accept=".html,.htm,.svg,text/html,image/svg+xml" onChange={(event) => {

@@ -32,6 +32,7 @@ export function listCommands(view: CanvasView): Command[] {
   const next = isDark(theme) ? "light" : "dark";
   const action = (id: string, label: string, icon: IconName, run: () => void, more: Partial<Command> = {}): Command => ({ id, group: "Actions", label, icon, run, ...more });
   return [
+    { id: "templates", group: "Blocks", label: "Browse starter templates", icon: "block", hint: "English / 한국어", words: "gallery landing pricing onboarding dashboard poster social OG 템플릿 대시보드 포스터 가격표", run: () => editor.set({ modal: "templates" }) },
     ...BLOCKS.map((block): Command => ({ id: `block-${block.name.toLowerCase().replace(/\s+/g, "-")}`, group: "Blocks", label: block.name, icon: block.wide ? "block" : "box", hint: block.wide ? "Section" : "Element", words: `insert add ${block.words}`, run: () => insertLayer(editor, view, block) })),
     ...ARTBOARDS.map((size): Command => ({ id: `board-${size.width}`, group: "Artboards", label: `${size.name} ${size.width}`, icon: "frame", hint: `${size.width} × ${size.height}`, words: `insert add new artboard frame screen social share image ${size.width}x${size.height}`, run: () => addArtboard(editor, view, size) })),
     action("import", "Import HTML or paste code", "code", () => editor.set({ modal: "import" }), { words: "insert file upload markup" }),

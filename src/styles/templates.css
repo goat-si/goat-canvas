@@ -1,0 +1,22 @@
+.dialog.templates { width: min(880px, 100vw - 24px); max-height: calc(100dvh - 24px); }
+.templates .dialog-body { display: flex; flex-direction: column; max-height: inherit; }
+.templates header { display: flex; align-items: center; gap: 12px; padding: 12px 12px 12px 20px; border-bottom: var(--hairline-width) solid var(--line); }
+.templates h2 { flex: 1; text-wrap: balance; }
+.template-languages { display: flex; padding: 2px; background: var(--well); box-shadow: var(--shadow-well); border-radius: 8px; }
+.template-languages button { padding: 6px 12px; border: 0; border-radius: 6px; color: var(--ink-2); background: transparent; }
+.template-languages button[aria-pressed="true"] { color: var(--ink); background: var(--raised); box-shadow: var(--shadow-key); }
+.template-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 4px; padding: 12px; overflow: auto; overscroll-behavior: contain; }
+.template-grid button { display: flex; flex-direction: column; gap: 2px; padding: 8px; background: transparent; border: 0; border-radius: 10px; text-align: left; text-wrap: pretty; }
+.template-grid button:hover, .template-grid button:focus-visible { background: var(--hover); }
+.template-grid button:active { background: var(--press); }
+.template-grid small { margin-top: auto; font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--ink-3); }
+.template-preview { display: block; position: relative; width: 100%; aspect-ratio: 1.45; margin-bottom: 6px; border-radius: 6px; background: var(--well); overflow: hidden; pointer-events: none; }
+.template-preview svg { display: block; position: absolute; inset: 0; }
+.template-preview .artboard-host { inset: 0; }
+@media (max-width: 720px) {
+  .template-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 8px; }
+  .template-grid button { padding: 5px; }
+  .templates header { padding: 8px 6px 8px 14px; gap: 6px; }
+  .template-languages button { padding-inline: 8px; }
+}
+@media (pointer: coarse), (max-width: 420px) { .template-languages button { min-height: 44px; } }

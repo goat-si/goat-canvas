@@ -1,3 +1,4 @@
+import { isImeKey } from "../interaction/ime.ts";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { type Theme, writePreference } from "../app/preferences.ts";
 import type { WheelMode } from "../renderer/camera.ts";
@@ -66,6 +67,7 @@ function ZoomControl() {
     close();
   };
   const onMenuKey = (event: KeyboardEvent) => {
+    if (isImeKey(event.nativeEvent)) return;
     const items = [...event.currentTarget.querySelectorAll<HTMLElement>("button")];
     const at = items.indexOf(document.activeElement as HTMLElement);
     const next = { ArrowDown: (at + 1) % items.length, ArrowUp: (at - 1 + items.length) % items.length, Home: 0, End: items.length - 1 }[event.key];
@@ -118,7 +120,7 @@ export function TopBar() {
         <SaveStatus />
       </div>
       <button type="button" className="command-field" aria-haspopup="dialog" aria-label="Insert or run a command" data-testid="open-palette" onClick={() => editor.set({ modal: "palette" })}>
-        <Icon name="plus" /><span>Insert or run a command</span><kbd>{mod("K")}</kbd>
+        <Icon name="plus" /><span className="wide-label">Insert, templates, commands</span><span className="compact-label">Insert &amp; search</span><kbd>{mod("K")}</kbd>
       </button>
       <div className="top-end">
         <IconButton icon="undo" label="Undo" keys={mod("Z")} tip="down" disabled={!canUndo} onClick={() => editor.undo()} />
