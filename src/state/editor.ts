@@ -215,8 +215,7 @@ export class Editor {
     const { leftOpen, rightOpen } = this.state;
     if (narrow) {
       // Panels that Cmd+\ has cleared away are still the ones to return.
-      if (leftOpen || rightOpen) this.wide = { leftOpen, rightOpen };
-      else if (this.cleared) this.wide = this.cleared;
+      this.wide = this.cleared ?? { leftOpen, rightOpen };
       this.cleared = null;
       this.set({ leftOpen: false, rightOpen: false });
       return;
@@ -305,9 +304,14 @@ export class Editor {
       if (!kept) throw new Error("The copy could not be read");
       const from: CanvasDoc = { ...createDoc(), nodes: kept.nodes, frames: { [kept.frame.id]: kept.frame } };
       const now = this.state.doc.frames[notice.frameId];
-      const place = { left: (now ?? kept.frame).x, top: (now ? now.y + now.height : kept.frame.y) + 80 };
-      const input = toInput(from, kept.frame.id, { ...place, name: `${notice.name} (your version)` });
       const pageId = this.state.doc.pages.some((page) => page.id === kept.frame.pageId) ? kept.frame.pageId : this.state.pageId;
+      const { width, height } = kept.frame;
+      const left = (now ?? kept.frame).x;
+      let top = (now ? now.y + now.height : kept.frame.y) + 80;
+      // Below whatever is there already, for example another copy of the same artboard.
+      const others = Object.values(this.state.doc.frames).filter((frame) => frame.pageId === pageId && frame.x < left + width && left < frame.x + frame.width).sort((a, b) => a.y - b.y);
+      for (const frame of others) if (frame.y < top + height && top < frame.y + frame.height) top = frame.y + frame.height + 80;
+      const input = toInput(from, kept.frame.id, { left, top, name: `${notice.name} (your version)` });
       if (this.edit([{ op: "insert", parentId: pageId, node: input }], "Restore your version", (result) => result.created)) this.dropConflict(notice.copyKey);
     } catch (error) {
       this.toast("Your version could not be restored", { detail: error instanceof Error ? error.message : undefined, tone: "error" });

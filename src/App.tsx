@@ -37,11 +37,11 @@ function Opening({ phase, onRetry }: { phase: Phase; onRetry: () => void }) {
 }
 
 /** Lets a field store what was typed. React tells a field that goes away nothing. */
-function finishTyping(view: CanvasView): void {
+function finishTyping(): boolean {
   const active = document.activeElement;
-  if (!(active instanceof HTMLElement) || !active.closest(".panel")) return;
+  if (!(active instanceof HTMLElement) || !active.closest(".panel")) return false;
   active.blur();
-  view.viewport.focus({ preventScroll: true });
+  return true;
 }
 
 /** Keys that work everywhere in the app, also while a field has the focus. They run before the canvas sees them. */
@@ -55,7 +55,7 @@ function listenToAppKeys(view: CanvasView): () => void {
       view.text.finish();
       editor.set({ modal: modal === "palette" ? null : "palette" });
     } else if (event.code === "Backslash" && !modal) {
-      finishTyping(view);
+      if (finishTyping()) view.viewport.focus({ preventScroll: true });
       editor.togglePanels();
     } else return;
     event.preventDefault();
@@ -66,11 +66,11 @@ function listenToAppKeys(view: CanvasView): () => void {
 }
 
 /** Follows the width of the window or the dock. */
-function watchWidth(view: CanvasView): () => void {
+function watchWidth(editor: Editor): () => void {
   const narrow = matchMedia(`(max-width: ${NARROW - 1}px)`);
   const onChange = () => {
-    finishTyping(view);
-    view.editor.fitPanels(narrow.matches);
+    finishTyping();
+    editor.fitPanels(narrow.matches);
   };
   narrow.addEventListener("change", onChange);
   return () => narrow.removeEventListener("change", onChange);
@@ -83,7 +83,7 @@ function Workspace({ editor }: { editor: Editor }) {
   const [view, setView] = useState<CanvasView | null>(null);
   useEffect(() => {
     const next = new CanvasView(editor, viewport.current!, world.current!, overlay.current!);
-    const stops = [listenToAppKeys(next), listenToKeyboard(next), watchWidth(next)];
+    const stops = [listenToAppKeys(next), listenToKeyboard(next), watchWidth(editor)];
     setView(next);
     return () => {
       for (const stop of stops) stop();

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "../../src/state/editor.ts";
+import { serializeFrame } from "../../src/core/records.ts";
 import { innermost } from "../../src/panels/changedLayers.ts";
 import { sampleDoc, treeProblems } from "../helpers.ts";
 
@@ -87,6 +88,26 @@ describe("panels", () => {
     const editor = new Editor(sampleDoc());
     for (const copyKey of ["one", "two", "two"]) editor.addConflict({ frameId: "hero", name: "Hero", copyKey });
     expect(editor.state.conflicts.map((notice) => notice.copyKey)).toEqual(["one", "two"]);
+  });
+  it("puts restored copies below each other", async () => {
+    const editor = new Editor(sampleDoc());
+    editor.readCopy = async () => serializeFrame(sampleDoc(), "hero");
+    for (const copyKey of ["one", "two"]) await editor.restoreConflict({ frameId: "hero", name: "Hero", copyKey });
+    const { doc } = editor.state;
+    expect(doc.pages[0]!.frameIds.map((id) => doc.frames[id]!.y)).toEqual([0, 0, 680, 1360]);
+  });
+  it("leaves panels closed that a person closed one by one", () => {
+    at(1440);
+    const editor = new Editor(sampleDoc());
+    editor.togglePanel("left");
+    editor.togglePanel("right");
+    at(440);
+    editor.fitPanels(true);
+    at(1440);
+    editor.fitPanels(false);
+    expect(open(editor)).toEqual([false, false]);
+    editor.togglePanels();
+    expect(open(editor)).toEqual([true, true]);
   });
 });
 

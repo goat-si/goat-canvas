@@ -48,6 +48,7 @@ describe("corners", () => {
   });
   it("writes one short form and clears the longer names", () => {
     expect(writeCorners(["8px", "8px", "8px", "8px"])).toEqual({ "border-radius": "8px", "border-top-left-radius": null, "border-top-right-radius": null, "border-bottom-right-radius": null, "border-bottom-left-radius": null });
+    expect(Object.keys(writeCorners(["8px", "8px", "8px", "8px"])).at(-1), "the short form is written last").toBe("border-radius");
     expect(writeCorners(["8px", "", "0px", "4px"])["border-radius"]).toBe("8px 0px 0px 4px");
     expect(writeCorners(["", "", "", ""])["border-radius"]).toBeNull();
   });

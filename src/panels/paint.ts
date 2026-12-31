@@ -102,5 +102,6 @@ export function writeCorners(corners: Corners | null): Record<string, string | n
   const values = corners?.map((value) => value || "0px");
   const same = values?.every((value) => value === values[0]);
   const short = !values || corners!.every((value) => value === "") ? null : same ? values[0]! : values.join(" ");
-  return { "border-radius": short, ...Object.fromEntries(CORNERS.map((corner) => [`border-${corner}-radius`, null])) };
+  // The long names go first. On an element, removing them later would take the short form away with them.
+  return { ...Object.fromEntries(CORNERS.map((corner) => [`border-${corner}-radius`, null])), "border-radius": short };
 }

@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useApp } from "../state/useEditor.ts";
 import { type Command, listCommands, searchCommands } from "./commands.ts";
 import { Icon } from "./icons.tsx";
@@ -20,8 +21,9 @@ export function CommandPalette() {
 
   const close = () => editor.set({ modal: null });
   const run = (command: Command) => {
-    // In one go, so that no key typed next can reach the canvas before a dialog that the command opens.
-    close();
+    // Closed for good before the command runs: copying does not work behind an open dialog. And in one go, so that no key
+    // typed next can reach the canvas before a dialog that the command opens.
+    flushSync(close);
     command.run();
     requestAnimationFrame(() => {
       if (!editor.state.modal && document.activeElement === document.body) view.viewport.focus({ preventScroll: true });
