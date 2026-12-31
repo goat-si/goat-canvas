@@ -128,12 +128,21 @@ export function parseComment(text: string): CanvasComment | null {
  * Two artboards can hold the same layer, because a move between them is two writes. The layer is shown where its `moves` is
  * higher, and with equal numbers in the artboard with the smaller ID. The result depends only on what is put in and never on
  * the order, so everyone who has read the same records sees the same document without writing anything.
+ *
+ * `spares` are stored layers of artboards that are not replaced. They count like the others, so that a layer is not lost when
+ * the artboard that showed it lets go of it.
+ *
+ * `mixed` names the replaced artboards that now show a layer from one that was not replaced, so no record holds them as shown.
  */
-export function composeFrames(doc: CanvasDoc, records: readonly FrameRecord[], skip: (layer: string, frameId: string) => boolean = () => false): CanvasDoc {
+export function composeFrames(
+  doc: CanvasDoc, records: readonly FrameRecord[], skip: (layer: string, frameId: string) => boolean = () => false,
+  spares: readonly { readonly node: LayerNode; readonly frameId: string }[] = [],
+): { doc: CanvasDoc; mixed: ReadonlySet<string> } {
   const placed = new Set(records.map(({ frame }) => frame.id));
   const nodes: Record<string, LayerNode> = {};
   const origin = new Map<string, string>();
-  const offer = (node: LayerNode, frameId: string) => {
+  const shown = new Set<string>();
+  const offer = (node: LayerNode, frameId: string, asShown = false) => {
     const rival = nodes[node.id];
     if (rival && node.id !== frameId) {
       const lead = (node.moves ?? 0) - (rival.moves ?? 0);
@@ -142,9 +151,12 @@ export function composeFrames(doc: CanvasDoc, records: readonly FrameRecord[], s
     }
     nodes[node.id] = node;
     origin.set(node.id, frameId);
+    if (asShown) shown.add(node.id);
+    else shown.delete(node.id);
   };
-  for (const id in doc.frames) if (!placed.has(id)) for (const layer of subtreeIds(doc.nodes, id)) offer(doc.nodes[layer]!, id);
+  for (const id in doc.frames) if (!placed.has(id)) for (const layer of subtreeIds(doc.nodes, id)) offer(doc.nodes[layer]!, id, true);
   for (const { frame, nodes: layers } of records) for (const layer in layers) if (!skip(layer, frame.id)) offer(layers[layer]!, frame.id);
+  for (const { node, frameId } of spares) offer(node, frameId);
 
   const frames = { ...doc.frames };
   for (const { frame } of records) frames[frame.id] = frame;
@@ -154,10 +166,15 @@ export function composeFrames(doc: CanvasDoc, records: readonly FrameRecord[], s
   const whole = repairTree({ ...doc, nodes: sorted, frames });
   // A layer that followed its parent into another artboard has moved too, although no record says so yet.
   const carried: Record<string, LayerNode> = {};
+  const mixed = new Set<string>();
   for (const id in whole.frames) {
-    for (const layer of subtreeIds(whole.nodes, id)) if (origin.get(layer) !== id) carried[layer] = { ...whole.nodes[layer]!, moves: (whole.nodes[layer]!.moves ?? 0) + 1 };
+    for (const layer of subtreeIds(whole.nodes, id)) {
+      if (origin.get(layer) === id) continue;
+      carried[layer] = { ...whole.nodes[layer]!, moves: (whole.nodes[layer]!.moves ?? 0) + 1 };
+      if (shown.has(layer) && placed.has(id)) mixed.add(id);
+    }
   }
-  return { ...whole, nodes: { ...whole.nodes, ...carried } };
+  return { doc: { ...whole, nodes: { ...whole.nodes, ...carried } }, mixed };
 }
 
 /**

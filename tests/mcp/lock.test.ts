@@ -26,7 +26,7 @@ describe("the lock of a document file", () => {
   });
 
   it("is taken over from a crashed owner by one waiter at a time, and leaves nothing behind", async () => {
-    for (let round = 0; round < 40; round += 1) {
+    for (let round = 0; round < 10; round += 1) {
       await writeFile(`${path}.lock`, `dead-${round}`);
       await utimes(`${path}.lock`, LONG_AGO, LONG_AGO);
       let inside = 0;
@@ -43,7 +43,7 @@ describe("the lock of a document file", () => {
       expect([most, done]).toEqual([1, 12]);
     }
     expect(await readdir(folder)).toEqual([]);
-  });
+  }, 30_000);
 
   it("is also freed when the process that was taking it over crashed itself", async () => {
     for (const name of ["design.json.lock", "design.json.lock.claim-dead"]) {

@@ -38,7 +38,7 @@ export function decodeDoc(text: string): CanvasDoc {
     if (!record) throw new Error("an artboard in the document is damaged");
     records.push(record);
   }
-  doc = composeFrames(doc, records);
+  doc = composeFrames(doc, records).doc;
   for (const item of file.comments) {
     const comment = parseComment(item);
     if (!comment) throw new Error("a comment in the document is damaged");

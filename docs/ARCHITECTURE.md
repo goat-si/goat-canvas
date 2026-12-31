@@ -74,6 +74,7 @@ another. Its rules:
 - A write whose answer was lost is remembered. If its value turns up in the storage, it is ours and not a conflict.
 - Merging never makes anything unsaved, only an edit on this client does. What the document shows follows from the stored
   records alone (`composeFrames`), whatever the order in which they arrive. A client that only watches writes nothing.
+  Only an artboard that receives a layer from one with local edits has to be stored as well.
 - A layer that changes its artboard counts it in `moves`. Two keys cannot be written at once, so the new artboard is stored
   first. While both hold the layer, it is shown where the number is higher. If the new artboard cannot be stored, the old one
   keeps the layer on board and is not deleted either.

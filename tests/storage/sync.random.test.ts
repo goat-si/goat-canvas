@@ -52,7 +52,8 @@ interface Case {
 }
 
 const SEEDS = Number(process.env.SYNC_SEEDS ?? 40);
-const CASES: Case[] = Array.from({ length: SEEDS }, (_, i) => [{ seed: i + 1, limit: Number.POSITIVE_INFINITY }, { seed: i + 1, limit: 30_000 }]).flat();
+const FIRST = Number(process.env.SYNC_FIRST ?? 1);
+const CASES: Case[] = Array.from({ length: SEEDS }, (_, i) => FIRST + i).flatMap((seed) => [{ seed, limit: Number.POSITIVE_INFINITY }, { seed, limit: 30_000 }]);
 const image = (size: number) => `data:image/png;base64,${"iVBO".repeat(size / 4)}`;
 
 it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, limit $limit)", async ({ seed, limit }) => {

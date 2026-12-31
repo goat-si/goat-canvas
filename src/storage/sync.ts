@@ -148,7 +148,8 @@ export class DocSync {
     for (const [key, stored] of values) {
       if (!stored || !key.startsWith(FRAME_PREFIX)) continue;
       const id = key.slice(FRAME_PREFIX.length);
-      if (deletedFrames.includes(id) && deletedAt[id] === stored.rev) {
+      // Without revisions nothing shows whether an edit has brought the artboard back since, so there it stays.
+      if (this.storage.optimistic && deletedFrames.includes(id) && deletedAt[id] === stored.rev) {
         this.slots.set(key, { rev: stored.rev, value: stored.value, ref: "deleted" });
         continue;
       }
@@ -166,7 +167,7 @@ export class DocSync {
       this.slots.set(key, { rev: stored.rev, value: stored.value, ref: null, record });
     }
     if (doc.pages.length === 0) doc = { ...doc, pages: base.pages };
-    doc = composeFrames(doc, records);
+    doc = composeFrames(doc, records).doc;
     const comments: Record<string, CanvasComment> = {};
     for (const [key, stored] of values) {
       if (!stored || !key.startsWith(COMMENT_PREFIX)) continue;
@@ -616,13 +617,21 @@ export class DocSync {
     const before = this.host.getDoc();
     const records = [...this.slots.values()].filter(({ ref, record }) => record && (taken.has(record.frame.id) || (doc.frames[record.frame.id] && ref === doc.frames[record.frame.id]))).map(({ record }) => record!);
     // A layer of another artboard that the document does not show was deleted here, and that is still to be stored.
-    const next = composeFrames(doc, records, (layer, frameId) => !taken.has(frameId) && !before.nodes[layer]);
+    const skip = (layer: string, frameId: string) => !taken.has(frameId) && !before.nodes[layer];
+    const composed = new Set(records.map(({ frame }) => frame.id));
+    // An artboard with local edits stays as it is, but its stored version can hold a layer that was shown elsewhere until now.
+    const spares = [...this.slots.values()].flatMap(({ record }) => {
+      if (!record || composed.has(record.frame.id) || !doc.frames[record.frame.id]) return [];
+      const { id: frameId } = record.frame;
+      const own = new Set(subtreeIds(doc.nodes, frameId));
+      return Object.values(record.nodes).filter((node) => !own.has(node.id) && !skip(node.id, frameId)).map((node) => ({ node, frameId }));
+    });
+    const { doc: next, mixed } = composeFrames(doc, records, skip, spares);
     const { doc: followed, changed } = followRemote(before, this.inIndexOrder(next));
-    const stored = new Set([...this.slots.values()].flatMap(({ record }) => Object.keys(record?.nodes ?? {})));
     for (const { frame } of records) {
-      // A new layer of this client can be carried here by its parent. It is stored nowhere, so this artboard has to be saved.
-      if (subtreeIds(followed.nodes, frame.id).every((layer) => stored.has(layer))) this.markSaved(followed, frame.id);
-      else this.slots.get(FRAME_PREFIX + frame.id)!.ref = null;
+      // A layer that was edited here can be carried here by its parent. Nobody has stored that yet, so this artboard has to be saved.
+      if (mixed.has(frame.id)) this.slots.get(FRAME_PREFIX + frame.id)!.ref = null;
+      else this.markSaved(followed, frame.id);
     }
     if (taken.size === 0 && changed.length === 0 && doc === before && Object.keys(followed.nodes).length === Object.keys(before.nodes).length) {
       for (const { frame } of records) this.markSaved(before, frame.id);

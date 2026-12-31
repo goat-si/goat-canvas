@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addComment, replyToComment } from "../../src/core/comments.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../../src/core/pages.ts";
+import { serializeFrame } from "../../src/core/records.ts";
 import type { CanvasDoc, LayerPatchOp } from "../../src/core/types.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { type ConflictNotice, DocSync, type SaveStatus } from "../../src/storage/sync.ts";
@@ -460,5 +461,48 @@ describe("DocSync", () => {
     await settle();
     expect(three.doc.nodes.title?.text).toBe("Still needed");
     expect(cells.cells.get("canvas/frame/hero")!.value).toContain("Still needed");
+  });
+
+  it("keeps a layer that only the stored version of an artboard with unsaved edits still holds", async () => {
+    const cells = new MemoryCells();
+    const start = apply(sampleDoc(), [{ op: "insert", parentId: "page-1", node: { id: "mid", tag: "div" } }]);
+    const one = await new Client(cells, "one").open(start);
+    // Someone else moved `row` to `mid` without knowing `new` inside it, and then deleted `row` there.
+    const moved = apply(start, [{ op: "move", nodeId: "row", parentId: "mid" }]);
+    one.edit([{ op: "insert", parentId: "row", node: { id: "new", tag: "p", text: "New" } }]);
+    await settle();
+    const agent = memoryStorage(cells, "agent");
+    await agent.set("canvas/frame/mid", serializeFrame(moved, "mid")!);
+    await settle();
+    expect(one.doc.nodes.row!.parentId).toBe("mid");
+    one.doc = apply(one.doc, [text("title", "Unsaved")]);
+    await agent.set("canvas/frame/mid", serializeFrame(apply(moved, [{ op: "delete", nodeId: "row" }]), "mid")!);
+    await settle();
+    one.sync.noteChange();
+    await settle();
+    for (const { doc } of [one, await new Client(cells, "two").open()]) {
+      expect(doc.nodes.new?.text).toBe("New");
+      expect(doc.nodes.title!.text).toBe("Unsaved");
+    }
+  });
+
+  it("deletes nothing on load when the host has no revisions", async () => {
+    const cells = new MemoryCells();
+    const old = (storage: CanvasStorage): CanvasStorage => ({
+      ...storage, optimistic: false,
+      getWithRev: async (key) => {
+        const stored = await storage.getWithRev(key);
+        return stored && { ...stored, rev: 0 };
+      },
+      set: async (key, value) => ({ rev: (await storage.set(key, value)).rev * 0 }),
+      delete: (key) => storage.delete(key),
+    });
+    await new Client(cells, "one", old).open(sampleDoc());
+    const index = JSON.parse(cells.cells.get("canvas/index")!.value!);
+    cells.cells.set("canvas/index", { rev: 9, value: JSON.stringify({ ...index, deletedFrames: ["side"], deletedAt: { side: 0 } }) });
+    const two = await new Client(cells, "two", old).open();
+    await settle();
+    expect(two.doc.frames.side).toBeDefined();
+    expect(cells.cells.get("canvas/frame/side")!.value).not.toBeNull();
   });
 });
