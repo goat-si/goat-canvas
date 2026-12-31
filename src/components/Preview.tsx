@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { presentable, presentationOrder } from "../core/prototype.ts";
 import { frameOf, subtreeIds } from "../core/tree.ts";
 import type { ArtboardFrame, CanvasDoc, Transition } from "../core/types.ts";
 import { isImeKey } from "../interaction/ime.ts";
 import { FrameRenderer } from "../renderer/frameRenderer.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
+import { Segments } from "./controls.tsx";
 import { Icon } from "./icons.tsx";
 import { Modal } from "./Modal.tsx";
 
@@ -19,6 +21,7 @@ interface Hotspot {
 interface SlideProps {
   doc: CanvasDoc;
   frame: ArtboardFrame;
+  actualSize: boolean;
   navigate: (id: string, transition?: Transition) => void;
 }
 
@@ -32,22 +35,23 @@ function visibleLink(element: Element) {
 }
 
 /** The art and its hit areas share one transform. Resizing or sliding never moves them apart. */
-function Slide({ doc, frame, navigate }: SlideProps) {
+function Slide({ doc, frame, actualSize, navigate }: SlideProps) {
   const art = useRef<HTMLDivElement>(null);
   const [hotspots, setHotspots] = useState<Hotspot[]>([]);
   useLayoutEffect(() => {
     const host = art.current!;
     const board = host.parentElement!;
     const stage = board.parentElement!;
+    stage.scrollTo(0, 0);
     const renderer = new FrameRenderer(frame.id);
     host.replaceChildren(renderer.host);
     renderer.render(doc);
     const links = subtreeIds(doc.nodes, frame.id).filter((id) => {
       const target = doc.nodes[id]!.linkToArtboardId;
-      return target && doc.frames[target] && target !== frame.id;
+      return presentable(doc, target) && target !== frame.id;
     });
     const fit = () => {
-      const scale = Math.min(1, (stage.clientWidth - 32) / frame.width, (stage.clientHeight - 32) / frame.height);
+      const scale = actualSize ? 1 : Math.min(1, (stage.clientWidth - 32) / frame.width, (stage.clientHeight - 32) / frame.height);
       if (scale <= 0) return;
       board.style.scale = String(scale);
       const area = board.getBoundingClientRect();
@@ -79,7 +83,7 @@ function Slide({ doc, frame, navigate }: SlideProps) {
       resize.disconnect();
       renderer.host.remove();
     };
-  }, [doc, frame]);
+  }, [doc, frame, actualSize]);
   return (
     <div className="preview-frame-shell" style={{ width: frame.width, height: frame.height }}>
       <div ref={art} inert className="preview-art" />
@@ -97,12 +101,19 @@ export function PresentPreview() {
   const doc = useEditor((state) => state.doc);
   const pageId = useEditor((state) => state.pageId);
   const selection = useEditor((state) => state.selection);
-  const initial = (selection[0] && frameOf(doc, selection[0])?.id) || doc.pages.find((page) => page.id === pageId)?.frameIds[0];
+  const selected = selection[0] && frameOf(doc, selection[0])?.id;
+  const initial = presentable(doc, selected) ? selected : presentationOrder(doc, pageId)[0];
   const [current, setCurrent] = useState<{ id?: string; transition: Transition }>({ id: initial, transition: "instant" });
-  const frame = doc.frames[current.id ?? ""] ?? doc.frames[initial ?? ""];
-  const frames = doc.pages.find((page) => page.id === frame?.pageId)?.frameIds ?? [];
+  const frame = doc.frames[presentable(doc, current.id) ? current.id : initial ?? ""];
+  const frames = presentationOrder(doc, frame?.pageId ?? pageId);
   const at = frame ? frames.indexOf(frame.id) : -1;
   const [missed, setMissed] = useState(false);
+  const [actualSize, setActualSize] = useState(false);
+  const [hints, setHints] = useState(false);
+  const toggleHints = () => {
+    setMissed(false);
+    setHints((shown) => !shown);
+  };
   const stage = useRef<HTMLDivElement>(null);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -112,7 +123,7 @@ export function PresentPreview() {
     timer.current = window.setTimeout(() => setMissed(false), 750);
   };
   const navigate = (id: string, transition: Transition = "instant") => {
-    if (!doc.frames[id] || id === frame?.id) return;
+    if (!presentable(doc, id) || id === frame?.id) return;
     if (stage.current?.contains(document.activeElement)) stage.current.focus({ preventScroll: true });
     setMissed(false);
     setCurrent({ id, transition });
@@ -124,7 +135,13 @@ export function PresentPreview() {
   return (
     <Modal label="Present preview" className="present" onClose={close}>
       <div className="present-shell" onKeyDown={(event) => {
-        if (isImeKey(event.nativeEvent) || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+        if (isImeKey(event.nativeEvent) || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (frame && event.key.toLowerCase() === "h") {
+          event.preventDefault();
+          if (!event.repeat) toggleHints();
+          return;
+        }
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         event.preventDefault();
         step(event.key === "ArrowLeft" ? -1 : 1);
       }}>
@@ -141,12 +158,20 @@ export function PresentPreview() {
           </div>
         </header>
         <div ref={stage} tabIndex={-1} className={`present-stage${missed ? " is-missed" : ""}`} data-transition={current.transition}
+          data-actual-size={actualSize} data-hints={hints}
           onPointerDown={(event) => {
-            if (!(event.target instanceof Element && event.target.closest("[data-link-hotspot]"))) pulse();
+            if (!hints && !(event.target instanceof Element && event.target.closest("[data-link-hotspot]"))) pulse();
           }}>
-          {frame ? <Slide key={frame.id} frame={frame} doc={doc} navigate={navigate} /> : <p className="present-empty">No artboards on this page</p>}
+          {frame ? <Slide key={frame.id} frame={frame} actualSize={actualSize} doc={doc} navigate={navigate} /> : <p className="present-empty">No visible artboards on this page</p>}
         </div>
         <footer className="present-foot">
+          {frame && <>
+            <Segments label="Zoom" value={actualSize ? "actual" : "fit"} onChange={(mode) => setActualSize(mode === "actual")}
+              options={[{ value: "fit", label: "Fit" }, { value: "actual", label: "100%" }]} />
+            <button type="button" className="button present-hints" aria-pressed={hints} aria-keyshortcuts="H" onClick={toggleHints}>
+              <Icon name="link" />Hotspot hints<kbd aria-hidden="true">H</kbd>
+            </button>
+          </>}
           <span><kbd>←</kbd><kbd>→</kbd> Artboards</span><span><kbd>Esc</kbd> Exit</span>
         </footer>
       </div>

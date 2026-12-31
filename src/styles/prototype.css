@@ -14,9 +14,11 @@
 .present-actions button:last-child { margin-left: 4px; }
 .present-stage { position: relative; display: grid; place-items: center; min-height: 0; overflow: hidden; background: var(--canvas); outline: none; }
 .preview-frame-shell { position: absolute; left: 50%; top: 50%; translate: -50% -50%; overflow: hidden; box-shadow: var(--shadow-pop); }
+.present-stage[data-actual-size="true"] { display: flex; overflow: auto; overscroll-behavior: contain; padding: 16px; }
+.present-stage[data-actual-size="true"] .preview-frame-shell { position: relative; inset: auto; translate: none; flex: none; margin: auto; }
 .preview-art, .preview-art > .artboard-host { position: absolute; inset: 0; pointer-events: none; }
 .preview-hotspot { position: absolute; padding: 0; border: 0; border-radius: 3px; background: transparent; cursor: pointer; }
-.preview-hotspot:hover, .preview-hotspot:focus-visible { box-shadow: inset 0 0 0 2px var(--select); background: var(--select-soft); }
+.preview-hotspot:hover, .preview-hotspot:focus-visible, [data-hints="true"] .preview-hotspot { box-shadow: inset 0 0 0 2px var(--select); background: var(--select-soft); }
 .preview-hotspot:focus-visible { outline-offset: -2px; }
 .is-missed .preview-hotspot { background: var(--select-soft); box-shadow: inset 0 0 0 2px var(--select); animation: present-hint 750ms ease both; }
 @keyframes present-hint { 0%, 100% { opacity: 0; } 25%, 65% { opacity: 1; } }
@@ -27,7 +29,19 @@
 .present-empty { color: var(--ink-2); }
 .dialog .present-foot { justify-content: center; gap: 22px; padding: 10px 14px; border-top: var(--hairline-width) solid var(--line); }
 .present-foot kbd { margin-right: 3px; }
+.present-foot .segments { flex: none; }
+.present-foot .segments button { min-width: 48px; padding: 0 8px; font-size: 12px; }
+.present-hints { font-size: 12px; }
+.present-hints[aria-pressed="true"] { background: var(--well); box-shadow: var(--shadow-well); }
+.present-foot button:focus-visible { outline: 2px solid var(--select); outline-offset: 1px; }
 .present-button { height: 30px; }
+@media (prefers-reduced-motion: reduce) {
+  .present-stage[data-transition] .preview-frame-shell, .is-missed .preview-hotspot { animation: none; }
+}
+@media (max-width: 680px) {
+  .dialog .present-foot { gap: 12px; padding: 8px; }
+  .present-foot > span, .present-foot .field-label { display: none; }
+}
 @media (max-width: 960px) {
   .present-button span { display: none; }
   .top-end .present-button { padding: 0; background: transparent; border: 0; width: 30px; box-shadow: none; }
@@ -41,6 +55,7 @@
 
 @media (pointer: coarse), (max-width: 420px) {
   .top-end .present-button { width: 44px; min-height: 44px; }
+  .present-foot button, .present-actions button { min-width: 44px; min-height: 44px; }
 }
 
 .dialog.shortcuts { width: min(504px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: hidden; }
