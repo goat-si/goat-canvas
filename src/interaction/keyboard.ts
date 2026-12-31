@@ -70,7 +70,7 @@ export function listenToKeyboard(view: CanvasView): () => void {
       else if (key === "enter") void sendToChat(editor), done();
       else if (key === "=" || key === "+") view.zoomBy(1.25), done();
       else if (key === "-") view.zoomBy(0.8), done();
-      else if (key === "0") view.zoomTo(1), done();
+      else if (key === "0") view.zoomTo100(true), done();
       return;
     }
     if (event.altKey) return;
@@ -81,6 +81,7 @@ export function listenToKeyboard(view: CanvasView): () => void {
       else if (selection.length > 0) editor.select(selection.length === 1 && doc.nodes[selection[0]!]?.parentId ? [doc.nodes[selection[0]!]!.parentId!] : []);
       return done();
     }
+    if (event.shiftKey && event.code === "Digit0") return view.zoomTo100(true), done();
     if (event.shiftKey && event.code === "Digit1") return view.fitPage(true), done();
     if (event.shiftKey && event.code === "Digit2") return view.fitSelection(), done();
     if (!onCanvas(event.target)) return;

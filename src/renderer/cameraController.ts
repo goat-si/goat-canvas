@@ -1,5 +1,10 @@
 import { type Camera, fitCamera, type Insets, panBy, type Point, type Rect, zoomAt } from "./camera.ts";
 
+const prefersReducedMotion = (): boolean =>
+  typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const sameCamera = (a: Camera, b: Camera): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
+
 /** Holds the camera outside React and writes it to the world element, at most once a frame. */
 export class CameraController {
   camera: Camera = { x: 0, y: 0, z: 1 };
@@ -20,31 +25,62 @@ export class CameraController {
 
   set(camera: Camera): void {
     cancelAnimationFrame(this.glide);
+    if (sameCamera(this.camera, camera)) return;
     this.place(camera);
   }
   pan(dx: number, dy: number): void {
     this.set(panBy(this.camera, dx, dy));
   }
-  zoomTo(z: number, anchor: Point): void {
-    this.set(zoomAt(this.camera, anchor, z));
+  zoomTo(z: number, anchor: Point, options: { readonly animate?: boolean } = {}): void {
+    const target = zoomAt(this.camera, anchor, z);
+    if (options.animate) this.animateTo(target);
+    else this.set(target);
   }
 
-  fit(bounds: Rect, view: { width: number; height: number }, insets: Insets, options: { maxZoom?: number; animate?: boolean } = {}): void {
-    const target = fitCamera(bounds, view, insets, options.maxZoom);
-    if (!options.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  /** Smoothly zooms to 100% keeping the viewport center anchored. */
+  zoomTo100(view: { readonly width: number; readonly height: number }, options: { readonly animate?: boolean } = {}): void {
+    this.zoomTo(1, { x: view.width / 2, y: view.height / 2 }, options);
+  }
+
+  /** Centers `canvasPoint` inside `view` at the current zoom level (used by minimap click/drag-to-pan). */
+  panToCanvasPoint(canvasPoint: Point, view: { readonly width: number; readonly height: number }, options: { readonly animate?: boolean } = {}): void {
+    const z = this.camera.z;
+    const target: Camera = { x: view.width / 2 - canvasPoint.x * z, y: view.height / 2 - canvasPoint.y * z, z };
+    if (options.animate) this.animateTo(target);
+    else this.set(target);
+  }
+
+  /** Smoothly eases the camera to `target`, honoring `prefers-reduced-motion`. */
+  animateTo(target: Camera, options: { readonly durationMs?: number } = {}): void {
+    if (sameCamera(this.camera, target)) return;
+    if (prefersReducedMotion()) {
       this.set(target);
       return;
     }
     cancelAnimationFrame(this.glide);
     const from = this.camera;
     const start = performance.now();
+    const duration = Math.max(1, options.durationMs ?? 220);
     const tick = (now: number) => {
-      const t = Math.min(1, (now - start) / 220);
+      const t = Math.min(1, (now - start) / duration);
       const ease = 1 - (1 - t) ** 3;
-      this.place({ x: from.x + (target.x - from.x) * ease, y: from.y + (target.y - from.y) * ease, z: from.z + (target.z - from.z) * ease });
+      this.place({
+        x: from.x + (target.x - from.x) * ease,
+        y: from.y + (target.y - from.y) * ease,
+        z: from.z + (target.z - from.z) * ease,
+      });
       if (t < 1) this.glide = requestAnimationFrame(tick);
     };
     this.glide = requestAnimationFrame(tick);
+  }
+
+  fit(bounds: Rect, view: { width: number; height: number }, insets: Insets, options: { maxZoom?: number; animate?: boolean } = {}): void {
+    const target = fitCamera(bounds, view, insets, options.maxZoom);
+    if (!options.animate) {
+      this.set(target);
+      return;
+    }
+    this.animateTo(target);
   }
 
   destroy(): void {

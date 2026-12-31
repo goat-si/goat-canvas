@@ -1,5 +1,8 @@
-import { type Camera, type Point, type Rect, unionRects, wheelZooms } from "../renderer/camera.ts";
+import {
+  type Camera, type DotGridOptions, dotGridStyle, type Point, type Rect, unionRects, wheelZoomFactor, wheelZooms,
+} from "../renderer/camera.ts";
 import { CameraController } from "../renderer/cameraController.ts";
+import { MinimapController, type MinimapFrameItem } from "../renderer/minimap.ts";
 import { Stage } from "../renderer/stage.ts";
 import type { Editor } from "../state/editor.ts";
 import { Overlay } from "./overlay.ts";
@@ -19,17 +22,25 @@ export class CanvasView {
   private pageId = "";
   /** The camera that `fitPage` chose. Another object means that a person has moved it since. */
   private fitted: Camera | null = null;
+  private dotGridEnabled = false;
+  private dotGridOptions: DotGridOptions = {};
 
   constructor(editor: Editor, viewport: HTMLElement, world: HTMLElement, overlayRoot: HTMLElement) {
     this.editor = editor;
     this.viewport = viewport;
     this.stage = new Stage(world);
     this.camera = new CameraController(world);
-    this.overlay = new Overlay(overlayRoot, viewport, this.stage, editor, () => this.camera.camera.z);
+    this.overlay = new Overlay(overlayRoot, viewport, this.stage, editor, () => this.camera.camera.z, () => this.camera.camera);
     this.text = new TextEditor(this);
     this.pointer = new PointerEngine(this);
     editor.onPulse = (ids) => this.overlay.pulse(ids);
-    this.cleanup.push(this.camera.onChange(this.overlay.invalidate), editor.subscribe(() => this.sync()));
+    this.cleanup.push(
+      this.camera.onChange((cam) => {
+        this.overlay.invalidate();
+        this.applyDotGrid(cam);
+      }),
+      editor.subscribe(() => this.sync()),
+    );
     // A dock or a rotated phone changes the view. Until the person moves the camera, everything stays in sight.
     const resize = new ResizeObserver(() => {
       if (this.fitted === this.camera.camera) this.fitPage();
@@ -55,6 +66,67 @@ export class CanvasView {
   local(client: Point): Point {
     const rect = this.viewport.getBoundingClientRect();
     return { x: client.x - rect.left, y: client.y - rect.top };
+  }
+
+  get dotGrid(): boolean {
+    return this.dotGridEnabled;
+  }
+
+  /** Toggles an optional subtle phase-locked dot-grid on the viewport without touching global styles. */
+  setDotGrid(enabled: boolean, options?: DotGridOptions): void {
+    this.dotGridEnabled = enabled;
+    if (options) this.dotGridOptions = options;
+    this.applyDotGrid(this.camera.camera);
+  }
+
+  private applyDotGrid(camera: Camera): void {
+    if (!this.dotGridEnabled) {
+      if (this.viewport.style.backgroundImage) {
+        this.viewport.style.removeProperty("background-image");
+        this.viewport.style.removeProperty("background-size");
+        this.viewport.style.removeProperty("background-position");
+      }
+      return;
+    }
+    const style = dotGridStyle(camera, this.dotGridOptions);
+    this.viewport.style.backgroundImage = style.backgroundImage;
+    this.viewport.style.backgroundSize = style.backgroundSize;
+    this.viewport.style.backgroundPosition = style.backgroundPosition;
+  }
+
+  /** Mounts a live SVG minimap synced to this view's camera and artboards. Returns the controller for disposal. */
+  attachMinimap(container: HTMLElement, options: { readonly width?: number; readonly height?: number; readonly padding?: number } = {}): MinimapController {
+    const controller = new MinimapController(container, {
+      ...options,
+      getFrames: (): MinimapFrameItem[] => {
+        const { doc, pageId, selection } = this.editor.state;
+        const page = doc.pages.find((item) => item.id === pageId);
+        return (page?.frameIds ?? [])
+          .map((id) => doc.frames[id])
+          .filter((frame): frame is NonNullable<typeof frame> => Boolean(frame && !doc.nodes[frame.id]?.hidden))
+          .map((frame) => ({
+            id: frame.id,
+            x: frame.x,
+            y: frame.y,
+            width: frame.width,
+            height: frame.height,
+            name: doc.nodes[frame.id]?.name,
+            selected: selection.includes(frame.id),
+          }));
+      },
+      getCamera: () => this.camera.camera,
+      getViewportSize: () => this.view(),
+      onPanToCanvas: (point) => this.camera.panToCanvasPoint(point, this.view()),
+    });
+    const stopCam = this.camera.onChange(() => controller.update());
+    const stopEditor = this.editor.subscribe(() => controller.update());
+    const origDestroy = controller.destroy.bind(controller);
+    controller.destroy = () => {
+      stopCam();
+      stopEditor();
+      origDestroy();
+    };
+    return controller;
   }
 
   private sync(): void {
@@ -105,21 +177,23 @@ export class CanvasView {
     if (rect && (rect.x > width - 40 || rect.y > height - 40 || rect.x + rect.width < 40 || rect.y + rect.height < 40)) this.fitSelection([id]);
   }
 
-  zoomBy(factor: number): void {
-    this.zoomTo(this.camera.camera.z * factor);
+  zoomBy(factor: number, animate = false): void {
+    this.zoomTo(this.camera.camera.z * factor, animate);
   }
-  zoomTo(z: number): void {
+  zoomTo(z: number, animate = false): void {
     const { width, height } = this.view();
-    this.camera.zoomTo(z, { x: width / 2, y: height / 2 });
+    this.camera.zoomTo(z, { x: width / 2, y: height / 2 }, { animate });
+  }
+  zoomTo100(animate = true): void {
+    this.camera.zoomTo100(this.view(), { animate });
   }
 
   private readonly onWheel = (event: WheelEvent): void => {
     event.preventDefault();
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.viewport.clientHeight : 1;
     if (wheelZooms(event as WheelEvent & { wheelDeltaY?: number }, this.editor.state.wheelMode)) {
-      const delta = Math.max(-80, Math.min(80, (event.deltaY || event.deltaX) * unit));
-      const speed = event.ctrlKey && Math.abs(event.deltaY) < 50 ? 0.01 : 0.0025;
-      this.camera.zoomTo(this.camera.camera.z * Math.exp(-delta * speed), this.local({ x: event.clientX, y: event.clientY }));
+      const factor = wheelZoomFactor(event, this.viewport.clientHeight || 800);
+      this.camera.zoomTo(this.camera.camera.z * factor, this.local({ x: event.clientX, y: event.clientY }));
       return;
     }
     const sideways = event.shiftKey && event.deltaX === 0;

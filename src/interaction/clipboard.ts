@@ -1,7 +1,9 @@
 import { exportInlineHtml, exportReactTailwind } from "../core/codegen.ts";
 import { textOf, topMost } from "../core/tree.ts";
 import type { LayerNodeInput, LayerPatchOp, LayerTreeInput } from "../core/types.ts";
-import { dataUrlToBlob, snapshot } from "../renderer/snapshot.ts";
+import {
+  copySnapshotToClipboard, dataUrlToBlob, exportFrameSvg, type ExportScale, snapshot, type SnapshotOptions, type SvgExportOptions,
+} from "../renderer/snapshot.ts";
 import type { Editor } from "../state/editor.ts";
 import { toInput } from "../state/layerInput.ts";
 import { canHold } from "./drop.ts";
@@ -49,20 +51,19 @@ export async function copyCode(editor: Editor, id: string, format: "react" | "ht
   await copyWithNotice(editor, code, `${name} copied`, `${name} code`);
 }
 
-const fileName = (name: string, scale: number) => `${name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").toLowerCase() || "layer"}${scale === 1 ? "" : `@${scale}x`}.png`;
+const fileName = (name: string, scale: number, ext = "png") => `${name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").toLowerCase() || "layer"}${scale === 1 ? "" : `@${scale}x`}.${ext}`;
 
-export async function exportPng(editor: Editor, id: string, scale: 1 | 2, how: "copy" | "download"): Promise<void> {
+export async function exportPng(editor: Editor, id: string, scale: ExportScale, how: "copy" | "download", options?: SnapshotOptions): Promise<void> {
   const name = editor.state.doc.nodes[id]?.name ?? "Layer";
   try {
-    const picture = snapshot(editor.state.doc, id, scale);
+    const picture = snapshot(editor.state.doc, id, scale, options);
     if (!inSandbox() && how === "copy") {
-      try {
-        await navigator.clipboard.write([new ClipboardItem({ "image/png": picture.then(({ dataUrl }) => dataUrlToBlob(dataUrl)) })]);
+      const copied = await copySnapshotToClipboard(picture);
+      if (copied.ok) {
         editor.toast("PNG copied");
         return;
-      } catch {
-        // The picture itself may be fine. The dialog below offers it another way.
       }
+      // The picture itself may be fine. The dialog below offers it another way.
     } else if (!inSandbox()) {
       const url = URL.createObjectURL(dataUrlToBlob((await picture).dataUrl));
       Object.assign(document.createElement("a"), { href: url, download: fileName(name, scale) }).click();
@@ -74,6 +75,28 @@ export async function exportPng(editor: Editor, id: string, scale: 1 | 2, how: "
     editor.set({ dialog: { title: `${name} as PNG`, note: `${width} × ${height} px. This window may not save or copy images itself. Right-click the picture to copy or save it.`, image: dataUrl } });
   } catch (error) {
     editor.toast("The picture could not be made", { detail: error instanceof Error ? error.message : undefined, tone: "error" });
+  }
+}
+
+export async function exportSvg(editor: Editor, id: string, how: "copy" | "download", options?: SvgExportOptions): Promise<void> {
+  const name = editor.state.doc.nodes[id]?.name ?? "Layer";
+  try {
+    const { svg } = exportFrameSvg(editor.state.doc, id, options);
+    if (how === "copy") {
+      await copyWithNotice(editor, svg, "SVG copied", `${name} as SVG`);
+      return;
+    }
+    if (!inSandbox()) {
+      const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      Object.assign(document.createElement("a"), { href: url, download: fileName(name, 1, "svg") }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      editor.toast("SVG saved", { detail: fileName(name, 1, "svg") });
+      return;
+    }
+    editor.set({ dialog: { title: `${name} as SVG`, note: "This window may not save files directly. Copy the SVG source below.", text: svg } });
+  } catch (error) {
+    editor.toast("The SVG could not be made", { detail: error instanceof Error ? error.message : undefined, tone: "error" });
   }
 }
 

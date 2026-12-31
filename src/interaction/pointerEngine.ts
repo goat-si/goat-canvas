@@ -3,14 +3,20 @@ import { isInside, isLocked } from "../core/tree.ts";
 import { toCanvas } from "../renderer/camera.ts";
 import type { CanvasView } from "./canvasView.ts";
 import {
-  createGesture, type Gesture, marqueeGesture, moveFramesGesture, moveLayersGesture, panGesture, type PointerState, resizeGesture, spacingGesture,
+  createGesture, type Gesture, groupResizeGesture, marqueeGesture, moveFramesGesture, moveLayersGesture, panGesture, type PointerState, resizeGesture, spacingGesture,
 } from "./gestures.ts";
 import { type Handle, HANDLES, type Side } from "./overlay.ts";
 import { canEditText } from "./textEdit.ts";
 
 const DRAG_START = 3;
 
-const read = (event: PointerEvent | MouseEvent): PointerState => ({ client: { x: event.clientX, y: event.clientY }, shift: event.shiftKey, alt: event.altKey });
+const read = (event: PointerEvent | MouseEvent): PointerState => ({
+  client: { x: event.clientX, y: event.clientY },
+  shift: event.shiftKey,
+  alt: event.altKey,
+  meta: event.metaKey,
+  ctrl: event.ctrlKey,
+});
 
 /**
  * Turns pointer events into gestures. While a pointer is down nothing reaches the store: events are kept, and the
@@ -26,6 +32,7 @@ export class PointerEngine {
   private frame = 0;
   private hoverFrame = 0;
   private space = false;
+  private alt = false;
 
   constructor(view: CanvasView) {
     this.view = view;
@@ -47,6 +54,7 @@ export class PointerEngine {
 
   destroy(): void {
     this.finish(false);
+    this.setAlt(false);
     const { viewport } = this.view;
     viewport.removeEventListener("pointerdown", this.onDown);
     viewport.removeEventListener("pointermove", this.onMove);
@@ -82,6 +90,7 @@ export class PointerEngine {
     view.text.finish();
     view.viewport.focus({ preventScroll: true });
     const pointer = read(event);
+    this.setAlt(pointer.alt);
     const gesture = this.choose(event, pointer);
     if (!gesture) return;
     this.begin(gesture, event, pointer);
@@ -107,17 +116,29 @@ export class PointerEngine {
     }
     if (tool === "frame" || tool === "box" || tool === "text") return createGesture(view, tool, pointer);
     const target = event.target instanceof HTMLElement ? event.target : null;
-    const single = selection.length === 1 && !isLocked(doc, selection[0]!) ? selection[0]! : null;
-    if (single && target?.dataset.handle && HANDLES.includes(target.dataset.handle as Handle)) return resizeGesture(view, single, target.dataset.handle as Handle, pointer);
+    const unlocked = selection.filter((id) => !isLocked(doc, id));
+    const single = selection.length === 1 && unlocked.length === 1 ? unlocked[0]! : null;
+    if (unlocked.length > 0 && target?.dataset.handle && HANDLES.includes(target.dataset.handle as Handle)) {
+      const handle = target.dataset.handle as Handle;
+      return unlocked.length === 1 ? resizeGesture(view, unlocked[0]!, handle, pointer) : groupResizeGesture(view, unlocked, handle, pointer);
+    }
     if (single && target?.dataset.pad) return spacingGesture(view, single, { side: target.dataset.pad as Side }, pointer);
     if (single && target?.dataset.gap) return spacingGesture(view, single, { gap: target.dataset.gap as "x" | "y" }, pointer);
 
+    const deepSelect = Boolean(pointer.meta || pointer.ctrl);
     const label = target?.dataset.labelFor;
-    const hit = label ? { frameId: label, id: label } : view.stage.hit(event.clientX, event.clientY);
+    const hit = label ? { frameId: label, id: label } : view.stage.hit(event.clientX, event.clientY, undefined, { deep: deepSelect });
     if (!hit) return marqueeGesture(view, null, pointer);
     if (pointer.shift) {
       view.editor.select(selection.includes(hit.id) ? selection.filter((id) => id !== hit.id) : [...selection, hit.id]);
       return hit.id === hit.frameId && !label ? marqueeGesture(view, hit.id, pointer) : null;
+    }
+    // Cmd/Ctrl+Click deep-selects directly into nested children, bypassing any already-selected ancestor container.
+    if (deepSelect) {
+      view.editor.select([hit.id]);
+      const ids = view.editor.state.selection;
+      const frames = ids.filter((id) => doc.frames[id] && !isLocked(doc, id));
+      return frames.length > 0 ? moveFramesGesture(view, frames, pointer) : moveLayersGesture(view, ids, pointer);
     }
     const held = selection.find((id) => isInside(doc, hit.id, id));
     if (hit.id === hit.frameId && !label && !held) return marqueeGesture(view, hit.id, pointer);
@@ -148,13 +169,15 @@ export class PointerEngine {
   }
 
   private readonly onMove = (event: PointerEvent): void => {
+    const pointer = read(event);
     if (!this.gesture) {
-      this.latest = read(event);
+      this.latest = pointer;
+      this.setAlt(pointer.alt);
       if (!this.hoverFrame && event.pointerType !== "touch") this.hoverFrame = requestAnimationFrame(this.hover);
       return;
     }
     if (event.pointerId !== this.pointerId) return;
-    this.latest = read(event);
+    this.latest = pointer;
     if (!this.moved) {
       const { x, y } = this.start!.client;
       if (Math.hypot(event.clientX - x, event.clientY - y) < DRAG_START) return;
@@ -188,9 +211,13 @@ export class PointerEngine {
   private readonly onCancel = (event: PointerEvent): void => {
     if (event.pointerId === this.pointerId) this.finish(false);
   };
-  private readonly onLeave = (): void => this.view.overlay.setHover(null);
+  private readonly onLeave = (): void => {
+    this.view.overlay.setHover(null);
+    this.setAlt(false);
+  };
   private readonly onWindowBlur = (): void => {
     this.setSpace(false);
+    this.setAlt(false);
     this.finish(false);
   };
 
@@ -223,11 +250,25 @@ export class PointerEngine {
     this.space = on;
     this.view.viewport.classList.toggle("is-panning", on);
   }
+  private setAlt(on: boolean): void {
+    if (this.alt === on) return;
+    this.alt = on;
+    this.view.overlay.setAltMeasure(on);
+  }
   private readonly onKey = (event: KeyboardEvent): void => {
     if (event.key === "Escape" && this.gesture) {
       event.stopPropagation();
       event.preventDefault();
       this.finish(false);
+      return;
+    }
+    if (event.key === "Alt" && !event.repeat && !this.view.text.active) {
+      this.setAlt(true);
+      if (!this.gesture && this.latest) {
+        const { tool, editingId } = this.view.editor.state;
+        const { x, y } = this.latest.client;
+        this.view.overlay.setHover(tool === "hand" || tool === "frame" || editingId || this.space ? null : this.view.stage.hit(x, y)?.id ?? null);
+      }
       return;
     }
     if (event.key !== " " || this.view.text.active) return;
@@ -238,5 +279,6 @@ export class PointerEngine {
   };
   private readonly onKeyUp = (event: KeyboardEvent): void => {
     if (event.key === " ") this.setSpace(false);
+    else if (event.key === "Alt") this.setAlt(false);
   };
 }
