@@ -1,11 +1,14 @@
-import { type Built, composeUpdate, type Entry, inIndexOrder, readDocument, type Refusal, type Slot, type Survey, surveyOf } from "./syncRecords.ts";
+import {
+  type Built, composeUpdate, type Entry, inIndexOrder, nodeTokens, readDocument, type Refusal, retainTokens,
+  type Slot, type Survey, surveyOf, tokenConflict,
+} from "./syncRecords.ts";
 import { repairTree } from "../core/history.ts";
 import {
   COMMENT_PREFIX, FRAME_PREFIX, INDEX_KEY, type IndexRecord, mergePageLists, mergeTokens, parseComment, parseFrame, parseIndex,
   serializeComment, serializeFrame, serializeIndex,
 } from "../core/records.ts";
 import { MAX_TOKENS } from "../core/tokens.ts";
-import { rootIdOf, subtreeIds } from "../core/tree.ts";
+import { rootIdOf, shallowEqual, subtreeIds } from "../core/tree.ts";
 import { createAuthor, lostEdits } from "../core/versions.ts";
 import type { CanvasDoc, CanvasPage, LayerNode } from "../core/types.ts";
 import { ConflictCopies, THEIRS, withTimeout } from "./conflictCopies.ts";
@@ -116,7 +119,12 @@ export class DocSync {
 
   /** Tells the sync that the document may have changed. */
   noteChange(): void {
-    if (!this.started || this.stopped || this.pending().length === 0) return;
+    if (!this.started || this.stopped) return;
+    if (this.pending().length === 0) {
+      // Undo can clear the last local edit that stood in the way of a remote index.
+      if (this.slots.get(INDEX_KEY)?.refused) this.schedule(0);
+      return;
+    }
     this.host.onStatus({ state: "unsaved" });
     this.schedule(this.storage.saveDelayMs);
   }
@@ -210,13 +218,15 @@ export class DocSync {
     const pages: CanvasPage[] = doc.pages.map((page) => ({ ...page, frameIds: [...page.frameIds, ...(this.unreadable.get(page.id) ?? [])] }));
     // An artboard that keeps the only stored version of a layer is not named yet, or a reload would finish its deletion.
     const deletedFrames = [...this.slots.keys()].filter((key) => key.startsWith(FRAME_PREFIX) && !guests.has(key)).map((key) => key.slice(FRAME_PREFIX.length)).filter((id) => !doc.frames[id]);
-    return { name: doc.name, pages, tokens: doc.tokens, deletedFrames, deletedAt: Object.fromEntries(deletedFrames.map((id) => [id, this.slots.get(FRAME_PREFIX + id)!.rev])) };
+    const tokens = doc.tokens === this.indexRef?.tokens ? doc.tokens : retainTokens(doc.tokens, this.index?.tokens,
+      [...this.slots.values()].flatMap(({ record, ref }) => record && ref !== doc.frames[record.frame.id] ? [record.nodes] : []));
+    return { name: doc.name, pages, tokens, deletedFrames, deletedAt: Object.fromEntries(deletedFrames.map((id) => [id, this.slots.get(FRAME_PREFIX + id)!.rev])) };
   }
 
   private indexNeedsSave(survey: Survey): boolean {
     const { doc } = survey;
-    if (doc.tokens && Object.keys(doc.tokens).length > MAX_TOKENS) return true;
     const next = this.indexFor(doc, survey);
+    if (next.tokens && Object.keys(next.tokens).length > MAX_TOKENS) return true;
     if (this.index && next.deletedFrames.some((id) => this.index!.deletedAt?.[id] !== next.deletedAt![id])) return true;
     if (this.indexRef?.pages === doc.pages && this.indexRef.name === doc.name && this.indexRef.tokens === doc.tokens) return false;
     const list = ({ name, pages, tokens }: IndexRecord) => serializeIndex({ name, pages, tokens, deletedFrames: [] });
@@ -254,10 +264,17 @@ export class DocSync {
     // Before an artboard is written or deleted, the layers it would let go of need their new artboard stored.
     const first = new Set<string>();
     for (const key of [...deletes, ...[...edited].map((id) => FRAME_PREFIX + id)]) for (const node of guests.get(key) ?? []) first.add(homes.get(node.id)!);
-    const frames = [...first, ...[...edited].filter((id) => !first.has(id))].map((id) => FRAME_PREFIX + id);
+    const indexDirty = this.indexNeedsSave(survey);
+    // Never publish a reference before its definition, even if an overfull
+    // index or a conflicting rename prevents that definition being saved.
+    const additions = indexDirty && doc.tokens && doc.tokens !== this.indexRef?.tokens
+      ? new Set(Object.keys(doc.tokens).filter((name) => !Object.hasOwn(this.index?.tokens ?? {}, name))) : null;
+    const ready = (id: string) => !additions?.size || !subtreeIds(doc.nodes, id).some((layer) =>
+      nodeTokens(doc.nodes[layer]!, doc.tokens).some((name) => additions.has(name)));
+    const frames = [...first, ...[...edited].filter((id) => !first.has(id))].filter(ready).map((id) => FRAME_PREFIX + id);
     const comments = Object.keys(doc.comments).map((id) => COMMENT_PREFIX + id).filter((key) => this.slots.get(key)?.ref !== this.recordOf(doc, key));
     return [
-      ...(this.indexNeedsSave(survey) && open(INDEX_KEY) ? [INDEX_KEY] : []),
+      ...(indexDirty && open(INDEX_KEY) ? [INDEX_KEY] : []),
       // Deleting makes room, so it comes first. An artboard with guests waits. Once they are stored it has none.
       ...deletes.filter((key) => !guests.has(key) && open(key)),
       ...[...frames, ...comments].filter(open),
@@ -309,9 +326,14 @@ export class DocSync {
       this.host.onStatus({ state: "saving" });
       const { doc } = survey;
       const ref = this.recordOf(doc, key);
-      if (key === INDEX_KEY && doc.tokens && Object.keys(doc.tokens).length > MAX_TOKENS) {
-        this.refuse(key, survey, "More than 1,000 design tokens. Remove some to save the page list");
-        continue;
+      if (key === INDEX_KEY) {
+        const staged = this.indexFor(doc, survey).tokens;
+        if (Object.keys(staged ?? {}).length > MAX_TOKENS) {
+          this.refuse(key, survey, staged === doc.tokens
+            ? "More than 1,000 design tokens. Remove some to save the page list"
+            : "Saving both token names would exceed 1,000 tokens. Remove an unused token or undo the rename");
+          continue;
+        }
       }
       const value = this.valueOf(doc, key, survey);
       const slot = this.slots.get(key) ?? { rev: 0, value: null, ref: null };
@@ -364,7 +386,7 @@ export class DocSync {
     }
     if (key === INDEX_KEY) {
       this.index = parseIndex(value);
-      if (doc) this.indexRef = doc;
+      if (doc) this.indexRef = shallowEqual(doc.tokens ?? {}, this.index?.tokens ?? {}) ? doc : { ...doc, tokens: this.index?.tokens };
     }
     const record = key.startsWith(FRAME_PREFIX) ? parseFrame(value) : null;
     this.slots.set(key, { rev, value, ref, ...(record ? { record } : {}) });
@@ -391,6 +413,14 @@ export class DocSync {
       else if (key.startsWith(FRAME_PREFIX)) this.waitFor(key, await this.replace([{ key, value: remote.value, rev: remote.rev }]));
       else this.take(key, remote.value, remote.rev);
       return;
+    }
+    if (key === INDEX_KEY && remote) {
+      const collision = tokenConflict(this.index?.tokens, doc.tokens, parseIndex(remote.value)?.tokens);
+      if (collision) {
+        this.news.set(key, { key, op: "set", rev: remote.rev, source: "conflict" });
+        this.refuse(key, survey, `Design token "${collision}" changed elsewhere. Undo your token change and try again`);
+        return;
+      }
     }
     if (key === INDEX_KEY || key.startsWith(COMMENT_PREFIX)) {
       this.mergeRecord(key, theirs, remote?.rev ?? 0);
@@ -556,7 +586,9 @@ export class DocSync {
   private apply({ slots, doc, changed, problem }: Built): void {
     if (this.indexRef?.pages === this.host.getDoc().pages) this.indexRef = { ...this.indexRef, pages: doc.pages };
     this.slots = slots;
-    this.host.adopt(doc, changed);
+    // A conflicting frame may win with references to a name being retired.
+    const tokens = doc.tokens === this.indexRef?.tokens ? doc.tokens : retainTokens(doc.tokens, this.index?.tokens, [doc.nodes]);
+    this.host.adopt(tokens === doc.tokens ? doc : { ...doc, tokens }, changed);
     if (problem) this.host.onStatus({ state: "error", detail: problem });
   }
 

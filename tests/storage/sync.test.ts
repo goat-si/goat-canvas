@@ -4,6 +4,7 @@ import { decodeDoc, encodeDoc } from "../../mcp-server/fileHost.ts";
 import { addComment, replyToComment } from "../../src/core/comments.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../../src/core/pages.ts";
 import { serializeFrame } from "../../src/core/records.ts";
+import { resolveStyleTokens } from "../../src/core/tokens.ts";
 import type { CanvasDoc, LayerPatchOp } from "../../src/core/types.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { type ConflictNotice, DocSync, type SaveStatus } from "../../src/storage/sync.ts";
@@ -45,6 +46,13 @@ class Client {
 const text = (id: string, value: string): LayerPatchOp => ({ op: "update_text", nodeId: id, text: value });
 const settle = () => vi.advanceTimersByTimeAsync(400);
 const copies = (cells: MemoryCells) => [...cells.cells].filter(([key, cell]) => key.startsWith("conflict/") && cell.value !== null);
+
+function withBrand(doc: CanvasDoc, name: string, extra: Record<string, string> = {}) {
+  return apply({ ...doc, tokens: { ...extra, [name]: "#165abc", accent: "$" + name } }, [
+    { op: "update_style", nodeId: "title", styles: { color: "$" + name } },
+    { op: "update_style", nodeId: "side", styles: { "background-color": "$" + name } },
+  ]);
+}
 
 describe("DocSync", () => {
   beforeEach(() => void vi.useFakeTimers());
@@ -115,6 +123,115 @@ describe("DocSync", () => {
     await settle();
     expect(a.doc.tokens).toBeUndefined();
     expect((await new Client(cells, "fresh").open()).doc.tokens).toBeUndefined();
+  });
+
+  it("keeps both artboards readable at every write of a rename, undo and redo", async () => {
+    const cells = new MemoryCells();
+    const writer = await new Client(cells, "writer").open(withBrand(sampleDoc(), "brand"));
+    const write = writer.storage.set;
+    const snapshots: CanvasDoc[] = [];
+    vi.spyOn(writer.storage, "set").mockImplementation(async (...args) => {
+      const result = await write(...args);
+      const reader = new Client(cells, "reader");
+      snapshots.push((await reader.sync.load()).doc);
+      reader.sync.stop();
+      return result;
+    });
+    for (const name of ["ink", "brand", "ink"]) {
+      writer.doc = withBrand(writer.doc, name);
+      await writer.sync.flush();
+      expect(snapshots.at(-1)!.tokens).toEqual({ [name]: "#165abc", accent: "$" + name });
+      for (const doc of snapshots) {
+        expect(resolveStyleTokens(doc.nodes.title!.styles, doc.tokens).color).toBe("#165abc");
+        expect(resolveStyleTokens(doc.nodes.side!.styles, doc.tokens)["background-color"]).toBe("#165abc");
+        expect(resolveStyleTokens({ color: "$accent" }, doc.tokens).color).toBe("#165abc");
+      }
+      expect(snapshots.splice(0)).toHaveLength(4);
+      expect(writer.statuses.at(-1)).toEqual({ state: "saved" });
+    }
+  });
+
+  it.each(["count", "bytes"])("refuses an unsafe intermediate token index at the %s limit and retries after edits", async (limit) => {
+    const cells = new MemoryCells();
+    const extra = Object.fromEntries(Array.from({ length: limit === "count" ? 998 : 200 }, (_, i) => ["t" + i, "10px"]));
+    const seed = await new Client(cells, "seed").open(withBrand(sampleDoc(), "brand", extra));
+    seed.sync.stop();
+    const size = cells.cells.get("canvas/index")!.value!.length;
+    const writer = await new Client(cells, "writer", (store) => ({
+      ...store, maxValueBytes: limit === "count" ? Infinity : size,
+    })).open();
+    const writes = vi.spyOn(writer.storage, "set");
+    writer.doc = withBrand(writer.doc, "ink", extra);
+    await writer.sync.flush();
+    expect(writer.statuses.at(-1)?.state).toBe("error");
+    expect(writes).not.toHaveBeenCalled();
+    writer.doc = withBrand(writer.doc, "ink");
+    await writer.sync.flush();
+    expect(writer.statuses.at(-1)).toEqual({ state: "saved" });
+    const fresh = await new Client(cells, "fresh").open();
+    expect(fresh.doc.tokens).toEqual({ ink: "#165abc", accent: "$ink" });
+    expect(fresh.doc.nodes.title!.styles.color).toBe("$ink");
+  });
+
+  it.each(["brand", "ink"])("retains a competing edit to %s during rename and accepts it after undo", async (name) => {
+    const cells = new MemoryCells();
+    const writer = await new Client(cells, "writer").open(withBrand(sampleDoc(), "brand"));
+    const other = await new Client(cells, "other").open();
+    const before = writer.doc;
+    writer.doc = withBrand(before, "ink");
+    other.doc = { ...other.doc, tokens: { ...other.doc.tokens, [name]: "#654321" } };
+    await other.sync.flush();
+    await writer.sync.flush();
+    expect(writer.statuses.at(-1)).toMatchObject({ state: "error", detail: expect.stringMatching(/token/i) });
+    const reader = await new Client(cells, "reader").open();
+    expect(reader.doc.tokens?.[name]).toBe("#654321");
+    expect(reader.doc.nodes.title!.styles.color).toBe("$brand");
+    expect(writer.doc.nodes.title!.styles.color).toBe("$ink");
+    writer.doc = before;
+    writer.sync.noteChange();
+    await settle();
+    expect(writer.doc.tokens?.[name]).toBe("#654321");
+    expect(writer.statuses.at(-1)).toEqual({ state: "saved" });
+  });
+
+  it("keeps the original name for a stored artboard that cannot be replaced until retry", async () => {
+    const cells = new MemoryCells();
+    const writer = await new Client(cells, "writer").open(withBrand(sampleDoc(), "brand"));
+    const write = writer.storage.set;
+    const failed = vi.spyOn(writer.storage, "set").mockImplementation((key, value, options) =>
+      key === "canvas/frame/side" ? Promise.reject(new Error("value_too_large")) : write(key, value, options));
+    writer.doc = withBrand(writer.doc, "ink");
+    await writer.sync.flush();
+    expect(writer.statuses.at(-1)?.state).toBe("error");
+    const stopped = await new Client(cells, "stopped").open();
+    expect(stopped.doc.nodes.title!.styles.color).toBe("$ink");
+    expect(stopped.doc.nodes.side!.styles["background-color"]).toBe("$brand");
+    expect(stopped.doc.tokens).toEqual({ brand: "#165abc", ink: "#165abc", accent: "$ink" });
+    failed.mockRestore();
+    writer.edit([{ op: "rename", nodeId: "side", name: "Sidebar" }]);
+    await writer.sync.flush();
+    expect(writer.statuses.at(-1)?.state).toBe("saved");
+    const fresh = await new Client(cells, "fresh").open();
+    expect(fresh.doc.nodes.side!.styles["background-color"]).toBe("$ink");
+    expect(fresh.doc.tokens).toEqual({ ink: "#165abc", accent: "$ink" });
+  });
+
+  it("keeps a token used by the surviving remote artboard after a rename conflict", async () => {
+    const cells = new MemoryCells();
+    const writer = await new Client(cells, "writer").open(withBrand(sampleDoc(), "brand"));
+    const other = await new Client(cells, "other").open();
+    writer.doc = withBrand(writer.doc, "ink");
+    other.edit([text("title", "Theirs")]);
+    await other.sync.flush();
+    await writer.sync.flush();
+    await settle();
+    expect(writer.conflicts[0]?.frameId).toBe("hero");
+    const fresh = await new Client(cells, "fresh").open();
+    for (const client of [writer, other, fresh]) {
+      expect(client.doc.nodes.title!.text).toBe("Theirs");
+      expect(resolveStyleTokens(client.doc.nodes.title!.styles, client.doc.tokens).color).toBe("#165abc");
+      expect(resolveStyleTokens(client.doc.nodes.side!.styles, client.doc.tokens)["background-color"]).toBe("#165abc");
+    }
   });
 
   it("refuses oversized files and stored indexes before any truncated save", async () => {

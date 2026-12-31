@@ -1,6 +1,7 @@
 import { createDoc } from "../core/pages.ts";
 import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex } from "../core/records.ts";
 import { subtreeIds } from "../core/tree.ts";
+import { type TokenMap, usedTokens } from "../core/tokens.ts";
 import type { CanvasComment, CanvasDoc, LayerNode } from "../core/types.ts";
 import { knowsMore } from "../core/versions.ts";
 import { withTimeout } from "./conflictCopies.ts";
@@ -41,6 +42,35 @@ export interface Survey {
   readonly doc: CanvasDoc;
   readonly homes: ReadonlyMap<string, string>;
   readonly guests: ReadonlyMap<string, readonly LayerNode[]>;
+}
+
+export const nodeTokens = (node: LayerNode, tokens?: TokenMap) =>
+  usedTokens([...Object.values(node.styles), ...Object.values(node.attrs)], tokens);
+
+/** A rename spans the index and one or more artboards. Keep the old names readable
+ * until the last stored artboard that still uses them has been replaced. */
+export function retainTokens(next: CanvasDoc["tokens"], stored: TokenMap = {}, records: readonly CanvasDoc["nodes"][]) {
+  const removed = new Set(Object.keys(stored).filter((key) => !Object.hasOwn(next ?? {}, key)));
+  if (!removed.size) return next;
+  const keep: Record<string, string> = {};
+  for (const nodes of records) {
+    for (const node of Object.values(nodes)) {
+      for (const key of nodeTokens(node, stored)) {
+        if (removed.delete(key)) keep[key] = stored[key]!;
+      }
+      if (!removed.size) break;
+    }
+    if (!removed.size) break;
+  }
+  return Object.keys(keep).length ? { ...next, ...keep } : next;
+}
+
+/** A competing creation or deletion cannot be resolved by choosing a winner:
+ * artboards may already depend on what each name means. */
+export function tokenConflict(base: TokenMap = {}, mine: TokenMap = {}, theirs: TokenMap = {}): string | undefined {
+  return [...new Set([...Object.keys(base), ...Object.keys(mine)])].find((name) =>
+    Object.hasOwn(base, name) !== Object.hasOwn(mine, name) &&
+    theirs[name] !== base[name] && theirs[name] !== mine[name]);
 }
 
 export async function readDocument(storage: CanvasStorage) {
