@@ -206,8 +206,9 @@ function shift(doc: CanvasDoc, id: string, axis: Axis, delta: number, rect: Rect
   const styles = doc.nodes[id]!.styles;
   const from = isAuto(styles[near]) ? null : styles[near]!;
   const opposite = isAuto(styles[far]) ? null : styles[far]!;
-  // A layer without a size that is held on both sides is stretched, so both sides move.
-  if (from !== null) return { [near]: moveBy(from, delta), ...(opposite !== null && isAuto(styles[SIZE[axis]]) ? { [far]: moveBy(opposite, -delta) } : {}) };
+  // A layer that is held on both sides is stretched without a size and centered by automatic margins, so both sides move.
+  const spans = opposite !== null && (isAuto(styles[SIZE[axis]]) || [near, far].some((side) => styles[`margin-${side}`] === "auto"));
+  if (from !== null) return { [near]: moveBy(from, delta), ...(spans ? { [far]: moveBy(opposite, -delta) } : {}) };
   if (opposite !== null) return { [far]: moveBy(opposite, -delta) };
   const holder = holderOf(doc, id);
   const area = holder && innerArea(doc, holder, options);
@@ -227,13 +228,13 @@ export type AlignMode = "left" | "center-x" | "right" | "top" | "center-y" | "bo
 /**
  * Patches that line layers up. One layer lines up with the box it is placed in, several with their common bounds. The two
  * distribute modes keep the outer layers and make the gaps between all of them equal, so they need three.
- * Locked layers and layers in the flow stay where they are. They still count for the common bounds.
+ * Locked layers, layers in the flow and layers in a turned or scaled box stay where they are, but count for the common bounds.
  */
 export function alignLayerPatches(doc: CanvasDoc, nodeIds: readonly string[], mode: AlignMode, options: GeometryOptions = {}): LayerPatchOp[] {
   const axis: Axis = mode === "left" || mode === "center-x" || mode === "right" || mode === "distribute-h" ? "x" : "y";
   const known = chosenIn(doc, nodeIds).flatMap((id) => {
     const rect = layerRect(doc, id, options);
-    return rect ? [{ id, rect, movable: isFree(doc, id) && !isLocked(doc, id) }] : [];
+    return rect ? [{ id, rect, movable: isFree(doc, id) && !isLocked(doc, id) && isUpright(doc, id) }] : [];
   });
   const movable = known.filter((item) => item.movable);
   const patch = (id: string, rect: Rect, to: number): LayerPatchOp[] => {
@@ -274,10 +275,7 @@ function median(values: readonly number[]): number {
 }
 
 /** The gap of a parent that already lays its layers out in this direction. */
-function parentGap({ styles }: LayerNode, direction: "row" | "column"): number {
-  const flows = /flex/.test(styles.display ?? "") && (styles["flex-direction"] ?? "row").startsWith(direction);
-  return flows ? toPx(styles[direction === "row" ? "column-gap" : "row-gap"] ?? styles.gap) ?? 0 : 0;
-}
+const parentGap = (parent: LayerNode, direction: "row" | "column") => (layoutOf(parent) === direction ? toPx(parent.styles[direction === "row" ? "column-gap" : "row-gap"] ?? parent.styles.gap) ?? 0 : 0);
 
 /** How the layers already line up across the direction of the new box. */
 function crossAlign(rects: readonly Rect[], axis: Axis): string {
@@ -286,29 +284,95 @@ function crossAlign(rects: readonly Rect[], axis: Axis): string {
 }
 
 /** Whether a transform only moves its layer, so that a measured place already holds all of it. */
-const onlyShifts = (styles: StyleMap) => MOVED.every((name) => isNone(styles[name]) || name === "translate" || (name === "transform" && /^(translate[XY]?\([^()]*\) ?)+$/i.test(styles[name])));
+const onlyShifts = (styles: StyleMap) => MOVED.every((name) => isNone(styles[name]) || name === "translate" || (name === "transform" && /^(translate[XY]?\([^()]*\) ?)+$/i.test(styles[name]!)));
+/** Inside a turned or scaled box, distances on the canvas are not the distances of its layers. */
+const isUpright = (doc: CanvasDoc, id: string) => ancestorsOf(doc, id).every((node) => onlyShifts(node.styles));
 
-/** A size for the flow. A size that came from the box around the layer is written down as measured, any other stays as it is. */
-function keepSize(styles: StyleMap, axis: Axis, rect: Rect, area: Rect | null): StyleInput {
+const inPx = (rect: Rect, axis: Axis): StyleInput => ({ [SIZE[axis]]: `${round(rect[SIZE[axis]])}px` });
+
+/** A position or margin in px. Percentages count from the box around the layer. */
+const resolvePx = (value: string | undefined, whole: number) => (isAuto(value) ? 0 : /^-?[\d.]+%$/.test(value!) ? (Number.parseFloat(value!) / 100) * whole : toPx(value));
+
+/** The size of an absolute layer for the flow. A size that came from the box around it is written down as measured. */
+function sizeOfFree(styles: StyleMap, axis: Axis, rect: Rect, area: Rect | null): StyleInput {
   const name = SIZE[axis];
   const [near, far] = axis === "x" ? ["left", "right"] : ["top", "bottom"];
   const limits = [`min-${name}`, `max-${name}`].filter((limit) => /%/.test(styles[limit] ?? ""));
-  const size = styles[name];
-  const stretched = isAuto(size) && !isAuto(styles[near!]) && !isAuto(styles[far!]);
-  const squeezed = axis === "x" && isAuto(size) && area !== null && Math.abs(end(rect, axis) - end(area, axis)) <= 1;
-  if (!/%/.test(size ?? "") && limits.length === 0 && !stretched && !squeezed) return {};
-  return { [name]: `${round(rect[SIZE[axis]])}px`, ...Object.fromEntries(limits.map((limit) => [limit, null])) };
+  let fixed = /%/.test(styles[name] ?? "") || limits.length > 0;
+  if (isAuto(styles[name])) {
+    fixed ||= !isAuto(styles[near!]) && !isAuto(styles[far!]);
+    // Text takes the room that is left and then breaks into lines. A layer as wide as that room would grow without it.
+    const taken = [near!, far!, `margin-${near}`, `margin-${far}`].map((side) => resolvePx(styles[side], area?.[name] ?? 0));
+    if (axis === "x") fixed ||= !area || taken.includes(null) || rect.width >= area.width - taken.reduce<number>((sum, amount) => sum + amount!, 0) - 1;
+  }
+  return fixed ? { ...inPx(rect, axis), ...Object.fromEntries(limits.map((limit) => [limit, null])) } : {};
 }
 
-/** A layer that joins a flow at its measured place. It stays positioned while absolute layers inside it count from it. */
-function joinFlow(doc: CanvasDoc, id: string, rect: Rect | undefined, options: GeometryOptions): LayerPatchOp[] {
-  const { styles } = doc.nodes[id]!;
+type Layout = "row" | "column" | "grid" | "block";
+function layoutOf({ styles }: LayerNode): Layout {
+  if (/flex/.test(styles.display ?? "")) return (styles["flex-direction"] ?? "row").startsWith("column") ? "column" : "row";
+  return /grid/.test(styles.display ?? "") ? "grid" : "block";
+}
+
+/** The share of free space that a layer takes in a flex box. */
+function growth(styles: StyleMap): number {
+  const share = styles["flex-grow"] ?? (/^(none|initial)$/.test(styles.flex ?? "none") ? "0" : styles.flex === "auto" ? "1" : styles.flex!.split(/\s+/)[0]!);
+  return Number.isNaN(Number(share)) ? 1 : Number(share);
+}
+
+const cleared = (styles: StyleMap, names: readonly string[]): StyleInput => Object.fromEntries(names.filter((name) => styles[name] !== undefined).map((name) => [name, null]));
+const GRID_PLACE = ["grid-column", "grid-column-start", "grid-column-end", "grid-row", "grid-row-start", "grid-row-end", "grid-area"];
+
+/** The size of a layer in the flow for its new box. Sizes that its old parent gave it are written down as measured. */
+function sizeInFlow(styles: StyleMap, rect: Rect, parent: LayerNode, direction: "row" | "column"): StyleInput {
+  const layout = layoutOf(parent);
+  const axis: Axis = direction === "row" ? "x" : "y";
+  const boxFills = layout === "block" || (layout === "column" && /^(stretch|normal)$/.test(parent.styles["align-items"] ?? "stretch"));
+  const sizes: StyleInput = {
+    ...(/%/.test(styles.width ?? "") && !boxFills ? inPx(rect, "x") : {}), ...(/%/.test(styles.height ?? "") ? inPx(rect, "y") : {}),
+    ...(/%/.test(styles["flex-basis"] ?? "") ? { "flex-basis": `${round(rect[SIZE[axis]])}px` } : {}),
+  };
+  if (layout === "grid") return { ...sizes, ...(isAuto(styles[SIZE[axis]]) ? inPx(rect, axis) : {}), ...cleared(styles, GRID_PLACE), "flex-shrink": "0" };
+  if (layout === "block" || layout === direction || growth(styles) <= 0) return sizes;
+  return { ...sizes, ...inPx(rect, layout === "row" ? "x" : "y"), ...cleared(styles, ["flex", "flex-grow", "flex-basis"]) };
+}
+
+/** What the new box needs so that it takes exactly the room its layers had in the old parent. */
+function boxInFlow(items: readonly LayerNode[], rects: readonly Rect[], parent: LayerNode, direction: "row" | "column"): StyleInput {
+  const layout = layoutOf(parent);
+  const axis: Axis = direction === "row" ? "x" : "y";
+  const measured = rects.length === items.length;
+  if (layout === "grid" && measured) {
+    const spans = (on: Axis, name: string) => {
+      const tracks = new Map<number, number>();
+      items.forEach(({ styles }, i) => tracks.set(Math.round(rects[i]![on]), Math.max(tracks.get(Math.round(rects[i]![on])) ?? 1, Number(/span (\d+)/.exec(styles[name] ?? "")?.[1] ?? 1))));
+      const total = [...tracks.values()].reduce((sum, amount) => sum + amount, 0);
+      return total > 1 ? { [name]: `span ${total} / span ${total}` } : {};
+    };
+    return { ...spans("x", "grid-column"), ...spans("y", "grid-row") };
+  }
+  const shares = items.reduce((sum, { styles }) => sum + growth(styles), 0);
+  if (layout !== direction || shares <= 0) return {};
+  if (!measured) return { flex: String(shares) };
+  const [near, far] = axis === "x" ? ["margin-left", "margin-right"] : ["margin-top", "margin-bottom"];
+  const margins = (toPx(items[0]!.styles[near!]) ?? 0) + (toPx(items.at(-1)!.styles[far!]) ?? 0);
+  return { [SIZE[axis]]: `${round(union(rects)[SIZE[axis]] + margins)}px`, "flex-shrink": "0" };
+}
+
+/** A layer that enters the new box. An absolute one joins the flow, but stays positioned while absolute layers count from it. */
+function joinFlow(doc: CanvasDoc, id: string, rect: Rect | undefined, direction: "row" | "column", options: GeometryOptions): LayerPatchOp[] {
+  const { styles, parentId } = doc.nodes[id]!;
+  if (styles.position !== "absolute") {
+    const sizes = rect ? sizeInFlow(styles, rect, doc.nodes[parentId!]!, direction) : {};
+    return Object.keys(sizes).length > 0 ? [{ op: "update_style", nodeId: id, styles: sizes }] : [];
+  }
   const holder = holderOf(doc, id);
-  const sizes = rect ? { ...keepSize(styles, "x", rect, isFree(doc, id) && holder ? innerArea(doc, holder, options) : null), ...keepSize(styles, "y", rect, null) } : {};
-  if (styles.position !== "absolute") return Object.keys(sizes).length > 0 ? [{ op: "update_style", nodeId: id, styles: sizes }] : [];
+  const area = holder && innerArea(doc, holder, options);
+  const whole = styles["box-sizing"] === "content-box";
+  const sizes = !rect ? {} : whole ? { ...inPx(rect, "x"), ...inPx(rect, "y"), "box-sizing": null } : { ...sizeOfFree(styles, "x", rect, area), ...sizeOfFree(styles, "y", rect, area) };
   const needed = subtreeIds(doc.nodes, id).some((inner) => inner !== id && doc.nodes[inner]!.styles.position === "absolute" && holderOf(doc, inner)?.id === id);
-  const gone = ["left", "top", "right", "bottom", ...SIDES.map((side) => `margin-${side}`), "translate", "transform"].filter((name) => styles[name] !== undefined);
-  return [{ op: "update_style", nodeId: id, styles: { position: needed ? "relative" : null, ...Object.fromEntries(gone.map((name) => [name, null])), ...sizes, "flex-shrink": "0" } }];
+  const gone = cleared(styles, [...SIDES, ...SIDES.map((side) => `margin-${side}`), "translate", "transform"]);
+  return [{ op: "update_style", nodeId: id, styles: { position: needed ? "relative" : null, ...gone, ...sizes, "flex-shrink": "0" } }];
 }
 
 /** The space between a box and what stands in it, as padding. */
@@ -333,7 +397,7 @@ export function wrapInAutoLayoutPatches(doc: CanvasDoc, nodeIds: readonly string
   const rects = new Map(ids.flatMap((id) => { const rect = layerRect(doc, id, options); return rect ? [[id, rect] as const] : []; }));
   const measured = rects.size === ids.length;
   const free = ids.every((id) => isFree(doc, id));
-  if (free && (!measured || !ids.every((id) => onlyShifts(doc.nodes[id]!.styles)))) return [];
+  if (free && (!measured || !ids.every((id) => onlyShifts(doc.nodes[id]!.styles) && isUpright(doc, id)))) return [];
 
   const back = measured && free && ids.length > 1 && isBackdrop(doc, ids, rects) ? ids[0]! : null;
   const items = (back ? ids.slice(1) : ids).sort((a, b) => (measured ? start(rects.get(a)!, axis) - start(rects.get(b)!, axis) : 0));
@@ -347,7 +411,7 @@ export function wrapInAutoLayoutPatches(doc: CanvasDoc, nodeIds: readonly string
   const inside = (parentId: string) => items.flatMap((nodeId, index): LayerPatchOp[] => {
     const doubled = margins.filter((name, i) => measured && !isFree(doc, nodeId) && doc.nodes[nodeId]!.styles[name] !== undefined && (i === 0 ? index > 0 : index < items.length - 1));
     return [
-      { op: "move", nodeId, parentId, index }, ...joinFlow(doc, nodeId, rects.get(nodeId), options),
+      { op: "move", nodeId, parentId, index }, ...joinFlow(doc, nodeId, measured ? rects.get(nodeId) : undefined, direction, options),
       ...(doubled.length > 0 ? [{ op: "update_style", nodeId, styles: Object.fromEntries(doubled.map((name) => [name, null])) } as const] : []),
     ];
   });
@@ -357,7 +421,7 @@ export function wrapInAutoLayoutPatches(doc: CanvasDoc, nodeIds: readonly string
   }
   const id = (options.newId ?? createId)("n");
   const places = ids.map((item) => parent.children.indexOf(item));
-  let place: StyleInput = {};
+  let place: StyleInput = free ? {} : boxInFlow(items.map((item) => doc.nodes[item]!), boxes, parent, direction);
   if (free) {
     const holder = holderOf(doc, ids[0]!);
     const corner = holder && innerArea(doc, holder, options);

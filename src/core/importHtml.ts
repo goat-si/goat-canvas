@@ -55,7 +55,7 @@ function spaceMath(text: string): string {
   let word = "";
   let afterValue = false;
   let result = "";
-  for (const [part] of text.matchAll(/var\((?:[^()]|\([^()]*\))*\)|[\d.]+(?:e[+-]?\d+)?[a-z%]*|[a-z][\w-]*|\s+|./gi)) {
+  for (const [part] of text.matchAll(/--[a-z_][\w-]*|[\d.]+(?:e[+-]?\d+)?[a-z%]*|[a-z][\w-]*|\s+|./gi)) {
     if (/^\s/.test(part)) {
       result += " ";
       continue;
@@ -65,7 +65,7 @@ function spaceMath(text: string): string {
       afterValue = false;
       continue;
     }
-    if (part === "(") math.push(/^(calc|min|max|clamp)$/i.test(word) || (word === "" && math.at(-1) === true));
+    if (part === "(") math.push(/^(calc|min|max|clamp)$/i.test(word) || (/^(var)?$/i.test(word) && math.at(-1) === true));
     if (part === ")") math.pop();
     word = /^[a-z]/i.test(part) && !part.endsWith(")") ? part : "";
     afterValue = part === ")" || /[\w%)]$/.test(part);
@@ -314,6 +314,13 @@ function compareNames(a: string, b: string): number {
   return a.length - b.length;
 }
 
+/** Classes for two corners overlap at one. Tailwind sorts them by the corners they set, in clockwise order. */
+function compareCorners(a: Styles, b: Styles): number {
+  const [x, y] = [a, b].map((styles) => Object.keys(styles).map((name) => CORNERS.findIndex((corner) => name === `border-${corner}-radius`)));
+  const at = x!.findIndex((corner, i) => corner !== y![i]);
+  return at < 0 || x!.includes(-1) || y!.includes(-1) ? 0 : x![at]! - y![at]!;
+}
+
 interface ClassStyles {
   readonly styles: Styles;
   readonly between: Styles;
@@ -331,7 +338,7 @@ function readClasses(classes: string, context: Context, width: number | undefine
     if (!utility) unknown.push(name.slice(0, 80));
     else if (screens.every((least) => width! >= least!)) found.push({ ...utility, name: last, rank: Math.max(0, ...screens.map(Number)) + (/^!|!$/.test(last) ? 1e6 : 0), breadth: breadth(utility.styles) });
   }
-  found.sort((a, b) => a.rank - b.rank || b.breadth - a.breadth || compareNames(a.name, b.name));
+  found.sort((a, b) => a.rank - b.rank || b.breadth - a.breadth || compareCorners(a.styles, b.styles) || compareNames(a.name, b.name));
   const styles: Styles = {};
   const between: Styles = {};
   for (const item of found) lay(item.between ? between : styles, item.styles);

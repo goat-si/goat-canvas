@@ -97,6 +97,8 @@ describe("importHtml", () => {
     const width = (name: string) => tailwindStyles(name).styles.width;
     expect(width("w-[calc(100%-20px)]")).toBe("calc(100% - 20px)");
     expect(width("w-[calc(100%-var(--a-b)*2)]")).toBe("calc(100% - var(--a-b) * 2)");
+    expect(tailwindStyles("rounded-b-none rounded-l-md").styles).toEqual({ "border-top-left-radius": "6px", "border-bottom-right-radius": "0px", "border-bottom-left-radius": "0px" });
+    expect(width("w-[calc(100%-var(--zz,calc(10px+5px)))]")).toBe("calc(100% - calc(10px + 5px))");
     expect(width("w-[min(100%,calc((1rem+-2px)/3))]")).toBe("min(100%,calc((1rem + -2px) / 3))");
     expect(tailwindStyles("shadow-[0_1px_2px_-1px_#000] tabular-nums slashed-zero").styles).toEqual({ "box-shadow": "0 1px 2px -1px #000", "font-variant-numeric": "slashed-zero tabular-nums" });
   });

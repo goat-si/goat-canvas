@@ -109,6 +109,9 @@ describe("alignLayerPatches", () => {
     expect(styles({ left: "50%", translate: "-50% 0" }, rect(450, 100, 100, 40))).toMatchObject({ left: "calc(50% - 310px)", translate: "-50% 0" });
     expect(styles({ left: "calc(50% - 310px)" }, rect(150, 100, 100, 40))).toMatchObject({ left: "calc(50% - 320px)" });
     expect(styles({ left: "5%", right: "5%", width: null }, rect(145, 100, 720, 40))).toMatchObject({ left: "calc(5% - 5px)", right: "calc(5% + 5px)" });
+    expect(styles({ left: 0, right: 0, "margin-left": "auto", "margin-right": "auto" }, rect(450, 100, 100, 40))).toMatchObject({ left: "-310px", right: "310px" });
+    const scaled = apply(board({ box: [0, 0, 400, 400, { scale: "2" }] }), ["m", "n"].map((id, i) => ({ op: "insert", parentId: "box", node: { id, tag: "div", styles: { position: "absolute", left: i * 50, top: 0, width: 10, height: 10 } } }) as const));
+    expect(alignLayerPatches(scaled, ["m", "n"], "left", { measured: { m: rect(0, 0, 20, 20), n: rect(100, 0, 20, 20) } })).toEqual([]);
     expect(styles({ left: null, "margin-left": 7 }, rect(157, 100, 100, 40))).toMatchObject({ left: "33px", "margin-left": "7px" });
     expect(styles({ left: null, translate: "3px" }, rect(160, 100, 100, 40)).left).toBeUndefined();
   });
@@ -162,6 +165,34 @@ describe("wrapInAutoLayoutPatches", () => {
     expect(next.nodes.r!.styles.width).toBe("300px");
     const turned = apply(doc, [{ op: "update_style", nodeId: "q", styles: { rotate: "4deg" } }]);
     expect(wrapInAutoLayoutPatches(turned, ["p", "q"], "column", { ...options, measured })).toEqual([]);
+  });
+
+  it("keeps the width of text that breaks because its room ends, wherever it is anchored", () => {
+    const text = (more: StyleInput, width: number) => {
+      const doc = board({ p: [0, 0, 1, 1, { left: null, width: null, height: null, ...more }], q: [0, 100, 10, 10] });
+      const measured = { p: rect(200, 50, width, 48) };
+      return apply(doc, wrapInAutoLayoutPatches(doc, ["p", "q"], "column", { ...options, measured })).nodes.p!.styles.width;
+    };
+    expect(text({ left: "50%", translate: "-50% 0" }, 400)).toBe("400px");
+    expect(text({ left: "50%", translate: "-50% 0" }, 200)).toBeUndefined();
+    expect(text({ right: 20 }, 780)).toBe("780px");
+    expect(text({ left: 20 }, 300)).toBeUndefined();
+  });
+
+  it("gives layers that share a flex box or a grid the same room in the new box", () => {
+    const cards = (display: StyleInput, card: StyleInput) => apply(sampleDoc(), [{ op: "insert", parentId: "page-1", node: { id: "board", tag: "div", styles: { left: 0, top: 0, width: 800, height: 600, ...display }, children: ["p", "q", "r"].map((id) => ({ id, tag: "div", styles: card })) } }]);
+    const measured = { p: rect(0, 0, 256, 40), q: rect(272, 0, 256, 40) };
+    const wrap = (doc: CanvasDoc, direction: "row" | "column", known = true) => apply(doc, wrapInAutoLayoutPatches(doc, ["p", "q"], direction, { ...options, ...(known ? { measured } : {}) })).nodes;
+    const flex = cards({ display: "flex", gap: 16 }, { flex: "1" });
+    expect(wrap(flex, "row").wrap!.styles).toMatchObject({ width: "528px", "flex-shrink": "0", gap: "16px", "align-items": "stretch" });
+    expect(wrap(flex, "row").p!.styles).toEqual({ flex: "1" });
+    expect(wrap(flex, "row", false).wrap!.styles).toMatchObject({ flex: "2", gap: "16px" });
+    expect(wrap(flex, "column").p!.styles).toEqual({ width: "256px" });
+    const grid = wrap(cards({ display: "grid", "grid-template-columns": "repeat(3, minmax(0, 1fr))", gap: 16 }, {}), "row");
+    expect(grid.wrap!.styles).toMatchObject({ "grid-column": "span 2 / span 2", gap: "16px" });
+    expect(grid.p!.styles).toEqual({ width: "256px", "flex-shrink": "0" });
+    const full = cards({}, { width: "100%" });
+    expect(apply(full, wrapInAutoLayoutPatches(full, ["p", "q"], "column", { ...options, measured: { p: rect(0, 0, 800, 40), q: rect(0, 40, 800, 40) } })).nodes.p!.styles).toEqual({ width: "100%" });
   });
 
   it("keeps a layer positioned while others count from it", () => {
