@@ -2,7 +2,7 @@ import { createId } from "./ids.ts";
 import { isContainerTag } from "./sanitizer.ts";
 import { borderSides, SIDES, toPx } from "./tailwind.ts";
 import { ancestorsOf, isLocked, subtreeIds, topMost } from "./tree.ts";
-import type { CanvasDoc, LayerNode, LayerPatchOp, StyleInput } from "./types.ts";
+import type { CanvasDoc, LayerNode, LayerPatchOp, StyleInput, StyleMap } from "./types.ts";
 
 export interface Rect {
   readonly x: number;
@@ -66,7 +66,7 @@ function snapAxis(moving: Rect, targets: readonly Rect[], axis: Axis, threshold:
       if (Math.abs(delta) <= threshold && (best === null || Math.abs(delta) < Math.abs(best) - 1e-9)) best = delta;
     }
   }
-  return round(moving[axis] + (best ?? 0));
+  return moving[axis] + (best ?? 0);
 }
 
 function guidesOn(moving: Rect, targets: readonly Rect[], axis: Axis): SnapGuide[] {
@@ -95,11 +95,12 @@ function spacingOn(moving: Rect, siblings: readonly (readonly [number, Rect])[],
   let near: readonly [number, Rect] | null = null;
   for (const item of siblings) {
     const faces = start(item[1], across) < end(moving, across) && start(moving, across) < end(item[1], across);
-    if (faces && gap(item[1]) >= 0 && (!near || gap(item[1]) < gap(near[1]))) near = item;
+    if (faces && gap(item[1]) > -EXACT && (!near || gap(item[1]) < gap(near[1]))) near = item;
   }
   const inner = frame && (before ? start(moving, axis) - start(frame, axis) : end(frame, axis) - end(moving, axis));
-  const distance = near ? gap(near[1]) : inner;
-  if (distance === null || distance < 0) return null;
+  const space = near ? gap(near[1]) : inner;
+  if (space === null || space <= -EXACT) return null;
+  const distance = Math.max(0, space);
   const at = near ? (Math.max(start(moving, across), start(near[1], across)) + Math.min(end(moving, across), end(near[1], across))) / 2 : middle(moving, across);
   const from = before ? start(moving, axis) - distance : end(moving, axis);
   const [a, b, c] = [round(from), round(from + distance), round(at)];
@@ -119,7 +120,7 @@ export function computeSnapGuides(movingRect: Rect, siblingRects: readonly Rect[
   const threshold = Number.isFinite(thresholdPx) ? Math.max(0, thresholdPx) : 0;
   const snapped: Rect = { ...movingRect, x: snapAxis(movingRect, targets, "x", threshold), y: snapAxis(movingRect, targets, "y", threshold) };
   return {
-    x: snapped.x, y: snapped.y, guides: [...guidesOn(snapped, targets, "x"), ...guidesOn(snapped, targets, "y")],
+    x: round(snapped.x), y: round(snapped.y), guides: [...guidesOn(snapped, targets, "x"), ...guidesOn(snapped, targets, "y")],
     spacing: SIDES.map((side) => spacingOn(snapped, siblings, frame, side)).filter((item) => item !== null),
   };
 }
@@ -134,15 +135,38 @@ export interface GeometryOptions {
   readonly newId?: (prefix: string) => string;
 }
 
-/** The layer an absolute layer is placed in: the nearest one with a position, or the artboard. */
-const holderOf = (doc: CanvasDoc, id: string): LayerNode | null => ancestorsOf(doc, id).find((node) => doc.frames[node.id] || /^(relative|absolute)$/.test(node.styles.position ?? "")) ?? null;
+const isNone = (value: string | undefined) => value === undefined || value === "none";
+/** Properties that draw a layer somewhere else than its place says. */
+const MOVED = ["transform", "translate", "rotate", "scale"] as const;
+const isMoved = (styles: StyleMap) => MOVED.some((name) => !isNone(styles[name]));
+/** Whether absolute layers inside count from this one. Besides a position, some effects do that too. */
+const holds = ({ styles }: LayerNode) => /^(relative|absolute)$/.test(styles.position ?? "") || isMoved(styles) || ["perspective", "filter", "backdrop-filter"].some((name) => !isNone(styles[name]));
 
-/** Positions count from inside the border. */
-function innerCorner(doc: CanvasDoc, holder: LayerNode, options: GeometryOptions): { x: number; y: number } | null {
+/** The layer an absolute layer is placed in: the nearest one with a position, or the artboard. */
+const holderOf = (doc: CanvasDoc, id: string): LayerNode | null =>
+  ancestorsOf(doc, id).find((node) => doc.frames[node.id] || holds(node)) ?? null;
+
+const NAMED_WIDTHS: StyleMap = { thin: "1px", medium: "3px", thick: "5px" };
+
+/** Border widths in px in the order top, right, bottom, left, or null when one of them is not in px. */
+function borderWidths(styles: StyleMap): number[] | null {
+  const widths = borderSides(styles).map(({ width, style }) => (width === undefined || /^(none|hidden)$/i.test(style ?? "") ? 0 : toPx(NAMED_WIDTHS[width] ?? width)));
+  return widths.every((width) => width !== null) ? widths : null;
+}
+
+/** The area positions count from, which lies inside the border. */
+function innerArea(doc: CanvasDoc, holder: LayerNode, options: GeometryOptions): Rect | null {
   const rect = layerRect(doc, holder.id, options);
-  if (!rect) return null;
-  const [top, , , left] = borderSides(holder.styles).map((side) => (/^(none|hidden)$/.test(side.style ?? "") ? 0 : toPx(side.width) ?? 0));
-  return { x: rect.x + left!, y: rect.y + top! };
+  const borders = borderWidths(holder.styles);
+  if (!rect || !borders || isMoved(holder.styles)) return null;
+  const [top, right, bottom, left] = borders as [number, number, number, number];
+  return { x: rect.x + left, y: rect.y + top, width: rect.width - left - right, height: rect.height - top - bottom };
+}
+
+/** A size in px within its limits, or null when a part of it is not in px. */
+function pxSize(styles: StyleMap, name: "width" | "height"): number | null {
+  const [size, least, most] = [toPx(styles[name]), toPx(styles[`min-${name}`] ?? "0"), isNone(styles[`max-${name}`]) ? Infinity : toPx(styles[`max-${name}`])];
+  return size === null || least === null || most === null ? null : Math.max(least, Math.min(most, size));
 }
 
 /** The rectangle of a layer or artboard in canvas coordinates, or null when only the screen knows it. */
@@ -151,32 +175,47 @@ export function layerRect(doc: CanvasDoc, id: string, options: GeometryOptions =
   if (frame) return { x: frame.x, y: frame.y, width: frame.width, height: frame.height };
   const measured = options.measured && Object.hasOwn(options.measured, id) ? options.measured[id] : undefined;
   if (isRect(measured)) return measured;
-  const node = Object.hasOwn(doc.nodes, id) ? doc.nodes[id]! : null;
-  if (node?.styles.position !== "absolute") return null;
-  const [width, height, left, top] = ["width", "height", "left", "top"].map((name) => toPx(node.styles[name]));
-  if (width == null || height == null || left == null || top == null) return null;
+  const styles = Object.hasOwn(doc.nodes, id) ? doc.nodes[id]!.styles : null;
+  if (styles?.position !== "absolute" || isMoved(styles) || styles["box-sizing"] === "content-box") return null;
+  const [width, height] = [pxSize(styles, "width"), pxSize(styles, "height")];
+  const [left, top, aside, above] = [toPx(styles.left), toPx(styles.top), toPx(styles["margin-left"] ?? "0"), toPx(styles["margin-top"] ?? "0")];
+  if (width === null || height === null || left === null || top === null || aside === null || above === null) return null;
   const holder = holderOf(doc, id);
-  const corner = holder && innerCorner(doc, holder, options);
-  return corner && { x: corner.x + left, y: corner.y + top, width, height };
+  const area = holder && innerArea(doc, holder, options);
+  return area && { x: area.x + left + aside, y: area.y + top + above, width, height };
 }
 
 /** Known layers without those that are inside another one. Words such as `constructor` are no layers. */
 const chosenIn = (doc: CanvasDoc, ids: readonly string[]) => topMost(doc, ids.filter((id) => Object.hasOwn(doc.nodes, id)));
 const isFree = (doc: CanvasDoc, id: string) => Boolean(doc.frames[id]) || doc.nodes[id]!.styles.position === "absolute";
 
-/** Styles that shift an absolute layer or an artboard on one axis. Null when its present place is unknown. */
+/** A position moved by px. Positions in other units keep their unit: `50%` becomes `calc(50% + 8px)`. */
+function moveBy(value: string, delta: number): string {
+  const px = toPx(value);
+  if (px !== null) return `${round(px + delta)}px`;
+  const before = /^calc\(([^()]+) ([+-]) ([\d.]+)px\)$/.exec(value);
+  const sum = round((before ? Number(`${before[2]}${before[3]}`) : 0) + delta);
+  const base = before ? before[1]! : value;
+  return sum === 0 ? base : `calc(${base} ${sum < 0 ? "-" : "+"} ${Math.abs(sum)}px)`;
+}
+
+/** Styles that shift an absolute layer or an artboard on one axis. Null when its present place cannot be told. */
 function shift(doc: CanvasDoc, id: string, axis: Axis, delta: number, rect: Rect, options: GeometryOptions): StyleInput | null {
   const [near, far] = axis === "x" ? (["left", "right"] as const) : (["top", "bottom"] as const);
   if (doc.frames[id]) return { [near]: `${round(rect[axis] + delta)}px` };
   const styles = doc.nodes[id]!.styles;
-  const from = toPx(styles[near]);
-  const opposite = toPx(styles[far]);
-  if (opposite !== null && (from === null || toPx(styles[SIZE[axis]]) === null)) return { ...(from === null ? {} : { [near]: `${round(from + delta)}px` }), [far]: `${round(opposite - delta)}px` };
+  const from = isAuto(styles[near]) ? null : styles[near]!;
+  const opposite = isAuto(styles[far]) ? null : styles[far]!;
+  // A layer without a size that is held on both sides is stretched, so both sides move.
+  if (from !== null) return { [near]: moveBy(from, delta), ...(opposite !== null && isAuto(styles[SIZE[axis]]) ? { [far]: moveBy(opposite, -delta) } : {}) };
+  if (opposite !== null) return { [far]: moveBy(opposite, -delta) };
   const holder = holderOf(doc, id);
-  const corner = from === null && holder ? innerCorner(doc, holder, options) : null;
-  const place = from ?? (corner && rect[axis] - corner[axis]);
-  return place === null ? null : { [near]: `${round(place + delta)}px`, ...(styles[far] === undefined ? {} : { [far]: null }) };
+  const area = holder && innerArea(doc, holder, options);
+  const margin = toPx(styles[`margin-${near}`] ?? "0");
+  return area && margin !== null && !isMoved(styles) ? { [near]: `${round(rect[axis] - area[axis] - margin + delta)}px` } : null;
 }
+
+const isAuto = (value: string | undefined) => value === undefined || value === "auto";
 
 const union = (rects: readonly Rect[]): Rect => {
   const [x, y] = [Math.min(...rects.map((rect) => rect.x)), Math.min(...rects.map((rect) => rect.y))];
@@ -246,16 +285,35 @@ function crossAlign(rects: readonly Rect[], axis: Axis): string {
   return same(start) ? "flex-start" : same(middle) ? "center" : same(end) ? "flex-end" : "flex-start";
 }
 
-/** An absolute layer that joins a flow. It stays positioned while absolute layers inside it count from it. */
-function joinFlow(doc: CanvasDoc, id: string): LayerPatchOp[] {
-  if (doc.nodes[id]!.styles.position !== "absolute") return [];
-  const holds = subtreeIds(doc.nodes, id).some((inner) => inner !== id && doc.nodes[inner]!.styles.position === "absolute" && holderOf(doc, inner)?.id === id);
-  return [{ op: "update_style", nodeId: id, styles: { position: holds ? "relative" : null, left: null, top: null, right: null, bottom: null, "flex-shrink": "0" } }];
+/** Whether a transform only moves its layer, so that a measured place already holds all of it. */
+const onlyShifts = (styles: StyleMap) => MOVED.every((name) => isNone(styles[name]) || name === "translate" || (name === "transform" && /^(translate[XY]?\([^()]*\) ?)+$/i.test(styles[name])));
+
+/** A size for the flow. A size that came from the box around the layer is written down as measured, any other stays as it is. */
+function keepSize(styles: StyleMap, axis: Axis, rect: Rect, area: Rect | null): StyleInput {
+  const name = SIZE[axis];
+  const [near, far] = axis === "x" ? ["left", "right"] : ["top", "bottom"];
+  const limits = [`min-${name}`, `max-${name}`].filter((limit) => /%/.test(styles[limit] ?? ""));
+  const size = styles[name];
+  const stretched = isAuto(size) && !isAuto(styles[near!]) && !isAuto(styles[far!]);
+  const squeezed = axis === "x" && isAuto(size) && area !== null && Math.abs(end(rect, axis) - end(area, axis)) <= 1;
+  if (!/%/.test(size ?? "") && limits.length === 0 && !stretched && !squeezed) return {};
+  return { [name]: `${round(rect[SIZE[axis]])}px`, ...Object.fromEntries(limits.map((limit) => [limit, null])) };
+}
+
+/** A layer that joins a flow at its measured place. It stays positioned while absolute layers inside it count from it. */
+function joinFlow(doc: CanvasDoc, id: string, rect: Rect | undefined, options: GeometryOptions): LayerPatchOp[] {
+  const { styles } = doc.nodes[id]!;
+  const holder = holderOf(doc, id);
+  const sizes = rect ? { ...keepSize(styles, "x", rect, isFree(doc, id) && holder ? innerArea(doc, holder, options) : null), ...keepSize(styles, "y", rect, null) } : {};
+  if (styles.position !== "absolute") return Object.keys(sizes).length > 0 ? [{ op: "update_style", nodeId: id, styles: sizes }] : [];
+  const needed = subtreeIds(doc.nodes, id).some((inner) => inner !== id && doc.nodes[inner]!.styles.position === "absolute" && holderOf(doc, inner)?.id === id);
+  const gone = ["left", "top", "right", "bottom", ...SIDES.map((side) => `margin-${side}`), "translate", "transform"].filter((name) => styles[name] !== undefined);
+  return [{ op: "update_style", nodeId: id, styles: { position: needed ? "relative" : null, ...Object.fromEntries(gone.map((name) => [name, null])), ...sizes, "flex-shrink": "0" } }];
 }
 
 /** The space between a box and what stands in it, as padding. */
 function paddingAround(doc: CanvasDoc, id: string, outer: Rect, content: Rect): StyleInput {
-  const [top, right, bottom, left] = borderSides(doc.nodes[id]!.styles).map((side) => toPx(side.width) ?? 0);
+  const [top, right, bottom, left] = borderWidths(doc.nodes[id]!.styles) ?? [0, 0, 0, 0];
   const space = [content.y - outer.y - top!, end(outer, "x") - end(content, "x") - right!, end(outer, "y") - end(content, "y") - bottom!, content.x - outer.x - left!];
   return Object.fromEntries(SIDES.map((side, i) => [`padding-${side}`, `${Math.max(0, round(space[i]!))}px`]));
 }
@@ -263,7 +321,7 @@ function paddingAround(doc: CanvasDoc, id: string, outer: Rect, content: Rect): 
 /**
  * Patches that put layers with one parent into a flex box, in the order they stand and with the median of their gaps. An empty
  * box behind all others becomes that flex box. Otherwise the first patch inserts one and holds its ID. Returns no patches for
- * artboards, for layers of different parents, and for absolute layers whose size is unknown.
+ * artboards, for layers of different parents, and for absolute layers that are turned, scaled or of unknown size.
  */
 export function wrapInAutoLayoutPatches(doc: CanvasDoc, nodeIds: readonly string[], direction: "row" | "column", options: GeometryOptions = {}): LayerPatchOp[] {
   const chosen = chosenIn(doc, nodeIds).filter((id) => !isLocked(doc, id));
@@ -275,7 +333,7 @@ export function wrapInAutoLayoutPatches(doc: CanvasDoc, nodeIds: readonly string
   const rects = new Map(ids.flatMap((id) => { const rect = layerRect(doc, id, options); return rect ? [[id, rect] as const] : []; }));
   const measured = rects.size === ids.length;
   const free = ids.every((id) => isFree(doc, id));
-  if (free && !measured) return [];
+  if (free && (!measured || !ids.every((id) => onlyShifts(doc.nodes[id]!.styles)))) return [];
 
   const back = measured && free && ids.length > 1 && isBackdrop(doc, ids, rects) ? ids[0]! : null;
   const items = (back ? ids.slice(1) : ids).sort((a, b) => (measured ? start(rects.get(a)!, axis) - start(rects.get(b)!, axis) : 0));
@@ -287,9 +345,9 @@ export function wrapInAutoLayoutPatches(doc: CanvasDoc, nodeIds: readonly string
   const margins = axis === "x" ? (["margin-left", "margin-right"] as const) : (["margin-top", "margin-bottom"] as const);
   // The measured gap already holds the margins between the layers.
   const inside = (parentId: string) => items.flatMap((nodeId, index): LayerPatchOp[] => {
-    const doubled = margins.filter((name, i) => measured && doc.nodes[nodeId]!.styles[name] !== undefined && (i === 0 ? index > 0 : index < items.length - 1));
+    const doubled = margins.filter((name, i) => measured && !isFree(doc, nodeId) && doc.nodes[nodeId]!.styles[name] !== undefined && (i === 0 ? index > 0 : index < items.length - 1));
     return [
-      { op: "move", nodeId, parentId, index }, ...joinFlow(doc, nodeId),
+      { op: "move", nodeId, parentId, index }, ...joinFlow(doc, nodeId, rects.get(nodeId), options),
       ...(doubled.length > 0 ? [{ op: "update_style", nodeId, styles: Object.fromEntries(doubled.map((name) => [name, null])) } as const] : []),
     ];
   });
@@ -302,7 +360,7 @@ export function wrapInAutoLayoutPatches(doc: CanvasDoc, nodeIds: readonly string
   let place: StyleInput = {};
   if (free) {
     const holder = holderOf(doc, ids[0]!);
-    const corner = holder && innerCorner(doc, holder, options);
+    const corner = holder && innerArea(doc, holder, options);
     if (!corner) return [];
     const area = union(boxes);
     place = { position: "absolute", left: `${round(area.x - corner.x)}px`, top: `${round(area.y - corner.y)}px`, width: "max-content" };

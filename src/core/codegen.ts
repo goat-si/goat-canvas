@@ -199,6 +199,8 @@ export function exportReactTailwind(doc: CanvasDoc, id: string): string {
 export const CANVAS_FILE_FORMAT = "goatcanvas";
 export const CANVAS_FILE_VERSION = 1;
 const MAX_FILE = 64 * 1024 * 1024;
+/** Drawing and exporting go down the tree by recursion, which a hostile file could exhaust. */
+const MAX_FILE_DEPTH = 500;
 
 /** The whole document as the text of a `.goatcanvas.json` file. */
 export function exportCanvasFile(doc: CanvasDoc): string {
@@ -262,6 +264,20 @@ export function parseCanvasFile(text: string): CanvasFileResult {
   const clashes = [["page", index.pages.map((page) => page.id)], ["artboard", frames.map((frame) => frame.id)], ["layer", nodes.map((node) => node.id)]] as const;
   const errors = clashes.flatMap(([kind, ids]) => repeated(ids).slice(0, 5).map((id) => `Two ${kind}s have the ID ${id}`));
   if (errors.length > 0) return refuse(...errors);
+
+  const parents = new Map(nodes.map((node) => [node.id, node.parentId]));
+  const depths = new Map<string, number>();
+  for (const { id } of nodes) {
+    const chain: string[] = [];
+    let at: string | null = id;
+    while (at !== null && !depths.has(at)) {
+      chain.push(at);
+      at = parents.get(at) ?? null;
+    }
+    let depth = at === null ? 0 : depths.get(at)!;
+    for (const item of chain.reverse()) depths.set(item, (depth += 1));
+    if (depth > MAX_FILE_DEPTH) return refuse(`Layers are nested more than ${MAX_FILE_DEPTH} levels deep`);
+  }
 
   const comments: Record<string, CanvasComment> = {};
   const pageIds = new Set(index.pages.map((page) => page.id));

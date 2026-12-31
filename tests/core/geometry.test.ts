@@ -47,6 +47,11 @@ describe("computeSnapGuides", () => {
     expect(spacing[2]!.line).toEqual({ x1: 345, y1: 300, x2: 345, y2: 340 });
   });
 
+  it("does not lose a touching neighbor to rounding", () => {
+    const { spacing } = computeSnapGuides(rect(0, 0, 33.337, 10), [rect(33.337, 0, 20, 10)], rect(0, 0, 100, 10), 0);
+    expect(spacing.find(({ side }) => side === "right")).toMatchObject({ distance: 0, to: "layer", index: 0 });
+  });
+
   it("ignores rectangles without numbers", () => {
     expect(computeSnapGuides(rect(10, 10, 5, 5), [rect(Number.NaN, 0, 1, 1)], null, 5)).toEqual({ x: 10, y: 10, guides: [], spacing: [] });
     expect(computeSnapGuides(rect(10, 10, 5, 5), [rect(11, 90, 5, 5)], null, Number.NaN).x).toBe(10);
@@ -81,6 +86,31 @@ describe("alignLayerPatches", () => {
     expect(["p", "q", "r"].map((id) => place(after("distribute-h", ["r", "p", "q"]), id)[0])).toEqual(["10px", "230px", "400px"]);
     expect(["p", "q", "r"].map((id) => place(after("distribute-v"), id)[1])).toEqual(["20px", "140px", "300px"]);
     expect(alignLayerPatches(doc, ["p", "q"], "distribute-h")).toEqual([]);
+  });
+
+  it("tells the place a browser would give, or that it does not know", () => {
+    const at = (styles: StyleInput) => layerRect(board({ p: [10, 20, 50, 40, styles] }), "p");
+    expect(at({})).toEqual(rect(110, 70, 50, 40));
+    expect(at({ "margin-left": 30, "margin-top": "-5px" })).toEqual(rect(140, 65, 50, 40));
+    expect(at({ "max-width": 20, "min-height": 60 })).toEqual(rect(110, 70, 20, 60));
+    const unknown: StyleInput[] = [{ translate: "-50% 0" }, { transform: "rotate(3deg)" }, { "box-sizing": "content-box" }, { "margin-left": "auto" }, { "max-width": "50%" }, { left: "50%" }, { width: null }];
+    for (const styles of unknown) expect(at(styles), JSON.stringify(styles)).toBeNull();
+    const nested = (styles: StyleInput) => layerRect(apply(board({ box: [100, 100, 200, 200, styles] }), [{ op: "insert", parentId: "box", node: { id: "inner", tag: "div", styles: { position: "absolute", left: 5, top: 5, width: 20, height: 20 } } }]), "inner");
+    expect(nested({ "border-width": "thick", "border-style": "solid" })).toEqual(rect(210, 160, 20, 20));
+    expect(nested({ "border-width": "8px", "border-style": "none" })).toEqual(rect(205, 155, 20, 20));
+    expect(nested({ scale: "2" })).toBeNull();
+  });
+
+  it("moves measured layers by the distance they are off, in the unit they use", () => {
+    const styles = (more: StyleInput, measured: Rect, mode: AlignMode = "left") => {
+      const start = board({ p: [40, 0, 10, 10], q: [0, 50, 100, 40, more] });
+      return apply(start, alignLayerPatches(start, ["p", "q"], mode, { measured: { q: measured } })).nodes.q!.styles;
+    };
+    expect(styles({ left: "50%", translate: "-50% 0" }, rect(450, 100, 100, 40))).toMatchObject({ left: "calc(50% - 310px)", translate: "-50% 0" });
+    expect(styles({ left: "calc(50% - 310px)" }, rect(150, 100, 100, 40))).toMatchObject({ left: "calc(50% - 320px)" });
+    expect(styles({ left: "5%", right: "5%", width: null }, rect(145, 100, 720, 40))).toMatchObject({ left: "calc(5% - 5px)", right: "calc(5% + 5px)" });
+    expect(styles({ left: null, "margin-left": 7 }, rect(157, 100, 100, 40))).toMatchObject({ left: "33px", "margin-left": "7px" });
+    expect(styles({ left: null, translate: "3px" }, rect(160, 100, 100, 40)).left).toBeUndefined();
   });
 
   it("respects layers held from the right, borders, locks and the flow", () => {
@@ -121,6 +151,17 @@ describe("wrapInAutoLayoutPatches", () => {
     const next = apply(doc, wrapInAutoLayoutPatches(doc, ["q", "back", "p"], "row", options));
     expect(next.nodes.wrap).toBeUndefined();
     expect(next.nodes.back).toMatchObject({ children: ["p", "q"], styles: { left: "100px", width: "300px", display: "flex", gap: "16px", "padding-top": "28px", "padding-right": "162px", "padding-bottom": "28px", "padding-left": "18px" } });
+  });
+
+  it("keeps the measured size and place of layers that took them from the box around them", () => {
+    const doc = board({ p: [0, 0, 1, 40, { left: 20, right: 20, width: null }], q: [20, 60, 1, 1, { width: "50%", height: "25%", "margin-left": 20, translate: "-50% 0" }], r: [500, 300, 1, 20, { width: null }] });
+    const measured = { p: rect(120, 50, 760, 40), q: rect(120, 110, 400, 150), r: rect(600, 350, 300, 20) };
+    const next = apply(doc, wrapInAutoLayoutPatches(doc, ["p", "q", "r"], "column", { ...options, measured }));
+    expect(next.nodes.p!.styles).toEqual({ width: "760px", height: "40px", "flex-shrink": "0" });
+    expect(next.nodes.q!.styles).toEqual({ width: "400px", height: "150px", "flex-shrink": "0" });
+    expect(next.nodes.r!.styles.width).toBe("300px");
+    const turned = apply(doc, [{ op: "update_style", nodeId: "q", styles: { rotate: "4deg" } }]);
+    expect(wrapInAutoLayoutPatches(turned, ["p", "q"], "column", { ...options, measured })).toEqual([]);
   });
 
   it("keeps a layer positioned while others count from it", () => {

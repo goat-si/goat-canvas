@@ -47,6 +47,11 @@ describe("importHtml", () => {
     const layers = flat(root!);
     expect(layers.filter((node) => node.tag === "a").map((node) => node.attrs?.href)).toEqual([undefined, undefined, "#top"]);
     expect(layers.find((node) => node.text === "d")!.styles).toEqual({ color: "red" });
+    for (const link of ["h&#xFFFE;ttps://evil.example/x", "ht&#9;tps://evil.example/x", " HTTPS://evil.example/x"]) {
+      const { root: only, dropped: lines } = importHtml(`<a href="${link}">x</a>`);
+      expect(only!.attrs, link).toEqual({});
+      expect(lines, link).toHaveLength(1);
+    }
     expect(importHtml('<a href="https://example.com/a">x</a>', { keepLinks: true }).root!.attrs).toEqual({ href: "https://example.com/a" });
   });
 
@@ -86,6 +91,14 @@ describe("importHtml", () => {
       translate: "-50% 0px", "min-height": "100%", "grid-template-columns": "1fr 2fr", "font-size": "18px", "line-height": "28px", "margin-top": "-1px",
     });
     expect(tailwindStyles("constructor toString __proto__ p- -flex w-1/0 text-nope [x]").unknown).toHaveLength(8);
+  });
+
+  it("writes calculations the way CSS needs them", () => {
+    const width = (name: string) => tailwindStyles(name).styles.width;
+    expect(width("w-[calc(100%-20px)]")).toBe("calc(100% - 20px)");
+    expect(width("w-[calc(100%-var(--a-b)*2)]")).toBe("calc(100% - var(--a-b) * 2)");
+    expect(width("w-[min(100%,calc((1rem+-2px)/3))]")).toBe("min(100%,calc((1rem + -2px) / 3))");
+    expect(tailwindStyles("shadow-[0_1px_2px_-1px_#000] tabular-nums slashed-zero").styles).toEqual({ "box-shadow": "0 1px 2px -1px #000", "font-variant-numeric": "slashed-zero tabular-nums" });
   });
 
   it("links variables to the tokens of the document and fills in those the code defines", () => {
@@ -129,6 +142,10 @@ describe("importHtml", () => {
     expect(many.dropped.join()).toContain("too many layers");
     importHtml(`<p class="${"p-[".repeat(50_000)}">x</p>`);
     importHtml(`<p style="color:${"var(--a,".repeat(400)}">x</p>`);
+    for (const name of ["background", "border", "color"]) {
+      expect(importHtml(`<p style="${name}:$x ${"url(".repeat(100_000)}">x</p>`).dropped.join()).toContain("too long");
+      importHtml(`<p style="${`${name}:${"1".repeat(3990)}x!;`.repeat(200)}">x</p>`);
+    }
     const chain = Array.from({ length: 50_000 }, (_, i) => `--v${i}:var(--v${i + 1})`).join(";");
     expect(importHtml(`<p style="${chain}">x</p>`).dropped.join()).toContain("more than 1000");
   }, 4000);

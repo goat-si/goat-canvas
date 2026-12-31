@@ -124,8 +124,26 @@ export const paletteColor = (name: string): string | null => COLORS.get(name) ??
 
 export const SIDES = ["top", "right", "bottom", "left"] as const;
 export const CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"] as const;
-const LENGTH = /^(?:[+-]?(?:\d+\.?\d*|\.\d+)[a-z%]*|thin|medium|thick|(?:calc|min|max|clamp)\(.*\))$/i;
+const LENGTH = /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)[a-z%]*|thin|medium|thick|(?:calc|min|max|clamp)\(.*\))$/i;
 const BORDER_STYLES = /^(none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset)$/i;
+
+const sidesOf = (name: string) => SIDES.map((side) => `${name}-${side}`);
+/** What a shorthand resets besides itself. */
+export const COVERS: Readonly<Record<string, readonly string[]>> = {
+  flex: ["flex-grow", "flex-shrink", "flex-basis"], gap: ["row-gap", "column-gap"], overflow: ["overflow-x", "overflow-y"], padding: sidesOf("padding"), margin: sidesOf("margin"),
+  "grid-column": ["grid-column-start", "grid-column-end"], "grid-row": ["grid-row-start", "grid-row-end"], "border-radius": CORNERS.map((corner) => `border-${corner}-radius`),
+  "text-decoration": ["text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness"],
+  "place-items": ["align-items", "justify-items"], "place-content": ["align-content", "justify-content"],
+};
+
+/** Lays declarations over each other. A later one moves to the end, so that the order of the result is the order that counts. */
+export function lay(base: Record<string, string>, next: Rules): Record<string, string> {
+  for (const [name, value] of Object.entries(next)) {
+    for (const covered of [name, ...(COVERS[name] ?? [])]) delete base[covered];
+    base[name] = value;
+  }
+  return base;
+}
 
 /** One to four values in the order top, right, bottom, left, or clockwise from the top left corner. */
 export function fourSides(value: string): [string, string, string, string] {
@@ -170,7 +188,7 @@ export function borderSides(styles: Rules): BorderSide[] {
 /** A length in px. One rem is 16px, as in every browser's default. */
 export function toPx(value: string | undefined): number | null {
   if (value === undefined) return null;
-  const match = /^(-?(?:\d+\.?\d*|\.\d+))(px|rem)?$/.exec(value.trim());
+  const match = /^(-?(?:\d+(?:\.\d*)?|\.\d+))(px|rem)?$/.exec(value.trim());
   if (!match || (!match[2] && Number(match[1]) !== 0)) return null;
   return Number(match[1]) * (match[2] === "rem" ? 16 : 1);
 }
@@ -191,16 +209,19 @@ function custom(prefix: string, value: string, kind = "", always = false): strin
 }
 
 const FRACTIONS = [2, 3, 4, 5, 6, 12].flatMap((of) => Array.from({ length: of - 1 }, (_, i) => [`${i + 1}/${of}`, ((i + 1) / of) * 100] as const));
-const SIZE_WORDS: Rules = { "min-content": "min", "max-content": "max", "fit-content": "fit", "100dvh": "dvh", "100svh": "svh", "100lvh": "lvh", "100dvw": "dvw" };
+const SIZE_WORDS: Rules = { "min-content": "min", "max-content": "max", "fit-content": "fit" };
+const SCREEN_WORDS: Rules = { "100vh": "screen", "100dvh": "dvh", "100svh": "svh", "100lvh": "lvh" };
 
 function spacing(prefix: string, value: string, sized = false): string {
+  if (value.startsWith("-") && !/^(m[trblxy]?|inset(-[xy])?|top|right|bottom|left|translate-[xy]|indent)$/.test(prefix) && toPx(value) !== 0) return custom(prefix, value);
   const px = toPx(value);
   if (px === 0) return `${prefix}-0`;
   if (value === "auto" && /^(m[trblxy]?|basis|w|h|size|min-[wh]|inset|top|left|right|bottom)$/.test(prefix)) return `${prefix}-auto`;
   if (sized) {
     if (value === "100%") return `${prefix}-full`;
-    if (Object.hasOwn(SIZE_WORDS, value)) return `${prefix}-${SIZE_WORDS[value]}`;
-    if (value === (/w$/.test(prefix) ? "100vw" : "100vh")) return `${prefix}-screen`;
+    if (/^((min|max)-)?[wh]$|^size$/.test(prefix) && Object.hasOwn(SIZE_WORDS, value)) return `${prefix}-${SIZE_WORDS[value]}`;
+    if (/^((min|max)-)?h$/.test(prefix) && Object.hasOwn(SCREEN_WORDS, value)) return `${prefix}-${SCREEN_WORDS[value]}`;
+    if (/^((min|max)-)?w$/.test(prefix) && value === "100vw") return `${prefix}-screen`;
     const percent = /^(-?)([\d.]+)%$/.exec(value);
     const part = percent && FRACTIONS.find(([, amount]) => Math.abs(amount - Number(percent[2])) < 0.001);
     if (part) return `${percent[1]}${prefix}-${part[0]}`;
@@ -345,9 +366,9 @@ const WRITERS: Readonly<Record<string, (value: string) => string | string[]>> = 
   "background-image": (value) => gradient(value) ?? (/^(repeating-)?(linear|radial|conic)-gradient\(/.test(value) ? custom("bg", value, "image") : arbitrary("background-image", value)),
   "letter-spacing": (value) => { const name = nameOf(TRACKING, value) ?? (value === "normal" || toPx(value) === 0 ? "normal" : null); return name ? `tracking-${name}` : custom("tracking", value); },
   "font-family": (value) => { const name = nameOf(FONTS, value); return name ? `font-${name}` : custom("font", value, "family-name", true); },
-  "font-weight": (value) => custom("font", value, "weight"),
+  "font-weight": (value) => (/^(\d+$|var\()/.test(value) ? custom("font", value, "weight") : arbitrary("font-weight", value)),
   "box-shadow": (value) => { const name = nameOf(SHADOWS, value); return name ? `shadow-${name}` : value === "none" ? "shadow-none" : value.includes("var(") ? arbitrary("box-shadow", value) : custom("shadow", value); },
-  opacity: (value) => { const percent = Math.round(Number(value.replace("%", "")) * (value.endsWith("%") ? 1 : 100) * 100) / 100; return Number.isInteger(percent) ? `opacity-${percent}` : custom("opacity", value); },
+  opacity: (value) => { const percent = Math.round(Number(value.replace("%", "")) * (value.endsWith("%") ? 1 : 100) * 100) / 100; return Number.isInteger(percent) && percent >= 0 && percent <= 100 ? `opacity-${percent}` : custom("opacity", value); },
   "z-index": (value) => count("z", value), order: (value) => count("order", value),
   flex: (value) => (/^\d+$/.test(value) ? `flex-${value}` : custom("flex", value)), "flex-grow": (value) => count("grow", value), "flex-shrink": (value) => count("shrink", value),
   "aspect-ratio": (value) => { const parts = /^(\d+) ?\/ ?(\d+)$/.exec(value); return parts ? `aspect-${parts[1]}/${parts[2]}` : custom("aspect", value); },
@@ -360,7 +381,7 @@ const WRITERS: Readonly<Record<string, (value: string) => string | string[]>> = 
   filter: (value) => blur("blur", "filter", value), "backdrop-filter": (value) => blur("backdrop-blur", "backdrop-filter", value),
   rotate: (value) => { const degrees = /^(-?)(\d+)deg$/.exec(value); return degrees ? `${degrees[1]}rotate-${degrees[2]}` : arbitrary("rotate", value); },
   scale: (value) => { const percent = Math.round(Number(value) * 1e4) / 100; return Number.isInteger(percent) && percent >= 0 ? `scale-${percent}` : arbitrary("scale", value); },
-  translate: (value) => { const [x, y] = splitTopLevel(value, " "); return x && y ? [spacing("translate-x", x, true), spacing("translate-y", y, true)] : arbitrary("translate", value); },
+  translate: (value) => { const [x, y, z] = splitTopLevel(value, " "); return x && y && !z ? [spacing("translate-x", x, true), spacing("translate-y", y, true)] : arbitrary("translate", value); },
   cursor: (value) => (/^[a-z-]+$/.test(value) ? `cursor-${value}` : arbitrary("cursor", value)),
 };
 const GLOBAL = /^(inherit|initial|unset|revert|revert-layer)$/i;
@@ -383,7 +404,8 @@ const GROUPS: readonly { readonly of: RegExp; readonly write: (styles: Rules) =>
 ];
 
 /** Styles as Tailwind 4 classes: the default scale where it says the same, a value in brackets otherwise. */
-export function toTailwind(styles: Rules): string[] {
+export function toTailwind(declared: Rules): string[] {
+  const styles = lay({}, declared);
   const outside: string[] = [];
   for (const [prefix, name] of [["p", "padding"], ["m", "margin"]] as const) {
     const base = styles[name] === undefined ? [] : fourSides(styles[name]);

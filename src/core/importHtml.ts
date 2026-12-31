@@ -2,8 +2,8 @@ import { INLINE } from "./codegen.ts";
 import { formatColor, parseColor } from "./color.ts";
 import { oneLine, parseDeclarations, sanitizeStyles, splitTopLevel } from "./css.ts";
 import { type HtmlChild, type HtmlElement, parseHtml } from "./html.ts";
-import { type CleanNode, isSvgTag, safeHref, sanitizeInput } from "./sanitizer.ts";
-import { BLURS, CONTAINERS, CORNERS, FONTS, fourSides, KEYWORDS, LEADING, paletteColor, parseBorder, RADII, SHADOWS, SIDES, TEXT, toPx, TRACKING } from "./tailwind.ts";
+import { type CleanNode, isSvgTag, sanitizeAttrs, sanitizeInput } from "./sanitizer.ts";
+import { BLURS, CONTAINERS, CORNERS, COVERS, FONTS, fourSides, KEYWORDS, lay, LEADING, paletteColor, parseBorder, RADII, SHADOWS, SIDES, TEXT, toPx, TRACKING } from "./tailwind.ts";
 import { replaceVars, resolveTokenValue, type TokenMap } from "./tokens.ts";
 import type { LayerTreeInput } from "./types.ts";
 
@@ -46,7 +46,33 @@ interface Value {
   readonly negative: boolean;
 }
 
-const unbracket = (text: string) => text.replace(/\\_|_/g, (found) => (found === "_" ? " " : "_"));
+const unbracket = (text: string) => spaceMath(text.replace(/\\_|_/g, (found) => (found === "_" ? " " : "_")));
+
+/** CSS needs blanks around the operators of a calculation. Class names leave them out, and Tailwind adds them as this does. */
+function spaceMath(text: string): string {
+  if (!/(?:calc|min|max|clamp)\(/.test(text)) return text;
+  const math: boolean[] = [];
+  let word = "";
+  let afterValue = false;
+  let result = "";
+  for (const [part] of text.matchAll(/var\((?:[^()]|\([^()]*\))*\)|[\d.]+(?:e[+-]?\d+)?[a-z%]*|[a-z][\w-]*|\s+|./gi)) {
+    if (/^\s/.test(part)) {
+      result += " ";
+      continue;
+    }
+    if (math.at(-1) && afterValue && /^[+*/-]$/.test(part)) {
+      result += ` ${part} `;
+      afterValue = false;
+      continue;
+    }
+    if (part === "(") math.push(/^(calc|min|max|clamp)$/i.test(word) || (word === "" && math.at(-1) === true));
+    if (part === ")") math.pop();
+    word = /^[a-z]/i.test(part) && !part.endsWith(")") ? part : "";
+    afterValue = part === ")" || /[\w%)]$/.test(part);
+    result += part;
+  }
+  return result.replace(/ {2,}/g, " ");
+}
 
 function readValue(rest: string, negative: boolean): Value | null {
   const open = rest[0];
@@ -213,13 +239,16 @@ function gradientTo(value: Value | null): Styles | null {
   return /^\d+$/.test(value.text) ? { "@direction": `${value.negative ? "-" : ""}${value.text}deg in oklab` } : null;
 }
 
+/** Each group sets one trait of numerals, in the order in which CSS lists them. */
+const NUMERALS = [["ordinal"], ["slashed-zero"], ["lining-nums", "oldstyle-nums"], ["proportional-nums", "tabular-nums"], ["diagonal-fractions", "stacked-fractions"]] as const;
+
 const WORDS = new Map<string, Styles>([
   ["shadow", { "@shadow": SHADOWS.sm! }],
   ["truncate", { overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }],
   ["break-words", { "overflow-wrap": "break-word" }], ["fixed", { position: "fixed" }], ["sticky", { position: "sticky" }],
   ["min-w-auto", { "min-width": "auto" }], ["flex-grow", { "flex-grow": "1" }], ["flex-grow-0", { "flex-grow": "0" }], ["flex-shrink", { "flex-shrink": "1" }], ["flex-shrink-0", { "flex-shrink": "0" }],
   ...["solid", "dashed", "dotted", "double", "none"].map((style): [string, Styles] => [`border-${style}`, all(SIDES.map((side) => `border-${side}-style`), style)]),
-  ...["tabular-nums", "lining-nums", "oldstyle-nums", "proportional-nums", "slashed-zero", "ordinal", "diagonal-fractions"].map((word): [string, Styles] => [word, { "font-variant-numeric": word }]),
+  ...NUMERALS.flatMap((group, i) => group.map((word): [string, Styles] => [word, { [`@numerals-${i}`]: word }])),
 ]);
 for (const [property, words] of Object.entries(KEYWORDS)) {
   if (property === "text-decoration-line") continue;
@@ -272,24 +301,18 @@ function splitVariants(name: string): string[] {
   return parts;
 }
 
-/** What a declaration replaces besides itself. */
-const COVERS: Readonly<Record<string, readonly string[]>> = {
-  flex: ["flex-grow", "flex-shrink", "flex-basis"], "grid-column": ["grid-column-start", "grid-column-end"], "grid-row": ["grid-row-start", "grid-row-end"],
-  "text-decoration": ["text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness"], "border-radius": CORNERS.map((corner) => `border-${corner}-radius`),
-  "place-items": ["align-items", "justify-items"], "place-content": ["align-content", "justify-content"],
-};
-
-/** Lays declarations over each other. A later one moves to the end, so that the order of the result is the order that counts. */
-function lay(base: Styles, next: Readonly<Styles>): Styles {
-  for (const [name, value] of Object.entries(next)) {
-    for (const covered of [name, ...(COVERS[name] ?? [])]) delete base[covered];
-    base[name] = value;
-  }
-  return base;
-}
-
 /** Broad utilities come before narrow ones, as in Tailwind's own style sheet: `p-4` never hides `px-2`. */
 const breadth = (styles: Styles) => Object.keys(styles).reduce((sum, name) => sum + 1 + (COVERS[name]?.length ?? 0), 0);
+
+/** The order in which Tailwind writes utilities that set the same property. The last one wins, wherever it stands in the class. */
+function compareNames(a: string, b: string): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i += 1) {
+    const [x, y] = [/^\d+/.exec(a.slice(i, i + 16))?.[0], /^\d+/.exec(b.slice(i, i + 16))?.[0]];
+    if (x && y && Number(x) !== Number(y)) return Number(x) - Number(y);
+    if (a[i] !== b[i]) return a.charCodeAt(i) - b.charCodeAt(i);
+  }
+  return a.length - b.length;
+}
 
 interface ClassStyles {
   readonly styles: Styles;
@@ -298,7 +321,7 @@ interface ClassStyles {
 }
 
 function readClasses(classes: string, context: Context, width: number | undefined): ClassStyles {
-  const found: { styles: Styles; between?: true; rank: number; breadth: number }[] = [];
+  const found: { name: string; styles: Styles; between?: true; rank: number; breadth: number }[] = [];
   const unknown: string[] = [];
   for (const name of classes.split(/\s+/).filter(Boolean)) {
     const variants = splitVariants(name);
@@ -306,9 +329,9 @@ function readClasses(classes: string, context: Context, width: number | undefine
     const screens = variants.map((variant) => (Object.hasOwn(BREAKPOINTS, variant) ? BREAKPOINTS[variant]! : null));
     const utility = name.length > 4000 || screens.includes(null) || (screens.length > 0 && width === undefined) ? null : readUtility(last.replace(/^!|!$/g, ""), context);
     if (!utility) unknown.push(name.slice(0, 80));
-    else if (screens.every((least) => width! >= least!)) found.push({ ...utility, rank: Math.max(0, ...screens.map(Number)) + (/^!|!$/.test(last) ? 1e6 : 0), breadth: breadth(utility.styles) });
+    else if (screens.every((least) => width! >= least!)) found.push({ ...utility, name: last, rank: Math.max(0, ...screens.map(Number)) + (/^!|!$/.test(last) ? 1e6 : 0), breadth: breadth(utility.styles) });
   }
-  found.sort((a, b) => a.rank - b.rank || b.breadth - a.breadth);
+  found.sort((a, b) => a.rank - b.rank || b.breadth - a.breadth || compareNames(a.name, b.name));
   const styles: Styles = {};
   const between: Styles = {};
   for (const item of found) lay(item.between ? between : styles, item.styles);
@@ -327,6 +350,8 @@ function compose(parts: Styles): Styles {
   }
   const ring = parts["@ring-width"] ? `${parts["@ring-inset"] ?? ""}0 0 0 ${parts["@ring-width"]} ${parts["@ring-color"] ?? "currentcolor"}` : null;
   if (ring || parts["@shadow"]) styles["box-shadow"] = [ring, parts["@shadow"] === "none" && ring ? null : parts["@shadow"]].filter(Boolean).join(", ");
+  const numerals = NUMERALS.flatMap((_, i) => parts[`@numerals-${i}`] ?? []);
+  if (numerals.length > 0) styles["font-variant-numeric"] = numerals.join(" ");
   if (parts["@translate-x"] || parts["@translate-y"]) styles.translate = `${parts["@translate-x"] ?? "0px"} ${parts["@translate-y"] ?? "0px"}`;
   return styles;
 }
@@ -452,6 +477,10 @@ interface Place {
 function checkStyles(declarations: Iterable<readonly [string, string]>, job: Job, context: Context, where: string): Styles {
   const result: Styles = {};
   for (const [name, value] of declarations) {
+    if (value.replace(/url\([^()]*\)/g, "").length > 4000) {
+      job.dropped.push(`style ${name.slice(0, 60)} on ${where}: too long`);
+      continue;
+    }
     for (const [part, text] of Object.entries(longhands(name, linkVars(value, context), job.tokens))) {
       for (const [key, item] of Object.entries(sanitizeStyles({ [part]: text }, job.dropped, where))) {
         if (item === null) delete result[key];
@@ -484,8 +513,9 @@ function convert(element: HtmlElement, place: Place, job: Job): LayerTreeInput {
   const where = `<${element.tag.slice(0, 60)}>`;
   const { styles, between, context } = readStyles(element, place, job, where);
   const { class: _class, classname: _classname, style: _style, hidden, ...attrs } = element.attrs;
-  if (element.tag === "a" && attrs.href !== undefined && !job.options.keepLinks && /^https?:/i.test(safeHref(attrs.href) ?? "")) {
-    job.dropped.push(`attribute href on ${where}: external link ${attrs.href.replace(/\s+/g, " ").slice(0, 60)}`);
+  // Asks the sanitizer what it would store, because it also joins links that are broken up by invisible characters.
+  if (element.tag === "a" && !job.options.keepLinks && /^https?:/i.test(sanitizeAttrs("a", { href: attrs.href ?? null }, [], where).href ?? "")) {
+    job.dropped.push(`attribute href on ${where}: external link ${attrs.href!.replace(/\s+/g, " ").slice(0, 60)}`);
     delete attrs.href;
   }
   if (isSvgTag(element.tag)) for (const [name, value] of Object.entries(attrs)) attrs[name] = linkVars(value, context);

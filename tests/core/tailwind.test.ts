@@ -80,6 +80,39 @@ describe("Tailwind classes", () => {
     }
   });
 
+  it("writes only classes that exist, for every size on every property", () => {
+    const sizes = ["0px", "1px", "-1px", "7px", "-16px", "1.5rem", "50%", "-50%", "33.333333%", "100%", "auto", "min-content", "max-content", "fit-content", "100vw", "100vh", "100dvh", "100svh", "calc(100% - 8px)"];
+    const names = ["width", "height", "min-width", "min-height", "max-width", "max-height", "flex-basis", "gap", "row-gap", "top", "left", "margin-top", "padding-top", "text-indent", "line-height", "font-size", "border-radius", "border-width", "stroke-width", "letter-spacing"];
+    const other: Record<string, string>[] = [{ opacity: "-1" }, { opacity: "0.625" }, { "font-weight": "bolder" }, { "font-weight": "lighter" }, { translate: "1px 2px 3px" }, { scale: "1 2" }, { "z-index": "-1" }, { "border-color": "inherit" }, { color: "red" }];
+    for (const styles of [...names.flatMap((name) => sizes.map((size) => ({ [name]: size }))), ...other]) {
+      for (const name of toTailwind(styles)) expect(build([name]).includes(CSS_ESCAPE(name)), `${JSON.stringify(styles)} as ${name}`).toBe(true);
+    }
+    expect(toTailwind({ top: "100vh", "flex-basis": "max-content", "min-height": "100vh" })).toEqual(["top-[100vh]", "basis-[max-content]", "min-h-screen"]);
+    expect(toTailwind({ "font-weight": "bolder", opacity: "-1", translate: "1px 2px 3px" })).toEqual(["[font-weight:bolder]", "opacity-[-1]", "[translate:1px_2px_3px]"]);
+  });
+
+  it("lets a later shorthand replace earlier parts, as the canvas shows it", () => {
+    expect(toTailwind({ "border-top-left-radius": "12px", "border-top-right-radius": "12px", "border-radius": "4px" })).toEqual(["rounded-sm"]);
+    expect(toTailwind({ "row-gap": "4px", "column-gap": "24px", gap: "16px" })).toEqual(["gap-4"]);
+    expect(toTailwind({ gap: "16px", "row-gap": "4px" })).toEqual(["gap-4", "gap-y-1"]);
+  });
+
+  it("settles conflicting classes as Tailwind's style sheet does", async () => {
+    const css = await load("index.css");
+    const conflicts: [string, string, string][] = [
+      ["hidden", "flex", "display"], ["block", "grid", "display"], ["border-2", "border", "border-width"], ["text-white", "text-red-500", "color"], ["p-4", "p-10", "padding-top"], ["bg-blue-500", "bg-blue-50", "background-color"],
+      ["items-center", "items-start", "align-items"], ["w-full", "w-4", "width"], ["rounded-lg", "rounded-2xl", "border-radius"], ["font-bold", "font-medium", "font-weight"], ["absolute", "relative", "position"], ["z-10", "z-9", "z-index"], ["size-4", "w-6", "width"], ["text-sm", "text-[13px]", "font-size"],
+    ];
+    for (const [a, b, property] of conflicts) {
+      const fresh = await compile("@import 'tailwindcss';", { loadStylesheet: async () => ({ path: "", base: "", content: css }) });
+      const sheet = fresh.build([a, b]);
+      const [atA, atB] = [a, b].map((name) => sheet.indexOf(`.${CSS_ESCAPE(name)} {`));
+      expect(Math.min(atA!, atB!), a).toBeGreaterThan(0);
+      const winner = tailwindStyles(atA! > atB! ? a : b).styles[property];
+      for (const both of [`${a} ${b}`, `${b} ${a}`]) expect(tailwindStyles(both).styles[property], both).toBe(winner);
+    }
+  });
+
   it("reads its own classes back to the same classes", () => {
     for (const [styles, expected] of cases) {
       if (/var\(/.test(JSON.stringify(styles))) continue;

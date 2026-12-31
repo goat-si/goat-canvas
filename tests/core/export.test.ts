@@ -123,6 +123,17 @@ describe("canvas file", () => {
     expect(refused((value) => { value.frames[1]!.nodes.push({ ...value.frames[0]!.nodes[1]!, parentId: "side" } as never); })).toContain("Two layers have the ID title");
   });
 
+  it("refuses a chain of layers that no export could walk", () => {
+    const file = JSON.parse(exportCanvasFile(sampleDoc())) as { frames: { nodes: object[] }[] };
+    const chain = (length: number) => Array.from({ length }, (_, i) => ({ id: `d${i}`, tag: "div", parentId: i === 0 ? "side" : `d${i - 1}`, children: [], styles: {}, attrs: {} }));
+    const base = file.frames[1]!.nodes;
+    file.frames[1]!.nodes = [...base, ...chain(3000)];
+    expect(parseCanvasFile(JSON.stringify(file)).errors.join()).toContain("nested more than 500");
+    file.frames[1]!.nodes = [...base, ...chain(490)];
+    const { doc } = parseCanvasFile(JSON.stringify(file));
+    for (const write of [exportInlineHtml, exportReactTailwind, exportStandaloneHtml]) expect(write(doc!, "side")).toContain("div");
+  });
+
   it("leaves out what is broken or hostile, names it and keeps a sound document", () => {
     const file = JSON.parse(exportCanvasFile(sampleDoc())) as { tokens?: object; comments: unknown[]; frames: { frame: object; nodes: { id: string; parentId: string | null; styles: object; attrs: object }[] }[] };
     file.frames.push({ frame: { id: "bad" }, nodes: [] });
