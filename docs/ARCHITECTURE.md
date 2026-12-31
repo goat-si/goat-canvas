@@ -96,6 +96,13 @@ Studio uses the same checked HTML and Tailwind tree for import preview and inser
 The renderer, PNG and SVG exports resolve them from the document. Browser storage and the stdio file host share the v1
 index. Concurrent changes to separate tokens merge by name. An index over 1,000 tokens stays unsaved with an error.
 
+Renaming a token is one local history entry, but the index and artboards have separate storage keys. The first index
+write publishes the new name and retains definitions still used by the stored artboards. Each artboard can then move
+to the new name. A final index write drops the old name when the last reference has moved. An interrupted save can
+leave both names in the document. If the intermediate index would exceed the storage limits, dependent artboards
+wait. If another writer edits a name being removed or creates the same name with a different value, undo the local
+change to accept the stored definition before trying again.
+
 The artboard record carries its `pageId`. If the index and the artboards disagree, the artboards win.
 Deleted artboards are listed in the index until their keys are gone, so an interrupted delete never brings one back.
 
