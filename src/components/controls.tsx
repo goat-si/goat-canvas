@@ -1,6 +1,8 @@
 import { isImeKey } from "../interaction/ime.ts";
 import { type ButtonHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { type Color, formatColor, parseColor } from "../core/color.ts";
+import { resolveTokenValue } from "../core/tokens.ts";
+import { useEditor } from "../state/useEditor.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { addToNumber } from "./number.ts";
 import { useScrub } from "./useScrub.ts";
@@ -220,14 +222,20 @@ export function readColor(text: string, alpha = 1): string | null {
   return CSS.supports("color", text) ? text : null;
 }
 
+/** Show the resolved paint in the picker, keeping the reference in the editable field. */
+function useSwatchColor(value: string | undefined) {
+  const tokens = useEditor((state) => state.doc.tokens);
+  return parseColor(value ? resolveTokenValue(value, tokens) ?? undefined : undefined);
+}
+
 /** A color of a list, such as a gradient stop: one field that also shows the opacity, as the last two digits. */
 export function ShortColor({ label, value, onPreview, onCommit }: { label: string; value: string; onPreview: PreviewColor; onCommit: (value: string) => void }) {
-  const color = parseColor(value);
+  const color = useSwatchColor(value);
   const digits = color && color.alpha < 1 ? Math.round(color.alpha * 255).toString(16).padStart(2, "0") : "";
   return (
     <>
       <Swatch label={label} color={color} onPreview={onPreview} onCommit={onCommit} />
-      <Field label={`${label} value`} short="" value={color ? color.hex + digits : value} parse={(text) => (text ? readColor(text) : null)} onCommit={onCommit} />
+      <Field label={`${label} value`} short="" value={color && !value.includes("$") ? color.hex + digits : value} parse={(text) => (text ? readColor(text) : null)} onCommit={onCommit} />
     </>
   );
 }
@@ -236,12 +244,12 @@ export function ShortColor({ label, value, onPreview, onCommit }: { label: strin
 export function ColorField({ label, value, fallback, onPreview, onCommit }: {
   label: string; value: string; fallback?: string; onPreview: PreviewColor; onCommit: (value: string) => void;
 }) {
-  const color: Color | null = parseColor(value === MIXED ? undefined : value || fallback);
+  const color = useSwatchColor(value === MIXED ? undefined : value || fallback);
   return (
     <div className="color-field" role="group" aria-label={label}>
       <Swatch label={label} color={color} onPreview={onPreview} onCommit={onCommit} />
       <Field
-        label={`${label} value`} short="" value={value === MIXED ? MIXED : value ? (color ? color.hex : value) : ""} placeholder={fallback === undefined ? "None" : "Inherited"}
+        label={`${label} value`} short="" value={value && color && !value.includes("$") ? color.hex : value} placeholder={fallback === undefined ? "None" : "Inherited"}
         parse={(text) => (text === "" ? "" : readColor(text, color && color.alpha > 0 ? color.alpha : 1))}
         onCommit={onCommit}
       />

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { ColorField, Field, IconButton, MIXED, Section, Segments, ShortColor, Slider } from "../../components/controls.tsx";
 import { formatColor, parseColor } from "../../core/color.ts";
+import { resolveTokenValue } from "../../core/tokens.ts";
 import type { CanvasDoc } from "../../core/types.ts";
 import { formatGradient, type Gradient, parseFillGradient, reverseGradient, type Stop } from "../paint.ts";
 import type { Bench } from "../useBench.ts";
@@ -22,7 +23,7 @@ export function documentColors(doc: CanvasDoc): string[] {
   const seen = new Map<string, number>();
   for (const node of Object.values(doc.nodes)) {
     for (const property of ["background-color", "color", "border-color"]) {
-      const color = parseColor(node.styles[property]);
+      const color = parseColor(resolveTokenValue(node.styles[property] ?? "", doc.tokens) ?? undefined);
       if (!color || color.alpha === 0) continue;
       const text = formatColor(color);
       seen.set(text, (seen.get(text) ?? 0) + 1);
@@ -97,12 +98,13 @@ export function FillSection({ bench }: { bench: Bench }) {
   const gradient = image === MIXED ? null : parseFillGradient(image);
   const mode = image === MIXED ? MIXED : gradient ? "gradient" : image && image !== "none" ? "custom" : "solid";
   const colors = useMemo(() => documentColors(doc), [doc]);
+  const fill = read("background-color");
+  const solid = parseColor(resolveTokenValue(fill, doc.tokens) ?? undefined);
+  const selectedColor = solid && formatColor(solid);
   const choose = (value: string) => {
     if (value === mode) return;
     if (value === "solid") return set({ "background-image": null }, "Fill");
-    const fill = read("background-color");
-    const color = parseColor(fill);
-    const from = fill.startsWith("$") ? fill : color && color.alpha > 0 ? formatColor(color) : "#e9ebee";
+    const from = fill.startsWith("$") ? fill : solid && solid.alpha > 0 ? formatColor(solid) : "#e9ebee";
     set({ "background-image": formatGradient({ angle: 180, stops: [{ color: from, at: 0 }, { color: from === "#ffffff" ? "#e9ebee" : "#ffffff", at: 100 }] }) }, "Gradient");
   };
   const opacity = read("opacity");
@@ -115,10 +117,10 @@ export function FillSection({ bench }: { bench: Bench }) {
       {mode === "custom" && <p className="custom-value"><code>{image}</code>This fill was written by hand. Pick a type to replace it.</p>}
       {gradient ? <GradientEditor bench={bench} gradient={gradient} /> : (
         <>
-          <ColorField label="Fill" value={read("background-color")} onPreview={scrub("background-color")} onCommit={put("background-color", "Fill")} />
+          <ColorField label="Fill" value={fill} onPreview={scrub("background-color")} onCommit={put("background-color", "Fill")} />
           {colors.length > 0 && (
             <div className="swatches" role="group" aria-label="Colors in this document">
-              {colors.map((color) => <button key={color} type="button" className="swatch-button" style={{ "--swatch-fill": `linear-gradient(${color}, ${color})` } as React.CSSProperties} title={color} aria-label={color} aria-pressed={formatColor(parseColor(read("background-color")) ?? { hex: "", alpha: 1 }) === color} onClick={() => set({ "background-color": color }, "Fill")} />)}
+              {colors.map((color) => <button key={color} type="button" className="swatch-button" style={{ "--swatch-fill": `linear-gradient(${color}, ${color})` } as React.CSSProperties} title={color} aria-label={color} aria-pressed={selectedColor === color} onClick={() => set({ "background-color": color }, "Fill")} />)}
             </div>
           )}
         </>

@@ -120,6 +120,38 @@ test("takes a change that arrives through storage.onChange and points it out", a
   await expect(app.getByTestId("conflict")).toHaveCount(0);
 });
 
+async function hostTokens(page: Page, tokens: Record<string, string>) {
+  await page.evaluate((tokens) => {
+    const { cells, write } = (window as Window & {
+      host?: { cells: Map<string, { value: string }>; write(key: string, value: string): void };
+    }).host!;
+    const key = "canvas/index";
+    const index = JSON.parse(cells.get(key)!.value);
+    write(key, JSON.stringify({ ...index, tokens }));
+  }, tokens);
+}
+
+test("bound fill and gradient swatches follow a host token edit without unlinking the layer", async ({ page }) => {
+  const app = await embed(page, BRIDGE);
+  await expect(app.getByTestId("save-status")).toHaveText("Saved");
+  const setBrand = (value: string) => hostTokens(page, { "color-brand": value, "color-action": "$color-brand" });
+  await setBrand("#165abc");
+  const id = "demo-hero";
+  const style = (styles: Record<string, string>) => call(page, "patch_layers", { ops: [{ op: "update_style", nodeId: id, styles }] });
+  expect(await style({ "background-color": "$color-action" })).toMatchObject({ ok: true, value: { dropped: [] } });
+  await app.locator(`[data-row="${id}"]`).click();
+  await expect(app.getByLabel("Fill value", { exact: true })).toHaveValue("$color-action");
+  await expect(app.getByLabel("Fill picker", { exact: true })).toHaveValue("#165abc");
+  const gradient = "linear-gradient(90deg, $color-action 0%, #ffffff 100%)";
+  expect(await style({ "background-image": gradient })).toMatchObject({ ok: true, value: { dropped: [] } });
+  await expect(app.getByLabel("Stop 1 picker", { exact: true })).toHaveValue("#165abc");
+  await setBrand("#117755");
+  await expect(app.getByLabel("Stop 1 picker", { exact: true })).toHaveValue("#117755");
+  await expect(app.locator(`[data-layer-id="${id}"]`)).toHaveCSS("background-image", /rgb\(17, 119, 85\)/);
+  const read = await call(page, "read_layers", { id, depth: 0 });
+  expect(read.value.layer.styles).toMatchObject({ "background-color": "$color-action", "background-image": gradient });
+});
+
 test("routes guarded component tools and the separate Present and Chat shortcuts through the embedded editor", async ({ page }) => {
   const app = await embed(page, BRIDGE);
   await expect(app.getByTestId("save-status")).toHaveText("Saved");
