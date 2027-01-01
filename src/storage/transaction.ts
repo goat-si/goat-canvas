@@ -1,3 +1,4 @@
+import type { Span } from "../core/clash.ts";
 import type { HistoryEntry } from "../core/history.ts";
 import type { CanvasDoc } from "../core/types.ts";
 
@@ -6,15 +7,15 @@ export interface Change<T> {
   /** The answer once the change is stored. */
   readonly value: T;
   readonly label: string;
-  /** The document with the change in it. The one that was handed in says that there is nothing to store. */
+  /** The document with the change in it. The one that was handed in says that nothing has to be changed. */
   readonly doc: CanvasDoc;
-  /** Artboards the change relies on, and IDs it claims for new layers. They are checked again after writing. */
-  readonly frames: readonly string[];
+  /** Records the answer relies on, and IDs the change claims for new layers. They are looked at again after writing. */
+  readonly keys: readonly string[];
   readonly ids: readonly string[];
   /** Artboards whose revision the caller has named. A newer version of one of them is always a conflict. */
   readonly fixed: readonly string[];
-  /** Why the change must not stand on the document as it is by now, because the person went on editing. */
-  objection(now: CanvasDoc): Error | null;
+  /** Why the change must not stand, because the person went on editing. `span` is the screen at the start and now. */
+  objection(span: Span): Error | null;
   /** Called once the change is stored. Without `doc` the document on screen holds it already. */
   publish(doc: CanvasDoc | null, step: HistoryEntry | null): void;
 }
@@ -25,6 +26,8 @@ export interface Call {
   open: boolean;
   /** True from the first write until it is certain that none of them is left in the storage. */
   sent: boolean;
+  /** How often someone else was faster. */
+  losses: number;
 }
 
 /**
@@ -58,7 +61,7 @@ export class Rejected extends Error {
 
 /** GOAT gives an app tool 15 seconds. The answer needs time to travel, and a person's window can be slow. */
 export const ANSWER_MS = 10_000;
-/** How often a change is prepared again because someone else stored first. */
+/** How often someone else may be faster before the change is given up. */
 export const ATTEMPTS = 8;
 /** How often one write without a clear answer is sent. */
 export const SENDS = 3;

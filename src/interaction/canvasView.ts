@@ -1,4 +1,3 @@
-import { rootIdOf } from "../core/tree.ts";
 import {
   type Camera, type DotGridOptions, dotGridStyle, type Point, type Rect, unionRects, wheelZoomFactor, wheelZooms,
 } from "../renderer/camera.ts";
@@ -9,7 +8,7 @@ import type { Editor } from "../state/editor.ts";
 import { Overlay } from "./overlay.ts";
 import { screenRectToCanvas } from "./snapGuides.ts";
 import { PointerEngine } from "./pointerEngine.ts";
-import { canEditText, TextEditor } from "./textEdit.ts";
+import { TextEditor } from "./textEdit.ts";
 
 /** Joins the canvas parts that live outside React: camera, artboards, overlay, pointer and text input. */
 export class CanvasView {
@@ -134,8 +133,7 @@ export class CanvasView {
   private sync(): void {
     const { doc, pageId, editingId } = this.editor.state;
     if (this.dotGrid !== this.editor.state.dotGrid) this.setDotGrid(this.editor.state.dotGrid);
-    if (this.text.active && (!editingId || !canEditText(doc, editingId)
-      || rootIdOf(doc, editingId) !== this.stage.rendererFor(editingId)?.frameId || pageId !== this.pageId)) {
+    if (this.text.active && (!editingId || !this.text.canStay(doc, editingId) || pageId !== this.pageId)) {
       this.text.finish();
       return this.sync();
     }

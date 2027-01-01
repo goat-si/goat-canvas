@@ -74,6 +74,8 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   const watcherWrites: string[] = [];
   // Old conflict copies are pruned on purpose, so every copy ever written counts here.
   const copies: string[] = [];
+  // What another edit came before. One of the two windows is told, so that undo leads back to it.
+  const replacedWords: string[] = [];
   cells.listeners.add(({ key, op, source }) => {
     writes += 1;
     if (source === "watcher") watcherWrites.push(key);
@@ -86,7 +88,11 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   const open = async (name: string): Promise<Client> => {
     const client: Client = { doc: sampleDoc(), sync: null as unknown as DocSync, status: { state: "saved" } };
     client.sync = new DocSync(unreliable(limited(memoryStorage(cells, name)), random, () => calm), {
-      getDoc: () => client.doc, adopt: (doc) => void (client.doc = doc), onStatus: (status) => void (client.status = status), onConflict: () => {},
+      getDoc: () => client.doc, onStatus: (status) => void (client.status = status), onConflict: () => {},
+      adopt(doc, _changed, replaced) {
+        client.doc = doc;
+        for (const { theirs, fields } of [...(replaced?.nodes ?? []), ...(replaced?.beaten ?? []).map(({ mine, fields }) => ({ theirs: mine, fields }))]) replacedWords.push(...fields.flatMap((field) => (field === "text" ? [theirs.text ?? ""] : field === "attrs.title" ? [theirs.attrs.title ?? ""] : [])));
+      },
     });
     const loading = client.sync.load();
     await vi.advanceTimersByTimeAsync(2000);
@@ -112,9 +118,9 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
     const id = `n${seed}-${i}`;
     const src = image((random(3) + 1) * 8000);
     const ops: LayerPatchOp[] = [
-      { op: "insert", parentId: pick(), node: { id, tag: "div" } }, { op: "move", nodeId: pick(), parentId: pick(), index: random(3) }, { op: "move", nodeId: pick(), parentId: pick() },
-      { op: "rename", nodeId: pick(), name: `Name ${i}` }, { op: "insert", parentId: "page-1", node: { id, tag: "div" } }, { op: "delete", nodeId: pick() },
-      { op: "insert", parentId: pick(), node: { id, tag: "img", attrs: { src } } },
+      { op: "insert", parentId: pick(), node: { id, tag: "div", name: id } }, { op: "move", nodeId: pick(), parentId: pick(), index: random(3) }, { op: "move", nodeId: pick(), parentId: pick() },
+      { op: "rename", nodeId: pick(), name: `Name ${i}` }, { op: "insert", parentId: "page-1", node: { id, tag: "div", name: id } }, { op: "delete", nodeId: pick() },
+      { op: "insert", parentId: pick(), node: { id, tag: "img", name: id, attrs: { src } } },
     ];
     const target = pick();
     const typed: LayerPatchOp = random(2) === 0 ? { op: "update_text", nodeId: target, text: `typed-${i}.` } : { op: "update_attrs", nodeId: target, attrs: { title: `typed-${i}.` } };
@@ -152,7 +158,7 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   expect([...inserted].filter((id) => !deleted.has(id) && !kept.includes(`"id":"${id}"`)), "lost layers").toEqual([]);
   for (const { status } of everyone) expect(["saved", "error"], "nobody is left waiting").toContain(status.state);
   // A stale stored copy does not count: what a fresh client shows, a conflict copy, or the screen of its author if it is refused.
-  const visible = [...copies, JSON.stringify(Object.values(fresh.doc.nodes)), ...people.filter(({ status }) => status.state === "error").map(({ doc }) => JSON.stringify(Object.values(doc.nodes)))].join("\n");
+  const visible = [...copies, ...replacedWords, JSON.stringify(Object.values(fresh.doc.nodes)), ...people.filter(({ status }) => status.state === "error").map(({ doc }) => JSON.stringify(Object.values(doc.nodes)))].join("\n");
   expect([...words].filter(([word]) => !visible.includes(word)), "lost words").toEqual([]);
   for (const { doc } of everyone) {
     expect(treeProblems(doc)).toEqual([]);

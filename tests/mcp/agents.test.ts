@@ -344,11 +344,11 @@ describe("an agent and a person", () => {
   it("gives the same words to the person: typing, unsaved, and typed while the agent's save is on its way", async () => {
     const cells = new MemoryCells();
     const page = await openPage(cells, "one", slow(200, 400));
-    page.editor.typing = { id: "title", before: "Hello", now: () => "Hello, wor" };
+    page.editor.startTyping({ id: "title", before: "Hello", now: () => "Hello, wor" });
     expect(await finish(page.patch([text("title", "Agent")]))).toMatchObject({ ok: false, code: "conflict", message: expect.stringContaining("typing"), details: { currentRev: { hero: expect.any(Number) } } });
     expect(await finish(page.patch([{ op: "delete", nodeId: "title" }]))).toMatchObject({ ok: false, code: "conflict" });
     expect(await finish(page.patch([style("title", { color: "#ff0000" })]))).toMatchObject({ ok: true });
-    page.editor.typing = null;
+    page.editor.stopTyping();
 
     person(page, [text("title", "Typed")]);
     expect(await finish(page.patch([text("title", "Agent")]))).toMatchObject({ ok: false, code: "conflict", details: { fields: expect.arrayContaining(["text"]) } });

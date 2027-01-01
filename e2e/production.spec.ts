@@ -335,21 +335,39 @@ test.describe("Production GOAT Bridge E2E Journey", () => {
     await expect(app.locator(`[data-layer-id="${cta.id}"]`)).toHaveText("Host Winner 409");
     expect(await copies()).toEqual([]);
 
-    // A person's text that cannot be merged becomes one copy, with one-click restore.
+    // A person's text goes on top of the newer one, without a copy. Undo leads back to the other text.
     // The comment pin of step 10 lies on the middle of the button.
-    await app.locator(`[data-layer-id="${cta.id}"]`).dblclick({ position: { x: 8, y: 8 } });
-    await app.locator(`[data-layer-id="${cta.id}"]`).fill("Local Loser 409");
-    await advance("Host Winner 409", "Host Winner again");
-    await app.locator(`[data-layer-id="${cta.id}"]`).press("Enter");
+    const refusals = () => page.evaluate(() => (window as any).host.conflict409s as { key: string; keepConflict: boolean }[]);
+    const button = app.locator(`[data-layer-id="${cta.id}"]`);
+    const type = async (text: string, meanwhile: () => Promise<unknown>) => {
+      await button.dblclick({ position: { x: 8, y: 8 } });
+      await button.fill(text);
+      await meanwhile();
+      const before = (await refusals()).length;
+      await button.press("Enter");
+      await expect.poll(async () => (await refusals()).length, "the person's own save is refused").toBeGreaterThan(before);
+      for (const refused of await refusals()) expect(refused).toMatchObject({ key: "canvas/frame/demo-pricing", keepConflict: false });
+    };
+    await type("Person on top", () => advance("Host Winner 409", "Host Winner again"));
+    await expect(app.getByTestId("save-status")).toHaveText("Saved");
+    await expect(button).toHaveText("Person on top");
+    expect(await copies()).toEqual([]);
+    await button.press("ControlOrMeta+z");
+    await expect(button).toHaveText("Host Winner again");
+    await expect(app.getByTestId("save-status")).toHaveText("Saved");
 
+    // If the layer is gone, the person's version becomes one copy, with one-click restore.
+    await type("Local Loser 409", () => page.evaluate((id) => {
+      const { cells, write } = (window as any).host;
+      const key = "canvas/frame/demo-pricing";
+      const record = JSON.parse(cells.get(key).value);
+      write(key, JSON.stringify({ ...record, nodes: record.nodes.filter((node: { id: string }) => node.id !== id) }), "agent", false);
+    }, cta.id));
     await expect(app.getByTestId("conflict")).toBeVisible({ timeout: 5000 });
-    const conflicts409 = await page.evaluate(() => (window as any).host.conflict409s);
-    expect(conflicts409.length).toBeGreaterThanOrEqual(1);
-    for (const refused of conflicts409) expect(refused).toMatchObject({ key: "canvas/frame/demo-pricing", keepConflict: false });
     expect(await copies()).toHaveLength(1);
 
     // Remote winner is adopted in place, and one-click restore places local version next to it.
-    await expect(app.locator(`[data-layer-id="${cta.id}"]`)).toHaveText("Host Winner again");
+    await expect(button).toHaveCount(0);
     await app.getByRole("button", { name: "Put mine next to it" }).click();
     await expect(app.locator(".artboard-label", { hasText: "Pricing card (your version)" })).toBeVisible();
     await expect(app.locator("[data-layer-id]", { hasText: /^Local Loser 409$/ })).toBeVisible();

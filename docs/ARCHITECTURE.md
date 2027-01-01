@@ -129,13 +129,20 @@ another. Its rules:
 - On `Error("conflict")` the unsaved edits of the person are put on top of the newer artboard (`storage/rebase.ts`). The base is
   the version that was stored last. Layers, fields, the order inside a layer, and the place and size of the artboard merge.
   Afterwards the result is checked for every edit, new layer and move of both sides.
-- Only if something would be missing, the local artboard is stored under `conflict/<key>/<ts>` first. Then the remote one is
-  taken over and a notice offers to restore the copy. This is the case for two values of one field, for two places of one
-  layer, and for an edit inside something that was deleted elsewhere. Page lists and comment threads merge without loss.
-- No write asks the host for `keepConflict`, because the host would also keep a copy of what merges or is equal. Before a copy
-  is written, an equal one of the same artboard is looked up. IDs, revisions and edit notes do not count.
-- Both text editors compare the starting text and its field version at commit. A conflicting draft becomes a separate
-  artboard copy. A failed write keeps the draft visible for retry. On startup, Studio offers saved copies again.
+- Where both sides have set the same field or moved the same layer, the person's value stays, because the person wrote last.
+  The other value is not lost: the step that made the person's edit now starts from it (`rebaseHistory`), so undo leads back
+  to it. The rule is the same whether an agent or another person has stored the other value.
+- Only if the place of an edit is gone, for example because its layer was deleted elsewhere, the local artboard is stored under
+  `conflict/<key>/<ts>` first. Then the remote one is taken over and a notice offers to restore the copy. Before that, the
+  other artboards are read, because the layer can have moved there. Page lists and comment threads merge without loss.
+- No write asks the host for `keepConflict`, because the host would also keep a copy of what merges. A copy never changes. Its
+  key holds the minute and a number that follows from what it shows, so two windows give an equal copy the same key. IDs,
+  revisions and edit notes do not count.
+- While a person types in a layer, on the canvas or in the inspector, changes of others come in around it. The renderer never
+  takes the element out of the page. A change that would take its place away (a deletion, a move to another parent, artboard or
+  page) waits until the person has finished (`typingGuard`, `held`). Finished words go into the document like any other edit. If
+  the layer is gone by then, they are kept in a copy, and the window says so. A failed write keeps the draft visible for retry.
+  On startup, Studio offers saved copies again.
 - Restoring records `restoredFrom` on the new artboard. A retry reuses a matching restored tree. Only after the stored
   tree and placement are checked does Studio dismiss the original at its expected revision. The restore journal remains
   readable if Undo interrupts cleanup, even when writes are rate-limited. An acknowledgment adds the destination
@@ -149,8 +156,9 @@ another. Its rules:
 - A layer's place and its content are two questions. Each field notes in `edits` how often it was edited and up to which
   edit each author is included (`core/versions.ts`). Where two stored versions meet, each field comes from the one that edited it more often, so
   text typed into a group survives when someone else moves the group.
-- Before a new picture replaces something on screen, a client looks for edits of its own that the new version was made without.
-  It keeps them in a conflict copy first and tells the person. So whoever has made an edit also looks after it.
+- Two versions of a layer can be stored in two artboards at the same moment, one edited and the other moved and edited. Whoever
+  meets the other one while saving is the later one, and puts its value on top. If a stored edit of a person is overtaken by a
+  version that was made without knowledge of it, their window gets an undo step that leads back to it.
 - A layer that changes its parent counts it in `moves`. Two keys cannot be written at once, so the new artboard is stored
   first. While both hold the layer, it is shown where the number is higher. If the new artboard cannot be stored, the old one
   keeps the layer on board and is not deleted either.
@@ -191,7 +199,7 @@ runs as a transaction (`DocSync.transact`, `src/app/agentHost.ts`):
 1. The news and the person's unsaved edits are dealt with first. The tool then works on a draft of the newest document.
    Nobody sees the draft.
 2. Its keys are written with `expectedRev`: new content, then the page list, then deletions. If someone else was faster, the
-   newer version is loaded and the same operations run again, up to 8 times.
+   newer version is loaded and the same operations run again. After 8 such losses the call is a conflict.
 3. Artboards that the tool only relied on, and IDs that the caller chose, are checked after writing.
 4. Only then the draft becomes the document, as one undo step, and the caller hears that it was applied.
 
@@ -205,13 +213,15 @@ runs as a transaction (`DocSync.transact`, `src/app/agentHost.ts`):
 
 A conflict is more than a stale `expectedRev`. Operations that fitted what the window showed when the call came, but not
 the newest document, are one. So are operations without `expectedRev` that would replace or delete something someone else
-has changed since then. Unsaved edits of the person count, and so does text that they are still typing in this window.
-Typing in another window is not known here. If an agent stores a new text for the same layer meanwhile, the person's text
-becomes a conflict copy when they finish.
+has changed since then. Unsaved edits of the person count, and so does text that they are still typing in this window. No tool
+takes the layer away in which they type.
+Typing in another window is not known here. If an agent stores a new text for the same layer meanwhile, that is applied, and
+the person's words replace it when they finish. The agent sees the newer revision at its next call.
 
-Two keys cannot be written at once. If a second artboard has changed after the first was stored, the rest of the change
-merges with the newer version. If that is impossible, the first artboard is written back, unless a layer has moved into it.
-Another window may have let go of that layer in its old artboard by then.
+Two keys cannot be written at once. If a second artboard has changed after the first was stored, the operations run again on
+the newer version, with the same IDs for new layers. What is stored already is only written again if they come to something
+else. If they do not fit any more, the first artboard is written back. A layer that has moved into it stays there, but with its
+old count of moves. Another window may have let go of it in its old artboard by then, and would show it nowhere.
 
 `tests/mcp/agents.random.test.ts` lets three agents and two people work on a storage with late, lost and refused answers, and
 checks that every answer was true. `AGENT_SEEDS=2000` looks wider.

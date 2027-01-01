@@ -1,11 +1,12 @@
 import { createDoc } from "../core/pages.ts";
 import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex } from "../core/records.ts";
 import { subtreeIds } from "../core/tree.ts";
+import type { Replaced } from "../core/history.ts";
 import { resolveTokenValue, tokenAttribute, type TokenMap, usedTokens } from "../core/tokens.ts";
 import type { CanvasComment, CanvasDoc, LayerNode } from "../core/types.ts";
 import { knowsMore } from "../core/versions.ts";
 import { withTimeout } from "./conflictCopies.ts";
-import { keepsBoth, type Rebase, rebaseFrame } from "./rebase.ts";
+import { keepMine, keepsBoth, type Rebase, rebaseFrame } from "./rebase.ts";
 import type { CanvasStorage } from "./types.ts";
 
 export interface Slot {
@@ -26,6 +27,8 @@ export interface Entry {
   readonly rev: number;
   /** Puts the unsaved edits of this client on top, instead of replacing them. */
   readonly rebase?: boolean;
+  /** This client has met the version while saving its own. So what it has stored in another artboard meanwhile is the later one. */
+  readonly met?: boolean;
 }
 /** What the document becomes when some stored artboards are put in. Nothing has happened yet. */
 export interface Built {
@@ -35,6 +38,10 @@ export interface Built {
   readonly problem: string | null;
   /** Whether the unsaved edits of each entry with `rebase` fit on top of it, and nothing of either side is missing. */
   readonly whole: boolean;
+  /** The document from before, with its unsaved edits as they go on top of the newer versions. */
+  readonly mine: CanvasDoc;
+  /** What these edits were put on top of. */
+  readonly replaced: Replaced;
 }
 /** Something that cannot be stored now. It is tried again as soon as one of the records it depends on has changed. */
 export interface Refusal {
@@ -176,24 +183,54 @@ export function surveyOf(doc: CanvasDoc, slots: ReadonlyMap<string, Slot>): Surv
   return { doc, homes, guests };
 }
 
-/** The document with these stored artboards in it, and every other artboard without local edits built anew from what is stored. */
-export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Slot>, index: IndexRecord | null, entries: readonly Entry[]): Built {
+const NO_MOVES: ReadonlyMap<string, number> = new Map();
+
+/**
+ * The version that an unsaved artboard and `theirs` both come from. If the answer of a save got lost, others can have built on it
+ * already. What `theirs` has from there was sent by this window.
+ */
+function baseOf(slot: Slot | undefined, theirs: FrameRecord): FrameRecord | null {
+  const sent = (slot?.unclear ?? []).flatMap((value) => parseFrame(value) ?? []).reverse();
+  const base = slot?.record ?? sent[0];
+  if (!base) return null;
+  const landed = Object.keys(theirs.nodes).flatMap((id) => (base.nodes[id] ? [] : sent.find(({ nodes }) => nodes[id])?.nodes[id] ?? []));
+  return landed.length > 0 ? { ...base, nodes: { ...base.nodes, ...Object.fromEntries(landed.map((node) => [node.id, node])) } } : base;
+}
+
+/**
+ * The document with these stored artboards in it, and every other artboard without local edits built anew from what is stored.
+ * `own` are the stored moves of this window.
+ */
+export function composeUpdate(shown: CanvasDoc, current: ReadonlyMap<string, Slot>, index: IndexRecord | null, entries: readonly Entry[], own = NO_MOVES): Built {
   const slots = new Map<string, Slot>([...current].map(([key, slot]) => [key, { ...slot }]));
-  let doc = before;
   let problem: string | null = null;
   let whole = true;
   const taken = new Set<string>();
   const rebased = new Map<string, Rebase>();
-  for (const { key, value, rev, rebase } of entries) {
-    const id = key.slice(FRAME_PREFIX.length);
+  const read = entries.map((entry) => {
+    const record = entry.value === null ? null : parseFrame(entry.value);
+    return { ...entry, id: entry.key.slice(FRAME_PREFIX.length), record: record?.frame.id === entry.key.slice(FRAME_PREFIX.length) ? record : null };
+  });
+  const isOpen = (id: string) => {
+    if (current.get(FRAME_PREFIX + id)?.ref === shown.frames[id]) return false;
+    // The version on screen gives way to the stored one, and its edits with it.
+    return read.some((entry) => entry.id === id && !entry.rebase) ? null : true;
+  };
+  const incoming = read.flatMap(({ record }) => record ?? []);
+  const isMet = (id: string) => read.some((entry) => entry.id === id && (entry.rebase || entry.met));
+  const bases = new Map(read.flatMap(({ key, record, rebase }) => (rebase && record ? [[key, baseOf(current.get(key), record)] as const] : [])));
+  const stored = [...new Set([...current.keys(), ...bases.keys()])].flatMap((key) => bases.get(key) ?? current.get(key)?.record ?? []);
+  const kept = keepMine(shown, surveyOf(shown, current).homes, stored, incoming, isOpen, isMet, own);
+  const before = kept.nodes.size > 0 ? { ...shown, nodes: { ...shown.nodes, ...Object.fromEntries(kept.nodes) } } : shown;
+  let doc = before;
+  for (const { key, id, value, rev, rebase, record } of read) {
     const slot = slots.get(key);
     if (value === null) {
       slots.delete(key);
       doc = dropFrame(doc, id);
       continue;
     }
-    const record = parseFrame(value);
-    if (!record || record.frame.id !== id) {
+    if (!record) {
       problem = "Another writer stored an artboard that cannot be read. Your version is kept on screen";
       if (slot) slot.refused = { why: problem, because: [[key, before.frames[id], (surveyOf(before, current).guests.get(key) ?? []).map((node) => node.id).join()]] };
       continue;
@@ -201,8 +238,9 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
     taken.add(id);
     if (rebase) {
       const moved = (layer: LayerNode) => [...slots].some(([other, { record: there }]) => other !== key && (there?.nodes[layer.id]?.moves ?? 0) > (layer.moves ?? 0));
-      const own = slot?.record && before.frames[id] ? rebaseFrame(before, slot.record, record, moved) : null;
-      if (own) rebased.set(id, own);
+      const base = bases.get(key);
+      const mine = base && before.frames[id] ? rebaseFrame(before, base, record, moved) : null;
+      if (mine) rebased.set(id, mine);
       else whole = false;
     }
     slots.set(key, { rev, value, ref: doc.frames[id] ?? null, record });
@@ -219,13 +257,16 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
     const own = new Set(subtreeIds(doc.nodes, frameId));
     return Object.values(record.nodes).filter((node) => !own.has(node.id) && !skip(node.id, frameId)).map((node) => ({ node, frameId }));
   });
-  const { doc: next, mixed } = composeFrames(doc, records, skip, spares, [...rebased.values()].flatMap(({ locals }) => locals));
+  const { doc: next, mixed, split } = composeFrames(doc, records, skip, spares, [...[...rebased.values()].flatMap(({ locals }) => locals), ...kept.again]);
   const followed = followRemote(before, inIndexOrder(next, index));
   for (const { frame } of records) {
     // Something that was edited here can be carried here with its parent. Nobody has stored that yet, so this artboard has to
     // be saved. The same holds for edits that were put on top.
     slots.get(FRAME_PREFIX + frame.id)!.ref = mixed.has(frame.id) || rebased.has(frame.id) ? null : followed.doc.frames[frame.id];
   }
-  for (const own of rebased.values()) whole &&= keepsBoth(before, followed.doc, own);
-  return { slots, doc: followed.doc, changed: followed.changed, problem, whole };
+  for (const mine of rebased.values()) whole &&= keepsBoth(before, followed.doc, mine, kept.replaced);
+  const wasText = (id: string) => [...current.values()].find(({ record }) => record?.nodes[id])?.record!.nodes[id]!.text;
+  const texts = split.filter(({ id }) => shown.nodes[id]?.text?.trim()).map((item) => ({ ...item, was: wasText(item.id) })).filter(({ id, was }) => shown.nodes[id]!.text !== was);
+  const replaced: Replaced = { nodes: kept.replaced, beaten: kept.beaten, frames: [...rebased.values()].flatMap((mine) => mine.replaced), texts };
+  return { slots, doc: followed.doc, changed: followed.changed, problem, whole, mine: before, replaced };
 }

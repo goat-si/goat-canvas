@@ -4,7 +4,7 @@ Clean-room MIT HTML/CSS visual UI design canvas — runs standalone in any moder
 
 - **Real HTML & CSS artboards.** Every artboard renders inside its own Shadow DOM root and exports cleanly to React + Tailwind or inline-CSS HTML.
 - **People and agents edit together.** Ten typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, screenshot (`1x`/`2x`/`3x`), export code, and comment live with visual pulse feedback.
-- **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create). Edits made at the same time are merged. Only a person's edit that contradicts a newer one is kept under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
+- **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create). Edits made at the same time are merged. Where an agent and a person set the same thing, the person's value stays and undo leads back to the other one. Only if the layer of an unsaved edit was deleted elsewhere, that version is kept under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
 - **Zero network, single-file bundle.** `vite build` inlines all JS/CSS into a single `dist/index.html` (< 2 MiB, well under GOAT's 32 MiB cap) that runs under strict CSP (`default-src 'none'`).
 
 ---
@@ -171,9 +171,9 @@ offer the HTML as selectable text to save yourself.
 
 ## Storage Sync & Conflict Recovery
 
-- **Inside GOAT:** Uses `window.goat.storage` with `getWithRev`, `onChange`, and optimistic `set(key, value, { expectedRev, keepConflict: false })` (including `expectedRev: 0` on first create). On HTTP 409 conflicts, both versions are merged. Canvas itself writes `conflict/<key>/<ms>` if a person's edit cannot be merged.
+- **Inside GOAT:** Uses `window.goat.storage` with `getWithRev`, `onChange`, and optimistic `set(key, value, { expectedRev, keepConflict: false })` (including `expectedRev: 0` on first create). On HTTP 409 conflicts, both versions are merged. Canvas itself writes `conflict/<key>/<ms>` if the place of a person's edit is gone.
 - **Standalone browser:** Uses IndexedDB with identical revision rules and cross-tab `BroadcastChannel` sync (falling back to in-memory storage inside restricted sandboxes).
-- **Recover text edits.** If a layer changes while you type, committing stores your draft as a conflict copy.
+- **Text edits.** Changes of others do not close or change an open text editor. Your words replace what others have set meanwhile. If the layer was deleted, committing stores your draft as a conflict copy.
   Restore it beside the current artboard or discard it. Saved copies are available after reloading. Storage retains
   the latest 20 copies. If a draft cannot be saved, copy its text or retry before closing the tab.
 - **Conflict & offline helpers (`src/storage/conflicts.ts`):** Provides `listConflictCopies`, `restoreConflictCopy` (non-destructive side-by-side or replace mode), `dismissConflictCopy`, and a bounded key-coalescing `OfflineWriteQueue` for replaying queued offline writes safely.

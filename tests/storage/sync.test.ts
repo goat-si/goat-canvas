@@ -6,6 +6,7 @@ import { addPage, createDoc, deletePage, renamePage } from "../../src/core/pages
 import { serializeFrame } from "../../src/core/records.ts";
 import { resolveStyleTokens, resolveTokenValue } from "../../src/core/tokens.ts";
 import type { CanvasDoc, LayerPatchOp } from "../../src/core/types.ts";
+import { read } from "../../src/core/versions.ts";
 import { goatStorage } from "../../src/storage/goat.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { type ConflictNotice, DocSync, type SaveStatus } from "../../src/storage/sync.ts";
@@ -17,15 +18,18 @@ class Client {
   adopted: string[][] = [];
   conflicts: ConflictNotice[] = [];
   statuses: SaveStatus[] = [];
+  /** Values of others that an edit of this client came before. */
+  replaced: unknown[] = [];
   readonly sync: DocSync;
   readonly storage: CanvasStorage;
   constructor(cells: MemoryCells, name: string, change: (storage: CanvasStorage) => CanvasStorage = (storage) => storage) {
     this.storage = change(memoryStorage(cells, name));
     this.sync = new DocSync(this.storage, {
       getDoc: () => this.doc,
-      adopt: (doc, changed) => {
+      adopt: (doc, changed, replaced) => {
         this.doc = doc;
         this.adopted.push([...changed]);
+        for (const { theirs, fields } of replaced?.nodes ?? []) this.replaced.push(...fields.map((field) => read(theirs, field)));
       },
       onStatus: (status) => this.statuses.push(status),
       onConflict: (notice) => this.conflicts.push(notice),
@@ -45,6 +49,7 @@ class Client {
 }
 
 const text = (id: string, value: string): LayerPatchOp => ({ op: "update_text", nodeId: id, text: value });
+const note: LayerPatchOp = { op: "insert", parentId: "side", node: { id: "note", tag: "p", text: "Note" } };
 const settle = () => vi.advanceTimersByTimeAsync(400);
 const copies = (cells: MemoryCells) => [...cells.cells].filter(([key, cell]) => key.startsWith("conflict/") && cell.value !== null);
 
@@ -221,15 +226,15 @@ describe("DocSync", () => {
     const cells = new MemoryCells();
     const writer = await new Client(cells, "writer").open(withBrand(sampleDoc(), "brand"));
     const other = await new Client(cells, "other").open();
-    writer.doc = apply(withBrand(writer.doc, "ink"), [text("title", "Mine")]);
-    other.edit([text("title", "Theirs")]);
+    writer.doc = apply(withBrand(writer.doc, "ink"), [text("a", "Mine")]);
+    other.edit([{ op: "delete", nodeId: "row" }]);
     await other.sync.flush();
     await writer.sync.flush();
     await settle();
     expect(writer.conflicts[0]?.frameId).toBe("hero");
     const fresh = await new Client(cells, "fresh").open();
     for (const client of [writer, other, fresh]) {
-      expect(client.doc.nodes.title!.text).toBe("Theirs");
+      expect(client.doc.nodes.row).toBeUndefined();
       expect(resolveStyleTokens(client.doc.nodes.title!.styles, client.doc.tokens).color).toBe("#165abc");
       expect(resolveStyleTokens(client.doc.nodes.side!.styles, client.doc.tokens)["background-color"]).toBe("#165abc");
     }
@@ -315,17 +320,16 @@ describe("DocSync", () => {
     expect(copies(cells)).toEqual([]);
   });
 
-  it("keeps the local version as a conflict copy and takes the remote one", async () => {
+  it("keeps the local version as a conflict copy and takes the remote one if the edited layer was deleted there", async () => {
     const cells = new MemoryCells();
     const one = await new Client(cells, "one").open(sampleDoc());
     const two = await new Client(cells, "two").open();
     two.edit([text("title", "Mine")]);
-    one.edit([text("title", "Theirs")]);
+    one.edit([{ op: "delete", nodeId: "title" }]);
     await one.sync.flush();
     await settle();
     await settle();
-    expect(two.doc.nodes.title!.text).toBe("Theirs");
-    expect(one.doc.nodes.title!.text).toBe("Theirs");
+    expect([one.doc.nodes.title, two.doc.nodes.title]).toEqual([undefined, undefined]);
     expect(copies(cells)).toHaveLength(1);
     const [key, cell] = copies(cells)[0]!;
     expect(key).toMatch(/^conflict\/canvas\/frame\/hero\/\d+$/);
@@ -337,10 +341,10 @@ describe("DocSync", () => {
 
   it("does not lose a layer that moved between artboards when the target is in conflict", async () => {
     const cells = new MemoryCells();
-    const one = await new Client(cells, "one").open(sampleDoc());
+    const one = await new Client(cells, "one").open(apply(sampleDoc(), [note]));
     const two = await new Client(cells, "two").open();
-    two.edit([{ op: "move", nodeId: "title", parentId: "side" }, { op: "rename", nodeId: "side", name: "Mine" }]);
-    one.edit([{ op: "insert", parentId: "side", node: { id: "remote", tag: "p", text: "R" } }, { op: "rename", nodeId: "side", name: "Theirs" }]);
+    two.edit([{ op: "move", nodeId: "title", parentId: "side" }, text("note", "Mine")]);
+    one.edit([{ op: "insert", parentId: "side", node: { id: "remote", tag: "p", text: "R" } }, { op: "delete", nodeId: "note" }]);
     await one.sync.flush();
     for (let i = 0; i < 4; i += 1) await settle();
     for (const { doc } of [one, two, await new Client(cells, "three").open()]) {
@@ -553,10 +557,10 @@ describe("DocSync", () => {
 
   it("offers every artboard that a conflict set aside", async () => {
     const cells = new MemoryCells();
-    const one = await new Client(cells, "one").open(sampleDoc());
+    const one = await new Client(cells, "one").open(apply(sampleDoc(), [note]));
     const two = await new Client(cells, "two").open();
-    two.edit([text("a", "Mine too"), { op: "move", nodeId: "title", parentId: "side" }, { op: "rename", nodeId: "side", name: "Mine" }]);
-    one.edit([{ op: "rename", nodeId: "side", name: "Theirs" }]);
+    two.edit([text("a", "Mine too"), { op: "move", nodeId: "title", parentId: "side" }, text("note", "Mine")]);
+    one.edit([{ op: "delete", nodeId: "note" }]);
     await one.sync.flush();
     for (let i = 0; i < 4; i += 1) await settle();
     expect(two.conflicts.map((notice) => notice.frameId).sort()).toEqual(["hero", "side"]);
@@ -649,24 +653,24 @@ describe("DocSync", () => {
   it("writes no copies in a loop when a conflict cannot be set aside, and settles it once it can", async () => {
     const cells = new MemoryCells();
     const log: string[] = [];
-    const one = await new Client(cells, "one").open(sampleDoc());
+    const one = await new Client(cells, "one").open(apply(sampleDoc(), [note]));
     const two = await new Client(cells, "two", sized(3000, log)).open();
     two.edit([text("a", "x".repeat(4000))]);
     await settle();
     log.length = 0;
-    two.edit([{ op: "move", nodeId: "title", parentId: "side" }, { op: "rename", nodeId: "side", name: "Mine" }, { op: "insert", parentId: "page-1", node: { id: "later", tag: "div" } }]);
-    one.edit([{ op: "rename", nodeId: "side", name: "Theirs" }]);
+    two.edit([{ op: "move", nodeId: "title", parentId: "side" }, text("note", "Mine"), { op: "insert", parentId: "page-1", node: { id: "later", tag: "div" } }]);
+    one.edit([{ op: "delete", nodeId: "note" }]);
     await one.sync.flush();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(log.filter((key) => key.startsWith("conflict/"))).toEqual([]);
     expect(cells.cells.get("canvas/frame/later")?.value).toBeTruthy();
     expect(two.statuses.at(-1)).toMatchObject({ state: "error", detail: expect.stringContaining("too large") });
-    expect(two.statuses.at(-1)!.detail).toContain('"Mine" was also changed somewhere else');
+    expect(two.statuses.at(-1)!.detail).toContain('"Side" was also changed somewhere else');
     expect(two.doc.nodes.title!.parentId).toBe("side");
     two.edit([text("a", "short again")]);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(two.conflicts.map((notice) => notice.frameId).sort()).toEqual(["hero", "side"]);
-    expect(two.doc.nodes.side!.name).toBe("Theirs");
+    expect(two.doc.nodes.note).toBeUndefined();
     expect(two.statuses.at(-1)).toEqual({ state: "saved" });
   });
 
@@ -683,12 +687,12 @@ describe("DocSync", () => {
       },
     })).open();
     two.edit([text("title", "Mine")]);
-    one.edit([text("title", "Theirs")]);
+    one.edit([{ op: "delete", nodeId: "title" }]);
     await one.sync.flush();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(copies(cells)).toHaveLength(1);
     expect(two.conflicts).toHaveLength(1);
-    expect(two.doc.nodes.title!.text).toBe("Theirs");
+    expect(two.doc.nodes.title).toBeUndefined();
   });
 
   it("never writes from a client that only watches, also while layers pass through several artboards", async () => {
@@ -796,7 +800,7 @@ describe("DocSync", () => {
     }
   });
 
-  it("keeps both versions when two people change the same text while its group moves", async () => {
+  it("shows the later of two texts while their group moves, and tells its window what was there before", async () => {
     for (const oneFirst of [true, false]) {
       const cells = new MemoryCells();
       const one = await new Client(cells, "one").open(sampleDoc());
@@ -811,8 +815,8 @@ describe("DocSync", () => {
       expect(["From one", "From two"]).toContain(shown);
       for (const doc of docs) expect(doc.nodes.a!.text).toBe(shown);
       const other = shown === "From one" ? "From two" : "From one";
-      expect(copies(cells).some(([, cell]) => cell.value!.includes(other)), `${other} is in a conflict copy`).toBe(true);
-      expect(one.conflicts.length + two.conflicts.length).toBeGreaterThan(0);
+      expect((shown === "From one" ? one : two).replaced).toContain(other);
+      expect(copies(cells)).toEqual([]);
     }
   });
 
@@ -875,7 +879,7 @@ describe("DocSync", () => {
     expect([fresh.doc.nodes.a!.text, ...copies(cells).map(([, cell]) => cell.value)].join()).toContain("short");
   });
 
-  it("does not take many quick edits by someone who saw mine for a conflict, and still keeps mine if they did not", async () => {
+  it("tells someone whose many quick edits came before mine about it, unless they saw mine", async () => {
     for (const saw of [true, false]) {
       const cells = new MemoryCells();
       const one = await new Client(cells, "one").open(sampleDoc());
@@ -893,8 +897,9 @@ describe("DocSync", () => {
       await change(two, 25, "two");
       for (let i = 0; i < 6; i += 1) await settle();
       expect(one.doc.nodes.a!.styles.left, `saw: ${saw}`).toBe(two.doc.nodes.a!.styles.left);
-      expect(one.conflicts.length, `saw: ${saw}`).toBe(saw ? 0 : 1);
-      if (!saw) expect(copies(cells).some(([, cell]) => cell.value!.includes("100px"))).toBe(true);
+      expect(two.doc.nodes.a!.styles.left).toBe("24px");
+      expect(two.replaced, `saw: ${saw}`).toEqual(saw ? [] : ["100px"]);
+      expect(copies(cells)).toEqual([]);
     }
   });
 });

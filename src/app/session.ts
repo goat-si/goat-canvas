@@ -24,7 +24,8 @@ export class Session {
     const storage = await selectStorage();
     const sync = new DocSync(storage, {
       getDoc: () => editor.state.doc,
-      adopt: (doc, changed) => editor.adopt(doc, changed),
+      adopt: (doc, changed, replaced) => editor.adopt(doc, changed, replaced),
+      typingGuard: () => editor.typingGuard(),
       onStatus: (status) => editor.set({ status }),
       onConflict: (notice) => editor.addConflict(notice),
     });

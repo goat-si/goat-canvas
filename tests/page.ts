@@ -23,7 +23,7 @@ export async function openPage(cells: MemoryCells, name: string, change: (storag
   // Shared by all pages of a test, as IndexedDB and GOAT's storage are.
   const storage = change({ ...memoryStorage(cells, name), kind: "indexeddb" });
   const sync = new DocSync(storage, {
-    getDoc: () => editor.state.doc, adopt: (doc, changed) => editor.adopt(doc, changed),
+    getDoc: () => editor.state.doc, adopt: (doc, changed, replaced) => editor.adopt(doc, changed, replaced), typingGuard: () => editor.typingGuard(),
     onStatus: (status) => editor.set({ status }), onConflict: (notice) => editor.addConflict(notice),
   });
   const { doc, empty } = await finish(sync.load());
@@ -40,6 +40,22 @@ export async function openPage(cells: MemoryCells, name: string, change: (storag
     (error) => ({ ok: false, code: error instanceof ToolError ? error.code : "crashed", message: String(error.message), details: error.details }),
   );
   return { editor, sync, storage, call, patch: (ops: readonly unknown[], expectedRev?: unknown) => call("patch_layers", { ops, ...(expectedRev === undefined ? {} : { expectedRev }) }) };
+}
+
+/** An open text editor, as the canvas and the inspector have one. */
+export function typeInto({ editor }: Page, id: string) {
+  const start = editor.state.doc;
+  const before = start.nodes[id]!.text ?? "";
+  let words = before;
+  editor.startTyping({ id, before, now: () => words });
+  return {
+    id,
+    write: (next: string) => void (words = next),
+    finish() {
+      editor.stopTyping();
+      editor.commitText(start, id, words);
+    },
+  };
 }
 
 /** Lets the fake clock run until `work` is done. */

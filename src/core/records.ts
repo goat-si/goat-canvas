@@ -1,5 +1,5 @@
 import { isProjectedRevision, nextFrameRevision } from "./frameRevision.ts";
-import { MAX_MESSAGES } from "./comments.ts";
+import { MAX_STORED_MESSAGES } from "./comments.ts";
 import { createDoc } from "./pages.ts";
 import { checkedRoles, parseLinks, reconcileComponents } from "./components.ts";
 import { isId } from "./ids.ts";
@@ -154,7 +154,7 @@ const LAST_DATE = 8.64e15;
 export function parseComment(text: string): CanvasComment | null {
   const raw = parse(text)?.comment;
   if (!isObject(raw) || !isId(raw.id) || !isId(raw.pageId) || !Array.isArray(raw.messages)) return null;
-  const messages = raw.messages.filter((item): item is Raw => isObject(item) && isId(item.id) && typeof item.body === "string").slice(0, MAX_MESSAGES).map((item) => ({
+  const messages = raw.messages.filter((item): item is Raw => isObject(item) && isId(item.id) && typeof item.body === "string").slice(0, MAX_STORED_MESSAGES).map((item) => ({
     id: item.id as string, author: cleanName(typeof item.author === "string" ? item.author : "") || "Unknown", body: cleanText(item.body as string).slice(0, 4000), at: Math.min(LAST_DATE, Math.max(0, number(item.at, 0))),
   }));
   if (messages.length === 0) return null;
@@ -167,12 +167,12 @@ export function parseComment(text: string): CanvasComment | null {
 /**
  * For layers moving between two records, higher moves wins, then smaller artboard ID. Merge each field by edit version.
  * Spares supply layers from records with local edits. Locals are layers of an artboard in `records` that hold unsaved edits.
- * Mixed frames contain local edits that still need saving.
+ * Mixed frames contain local edits that still need saving. `split` lists the text that became a layer, with the layer it was in.
  */
 export function composeFrames(
   doc: CanvasDoc, records: readonly FrameRecord[], skip: (layer: string, frameId: string) => boolean = () => false,
   spares: readonly { readonly node: LayerNode; readonly frameId: string }[] = [], locals: typeof spares = [],
-): { doc: CanvasDoc; mixed: ReadonlySet<string> } {
+): { doc: CanvasDoc; mixed: ReadonlySet<string>; split: readonly { readonly id: string; readonly child: string }[] } {
   const placed = new Set(records.map(({ frame }) => frame.id));
   const nodes: Record<string, LayerNode> = {};
   const origin = new Map<string, string>();
@@ -210,12 +210,14 @@ export function composeFrames(
   const sorted = Object.fromEntries(Object.keys(nodes).sort().map((id) => [id, nodes[id]!]));
   const repaired = repairTree({ ...doc, nodes: sorted, frames });
   const whole = { ...repaired, nodes: { ...repaired.nodes } };
+  const split: { id: string; child: string }[] = [];
   for (const id of Object.keys(whole.nodes)) {
     if (whole.nodes[id]!.text === undefined || whole.nodes[id]!.children.length === 0) continue;
     const { node, child } = splitText(whole.nodes[id]!, (wanted) => whole.nodes[wanted]);
     whole.nodes[id] = node;
     if (!child) continue;
     whole.nodes[child.id] = child;
+    split.push({ id, child: child.id });
     origin.set(child.id, origin.get(id)!);
     if (shown.has(id)) shown.add(child.id);
   }
@@ -228,7 +230,7 @@ export function composeFrames(
       if (origin.get(layer) !== id) carried[layer] = { ...whole.nodes[layer]!, moves: (whole.nodes[layer]!.moves ?? 0) + 1 };
     }
   }
-  return { doc: reconcileComponents({ ...whole, nodes: { ...whole.nodes, ...carried } }), mixed };
+  return { doc: reconcileComponents({ ...whole, nodes: { ...whole.nodes, ...carried } }), mixed, split };
 }
 
 /**

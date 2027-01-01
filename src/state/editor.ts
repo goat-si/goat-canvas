@@ -1,12 +1,12 @@
 import type { PaletteId } from "../styles/goat2Palettes.ts";
 import { readTheme, type Theme } from "../app/preferences.ts";
 import { addComment, type CommentAnchor, deleteComment, replyToComment, resolveComment } from "../core/comments.ts";
-import { diffDocs, EMPTY_HISTORY, type History, type HistoryEntry, record, step } from "../core/history.ts";
+import { diffDocs, EMPTY_HISTORY, type History, type HistoryEntry, rebaseHistory, record, type Replaced, step } from "../core/history.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../core/pages.ts";
 import { applyLayerPatches, PatchError, settle } from "../core/patch.ts";
 import { dismissConflictCopy, listConflictCopies, restoreConflictCopy } from "../storage/conflicts.ts";
 import { withTimeout } from "../storage/conflictCopies.ts";
-import { drawingRoot, isLocked, rootIdOf, shallowEqual } from "../core/tree.ts";
+import { drawingRoot, losesPlace, rootIdOf, shallowEqual } from "../core/tree.ts";
 import { checkTokenLimit, sanitizeTokens, type TokenMap } from "../core/tokens.ts";
 import type { CanvasDoc, LayerNode, LayerPatchOp, PatchResult } from "../core/types.ts";
 import type { WheelMode } from "../renderer/camera.ts";
@@ -60,6 +60,8 @@ export interface EditorState {
   readonly pageId: string;
   readonly selection: readonly string[];
   readonly editingId: string | null;
+  /** The layer whose text is open, on the canvas or in the inspector. */
+  readonly typingId: string | null;
   readonly tool: Tool;
   readonly history: History;
   readonly status: SaveStatus;
@@ -108,7 +110,7 @@ export class Editor {
   constructor(doc: CanvasDoc = createDoc()) {
     const wide = typeof innerWidth === "number" ? innerWidth : 1440;
     this.state = {
-      phase: { name: "loading" }, doc, pageId: doc.pages[0]!.id, selection: [], editingId: null, tool: "select", history: EMPTY_HISTORY, status: { state: "saved" }, storage: null,
+      phase: { name: "loading" }, doc, pageId: doc.pages[0]!.id, selection: [], editingId: null, typingId: null, tool: "select", history: EMPTY_HISTORY, status: { state: "saved" }, storage: null,
       drafts: [], conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= NARROW, wheelMode: "auto", dotGrid: false,
       palette: "stock", theme: typeof document === "undefined" ? "system" : readTheme(), dialog: null, modal: null, outside: null,
     };
@@ -148,8 +150,8 @@ export class Editor {
     this.setDoc(doc, "remote", { pageId: doc.pages[0]!.id, selection: [], history: EMPTY_HISTORY, phase: { name: "ready" } });
   }
 
-  adopt(doc: CanvasDoc, changed: readonly string[]): void {
-    this.setDoc(doc, "remote");
+  adopt(doc: CanvasDoc, changed: readonly string[], replaced?: Replaced): void {
+    this.setDoc(doc, "remote", replaced ? { history: rebaseHistory(this.state.history, replaced, doc) } : {});
     if (changed.length === 0) return;
     this.onPulse(changed);
     this.set({ outside: { source: "remote", ids: changed } });
@@ -184,9 +186,25 @@ export class Editor {
     this.set({ outside: { source: "agent", ids } });
   }
 
+  startTyping(typing: Typing): void {
+    this.typing = typing;
+    this.set({ typingId: typing.id });
+  }
+  /** Call it before the words go into the document. Changes that had to wait come in right after them. */
+  stopTyping(): void {
+    if (!this.typing) return;
+    this.typing = null;
+    this.set({ typingId: null });
+    this.sync?.resume();
+  }
   /** The layer whose text a person has changed but not finished yet. */
   typedLayer(): string | null {
     return this.typing && this.typing.now() !== this.typing.before ? this.typing.id : null;
+  }
+  /** Tells whether a document would take the place away in which a person is typing. null if nobody is typing. */
+  typingGuard(): ((next: CanvasDoc) => boolean) | null {
+    const { typing, state: { doc } } = this;
+    return typing && ((next) => losesPlace(doc, next, typing.id));
   }
 
   /** Commits token and layer changes as one immutable, undoable transaction. */
@@ -354,14 +372,14 @@ export class Editor {
   addConflict(notice: ConflictNotice): void {
     this.set({ conflicts: [...this.state.conflicts.filter((item) => item.copyKey !== notice.copyKey), notice] });
   }
+  /**
+   * Puts the finished words into the document. They replace what others have set meanwhile, and undo leads back to that. Only if
+   * the layer is gone or holds other layers now, the words are kept in a copy of the artboard.
+   */
   commitText(start: CanvasDoc, id: string, text: string): void {
-    const before = start.nodes[id]!;
     const current = this.state.doc.nodes[id];
-    if (before.text === text || current?.text === text) return;
-    if (current && current.text === before.text && current.edits?.text === before.edits?.text && !isLocked(this.state.doc, id)) {
-      this.edit([{ op: "update_text", nodeId: id, text }], "Edit text");
-      return;
-    }
+    if (start.nodes[id]!.text === text || current?.text === text) return;
+    if (current?.text !== undefined && current.children.length === 0 && this.edit([{ op: "update_text", nodeId: id, text }], "Edit text")) return;
     void this.saveDraft({ doc: start, id, text, ticket: {} });
   }
 
@@ -392,7 +410,7 @@ export class Editor {
     }
   }
 
-  async resolveConflict({ copyKey, copyRev }: ConflictNotice, action: "restore" | "discard"): Promise<void> {
+  async resolveConflict({ copyKey }: ConflictNotice, action: "restore" | "discard"): Promise<void> {
     const sync = this.sync;
     if (!sync || this.recovering.has(copyKey) || !this.state.conflicts.some((item) => item.copyKey === copyKey)) return;
     this.recovering.add(copyKey);
@@ -405,7 +423,8 @@ export class Editor {
         this.changePages(doc, "Restore version", { pageId: doc.frames[frameId]!.pageId, selection: [frameId] });
         await sync.finishRestore(result);
       } else {
-        await withTimeout(dismissConflictCopy(sync.storage, copyKey, copyRev));
+        // What a copy holds never changes, so an old revision of it says nothing.
+        await withTimeout(dismissConflictCopy(sync.storage, copyKey));
       }
       this.set({ conflicts: this.state.conflicts.filter((item) => item.copyKey !== copyKey) });
     } catch (error) {

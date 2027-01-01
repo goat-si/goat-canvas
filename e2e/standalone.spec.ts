@@ -23,7 +23,7 @@ test("shows an edit from another tab without a reload and points it out", async 
   await expect(page.getByTestId("pulse")).toHaveCount(0, { timeout: 4000 });
 });
 
-test("keeps both versions when two people type into the same layer at once", async ({ page, context }) => {
+test("shows the later text when two people type into the same layer at once, and undo leads to the other one", async ({ page, context }) => {
   await open(page);
   const other = await context.newPage();
   await open(other);
@@ -33,17 +33,16 @@ test("keeps both versions when two people type into the same layer at once", asy
     await layer(tab, button.id).fill(text);
   }
   await Promise.all([page, other].map((tab) => layer(tab, button.id).press("Enter")));
-  const loser = await Promise.race([page, other].map(async (tab) => {
-    await tab.getByTestId("conflict").waitFor();
-    return tab;
-  }));
-  await loser.getByRole("button", { name: "Put mine next to it" }).click();
-  await expect(loser.locator(".artboard-label", { hasText: "Pricing card (your version)" })).toBeVisible();
-  await saved(loser);
-  const { frames } = await tool(page, "list_frames");
-  expect(frames).toHaveLength(4);
-  const texts = await tool(page, "find_layers", { query: "From", tag: "button" });
-  expect(texts.layers.map((item: { text: string }) => item.text).sort()).toEqual(["From one", "From two"]);
+  await Promise.all([page, other].map(saved));
+  const text = (tab: typeof page) => layer(tab, button.id).innerText();
+  await expect.poll(async () => (await text(page)) === (await text(other))).toBe(true);
+  const shown = await text(page);
+  expect(["From one", "From two"]).toContain(shown);
+  for (const tab of [page, other]) await expect(tab.getByTestId("conflict")).toHaveCount(0);
+  const [later, before] = shown === "From one" ? [page, "From two"] : [other, "From one"];
+  await later.bringToFront();
+  await later.keyboard.press("ControlOrMeta+z");
+  for (const tab of [page, other]) await expect(layer(tab, button.id)).toHaveText(before);
 });
 
 test("switches between light, dark and system, and remembers the choice", async ({ page }) => {

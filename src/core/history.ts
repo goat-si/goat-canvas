@@ -1,6 +1,6 @@
 import { settle } from "./patch.ts";
 import { detachInstance, insideMaster, instanceRoot, localEdit, reconcileComponents } from "./components.ts";
-import { applyOverrides, changedFields, withOverrides } from "./versions.ts";
+import { applyOverrides, changedFields, joinLists, read, same, withOverrides, write } from "./versions.ts";
 import { sameList, sameNode, shallowEqual, subtreeIds } from "./tree.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 import type { TokenMap } from "./tokens.ts";
@@ -56,7 +56,7 @@ function mergeFields<T extends object>(to: T, from: T, current: T, nested: reado
     if ((key === "linkToArtboardId" || key === "transition") &&
       (c.linkToArtboardId !== b.linkToArtboardId || c.transition !== b.transition)) value = c[key];
     else if (nested.includes(key)) value = mergeFields(a[key] as object, b[key] as object, c[key] as object);
-    else if (key === "children") value = sameList(c[key] as string[], b[key] as string[]) ? a[key] : c[key];
+    else if (key === "children") value = sameList(c[key] as string[], b[key] as string[]) ? a[key] : joinLists(b[key] as string[], a[key] as string[], c[key] as string[]);
     else value = Object.is(c[key], b[key]) ? a[key] : c[key];
     if (value !== undefined) next[key] = value;
   }
@@ -240,6 +240,103 @@ const LIMIT = 200;
 
 export function record(history: History, entry: HistoryEntry | null): History {
   return entry ? { past: [...history.past, entry].slice(-LIMIT), future: [] } : history;
+}
+
+/** What the unsaved edits of this window were put on top of, where someone else had set the same. */
+export interface Replaced {
+  /** `was` is the version both sides started from. The place of a layer counts as the field `parentId`. */
+  readonly nodes: readonly { readonly was: LayerNode; readonly theirs: LayerNode; readonly fields: readonly string[] }[];
+  readonly frames: readonly { readonly was: ArtboardFrame; readonly theirs: ArtboardFrame; readonly fields: readonly (keyof ArtboardFrame)[] }[];
+  /** Stored edits of this window that were overtaken by a version made without knowledge of them. Undo leads back to `mine`. */
+  readonly beaten: readonly { readonly mine: LayerNode; readonly fields: readonly string[] }[];
+  /** Text that became the layer `child`, because someone else has put layers into the one it was typed into. */
+  readonly texts: readonly { readonly id: string; readonly child: string; readonly was: string | undefined }[];
+}
+
+const fieldOf = (node: LayerNode, field: string) => (field === "parentId" ? node.parentId ?? undefined : read(node, field));
+const withField = (node: LayerNode, field: string, from: LayerNode): LayerNode => (field === "parentId" ? { ...node, parentId: from.parentId } : write(node, field, read(from, field)));
+
+/**
+ * The steps of a person after their unsaved edits were put on top of what others have stored. The first of these edits now
+ * starts from the value of the others, so undo leads back to it. Where no step made the edit, the last step gets there.
+ */
+export function rebaseHistory(history: History, { nodes, frames, beaten, texts }: Replaced, doc: CanvasDoc): History {
+  if (nodes.length + frames.length + beaten.length + texts.length === 0) return history;
+  const past = [...history.past];
+  const rewritten = new Set<HistoryEntry>();
+  const rewrite = (i: number, change: Partial<HistoryEntry>) => {
+    past[i] = { ...past[i]!, ...change };
+    rewritten.add(past[i]!);
+  };
+  const change = (i: number, id: string, pair: Pair<LayerNode>) => rewrite(i, { nodes: new Map(past[i]!.nodes).set(id, pair) });
+  /** The step that led away from `was`, going back from what is shown now. */
+  const origin = <T, V>(pairOf: (entry: HistoryEntry) => Pair<T> | undefined, valueOf: (item: T) => V, equal: (a: V, b: V) => boolean, now: T, was: T): number => {
+    let value = valueOf(now);
+    for (let i = past.length - 1; i >= 0; i -= 1) {
+      const pair = pairOf(past[i]!);
+      if (!pair) continue;
+      const [before, after] = pair;
+      if (!before || !after) return -1;
+      if (equal(valueOf(before), valueOf(after))) continue;
+      if (!equal(valueOf(after), value)) return -1;
+      value = valueOf(before);
+      if (equal(value, valueOf(was))) return i;
+    }
+    return -1;
+  };
+  const otherNodes = new Map<string, Pair<LayerNode>>();
+  for (const { was, theirs, fields } of nodes) {
+    const now = doc.nodes[was.id];
+    if (!now) continue;
+    for (const field of fields) {
+      const i = origin((entry) => entry.nodes.get(was.id), (node) => fieldOf(node, field), same, now, was);
+      if (i >= 0) {
+        const [before, after] = past[i]!.nodes.get(was.id)!;
+        change(i, was.id, [withField(before!, field, theirs), after]);
+      } else otherNodes.set(was.id, [withField(otherNodes.get(was.id)?.[0] ?? now, field, theirs), now]);
+    }
+  }
+  for (const { mine, fields } of beaten) {
+    const now = doc.nodes[mine.id];
+    const before = now && fields.reduce((node, field) => withField(node, field, mine), otherNodes.get(mine.id)?.[0] ?? now);
+    if (now && before && !sameNode(before, now)) otherNodes.set(mine.id, [before, now]);
+  }
+  const otherFrames = new Map<string, Pair<ArtboardFrame>>();
+  for (const { was, theirs, fields } of frames) {
+    const now = doc.frames[was.id];
+    if (!now) continue;
+    for (const field of fields) {
+      const i = origin((entry) => entry.frames.get(was.id), (frame) => frame[field], Object.is, now, was);
+      if (i >= 0) {
+        const [before, after] = past[i]!.frames.get(was.id)!;
+        rewrite(i, { frames: new Map(past[i]!.frames).set(was.id, [{ ...before!, [field]: theirs[field] }, after]) });
+      } else otherFrames.set(was.id, [{ ...(otherFrames.get(was.id)?.[0] ?? now), [field]: theirs[field] }, now]);
+    }
+  }
+  for (const { id, child, was } of texts) {
+    const layer = doc.nodes[child];
+    let value = layer?.text;
+    for (let i = past.length - 1; layer && i >= 0; i -= 1) {
+      const pair = past[i]!.nodes.get(id);
+      if (!pair) continue;
+      const [before, after] = pair;
+      if (!before || !after) break;
+      if (before.text === after.text) continue;
+      if (after.text !== value) break;
+      value = before.text;
+      const first = value === was || !value?.trim();
+      const split = ({ text: _text, ...node }: LayerNode, inside: boolean): LayerNode => ({ ...node, children: inside ? [child, ...node.children] : node.children });
+      change(i, id, [split(before, !first), split(after, true)]);
+      change(i, child, [first ? undefined : { ...layer, text: value }, { ...layer, text: after.text }]);
+      if (first) break;
+    }
+  }
+  past.push({ label: "Edit made elsewhere", nodes: otherNodes, frames: otherFrames, pages: null, tokens: null });
+  rewritten.add(past.at(-1)!);
+  // Where the others have set the same value, nothing is left to undo.
+  const differs = <T>(pairs: ReadonlyMap<string, Pair<T>>, equal: (a: T, b: T) => boolean) => [...pairs.values()].some(([a, b]) => !a || !b || !equal(a, b));
+  const counts = (entry: HistoryEntry) => !rewritten.has(entry) || entry.pages !== null || entry.tokens !== null || differs(entry.nodes, sameNode) || differs(entry.frames, samePlace);
+  return { past: past.filter(counts).slice(-LIMIT), future: history.future };
 }
 
 export type StepResult = { readonly history: History; readonly label: string; readonly result: ReplayResult } | null;

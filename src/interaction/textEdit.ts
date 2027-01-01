@@ -1,13 +1,14 @@
 import { isImeKey } from "./ime.ts";
-import { isLocked } from "../core/tree.ts";
+import { isLocked, rootIdOf } from "../core/tree.ts";
 import { isVoidTag } from "../core/sanitizer.ts";
 import type { CanvasDoc } from "../core/types.ts";
 import type { CanvasView } from "./canvasView.ts";
 
-export function canEditText(doc: CanvasDoc, id: string): boolean {
+function holdsText(doc: CanvasDoc, id: string): boolean {
   const node = doc.nodes[id];
-  return Boolean(node && !doc.frames[id] && node.children.length === 0 && node.text !== undefined && !isVoidTag(node.tag) && node.tag !== "svg" && node.tag !== "textarea" && !isLocked(doc, id));
+  return Boolean(node && !doc.frames[id] && node.children.length === 0 && node.text !== undefined && !isVoidTag(node.tag) && node.tag !== "svg" && node.tag !== "textarea");
 }
+export const canEditText = (doc: CanvasDoc, id: string): boolean => holdsText(doc, id) && !isLocked(doc, id);
 
 /** Lets a person type straight into a text layer. Enter or a click elsewhere keeps the text, Escape takes it back. */
 export class TextEditor {
@@ -20,6 +21,10 @@ export class TextEditor {
 
   get active(): boolean {
     return this.stop !== null;
+  }
+  /** Whether the person can go on typing. Someone else can lock the layer meanwhile. That does not end what was begun. */
+  canStay(doc: CanvasDoc, id: string): boolean {
+    return holdsText(doc, id) && rootIdOf(doc, id) === this.view.stage.rendererFor(id)?.frameId;
   }
   finish(commit = true): void {
     this.stop?.(commit);
@@ -64,11 +69,11 @@ export class TextEditor {
     element.addEventListener("blur", onBlur);
     element.addEventListener("input", overlay.invalidate);
     const typed = () => element.innerText.replace(/\n$/, "");
-    editor.typing = { id, before, now: typed };
+    editor.startTyping({ id, before, now: typed });
     this.stop = (commit) => {
       this.stop = null;
       const text = typed();
-      editor.typing = null;
+      editor.stopTyping();
       element.removeEventListener("keydown", onKey);
       element.removeEventListener("keyup", onKeyUp);
       element.removeEventListener("blur", onBlur);

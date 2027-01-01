@@ -82,6 +82,7 @@ export function useBench(): Bench | null {
   const { editor, view } = useApp();
   const doc = useEditor((state) => state.doc);
   const selection = useEditor((state) => state.selection);
+  const typingId = useEditor((state) => state.typingId);
   const nodes = useMemo(() => selection.map((id) => doc.nodes[id]).filter((node) => node !== undefined), [selection, doc]);
   const { preview, restore } = useMemo(() => previewQueue(view, doc, nodes), [view, doc, nodes]);
   useLayoutEffect(() => restore, [restore]);
@@ -100,7 +101,8 @@ export function useBench(): Bench | null {
   return {
     editor, view, doc, nodes, first, read, set, setEach, preview,
     frame: nodes.length === 1 ? doc.frames[first.id] ?? null : null,
-    locked: nodes.some((node) => isLocked(doc, node.id)),
+    // A lock that someone else sets does not end the typing that was begun.
+    locked: nodes.some((node) => node.id !== typingId && isLocked(doc, node.id)),
     drawing: nodes.some((node) => node.tag === "svg"),
     now: (property, format = (style) => style.getPropertyValue(property)) => {
       const values = new Set(computed.map(format));

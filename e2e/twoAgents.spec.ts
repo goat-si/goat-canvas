@@ -145,6 +145,150 @@ for (const place of ["embedded", "standalone"] as const) {
     });
   }
 
+  test.describe(`a person types in one window while an agent works in the other, ${place}`, () => {
+    test.setTimeout(150_000);
+    const open = async ({ page, context }: { page: import("@playwright/test").Page; context: import("@playwright/test").BrowserContext }, speed: "normal" | "slow" = "normal") => {
+      const pair = place === "embedded" ? await embeddedPair(page) : await standalonePair(context);
+      await pair.slow(speed === "slow" ? { min: 100, max: 400 } : { min: 5, max: 30 });
+      expect(await pair.call(1, "patch_layers", { ops: [{ op: "insert", parentId: HERO, index: 0, node: { id: "note-row", tag: "div", name: "Row", children: [{ id: "note", tag: "p", name: "Note", text: "Start", styles: { width: 400, height: 40 } }] } }] })).toMatchObject({ ok: true });
+      const [mine, other] = pair.views as [Pair["views"][number], Pair["views"][number]];
+      await expect(mine.locator('[data-layer-id="note"]')).toHaveText("Start");
+      await expect(other.locator('[data-layer-id="note"]')).toHaveText("Start");
+      return { pair, mine, other, note: mine.locator('[data-layer-id="note"]') };
+    };
+    const text = (value: string, nodeId = "note") => ({ op: "update_text", nodeId, text: value });
+    const agent = async (pair: Pair, ...ops: unknown[]) => {
+      const answer = await pair.call(1, "patch_layers", { ops });
+      expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
+      return answer;
+    };
+    /** What is selected in the open editor, as offsets. */
+    const range = (note: import("@playwright/test").Locator) => note.evaluate((element) => {
+      const root = element.getRootNode() as ShadowRoot & { getSelection?: () => Selection | null };
+      const selection = (root.getSelection?.() ?? getSelection())!;
+      return [selection.anchorOffset, selection.focusOffset, root.activeElement === element];
+    });
+    const select = (note: import("@playwright/test").Locator, from: number, to: number) => note.evaluate((element, [start, end]) => {
+      const root = element.getRootNode() as ShadowRoot & { getSelection?: () => Selection | null };
+      (root.getSelection?.() ?? getSelection())!.setBaseAndExtent(element.firstChild!, start!, element.firstChild!, end!);
+    }, [from, to]);
+
+    for (const speed of ["normal", "slow"] as const) {
+      test(`the person's words win and stay in the document, and undo leads to the agent's, ${speed} saves`, async ({ page, context }) => {
+        const { pair, mine, other, note } = await open({ page, context }, speed);
+        for (let round = 0; round < ROUNDS; round += 1) {
+          await note.dblclick();
+          await note.fill(`Person ${round}`);
+          // Every second time the words are finished at the same moment as the agent's change is saved.
+          const answer = round % 2 ? agent(pair, text(`Agent ${round}`)) : Promise.resolve(await agent(pair, text(`Agent ${round}`)));
+          if (round % 2 === 0) await expect(other.locator('[data-layer-id="note"]')).toHaveText(`Agent ${round}`);
+          await expect(note).toHaveText(`Person ${round}`);
+          await expect(note).toHaveAttribute("data-goat-editing", "");
+          await note.press("Enter");
+          const { value } = await answer;
+          for (const view of pair.views) await expect(view.locator('[data-layer-id="note"]')).toHaveText(`Person ${round}`);
+          await expect.poll(async () => (await layers(pair)).get("note").text).toBe(`Person ${round}`);
+          const late = await pair.call(1, "patch_layers", { ops: [text("Too late")], expectedRev: value.rev[HERO] });
+          expect(late).toMatchObject({ ok: false, code: "conflict", message: expect.stringContaining("currentRev") });
+        }
+        await expect(mine.getByTestId("save-status")).toHaveText("Saved");
+        await agent(pair, text("The agent's last word"));
+        await expect(note).toHaveText("The agent's last word");
+        await note.dblclick();
+        await note.fill("Mine");
+        await agent(pair, text("Seen by nobody yet"));
+        await note.press("Enter");
+        await expect(note).toHaveText("Mine");
+        await note.press("ControlOrMeta+z");
+        await expect(note).toHaveText("Seen by nobody yet");
+        await expect.poll(async () => (await layers(pair)).get("note").text).toBe("Seen by nobody yet");
+        await noCopies(pair);
+      });
+    }
+
+    for (const input of ["inline", "inspector"] as const) {
+      test(`the open editor keeps its words, its cursor and its selection, ${input}`, async ({ page, context }) => {
+        const { pair, mine, note } = await open({ page, context });
+        if (input === "inline") await note.dblclick();
+        else await note.click({ modifiers: ["ControlOrMeta"] });
+        const field = input === "inline" ? note : mine.getByRole("textbox", { name: "Text content" });
+        await field.fill("Some words of mine");
+        const at = () => (input === "inline" ? range(note) : field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd, document.activeElement === element]));
+        if (input === "inline") await select(note, 5, 10);
+        else await field.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(5, 10));
+        // The text itself, its look, a lock, new neighbours, a new order around it, and everything above it.
+        await agent(pair, text("Agent"), { op: "update_style", nodeId: "note", styles: { color: "#ff0000" } }, { op: "toggle", nodeId: "note", locked: true });
+        await agent(pair, { op: "insert", parentId: "note-row", index: 0, node: { id: "before", tag: "p", text: "Before" } }, { op: "insert", parentId: "note-row", node: { id: "after", tag: "p", text: "After" } });
+        await agent(pair, { op: "move", nodeId: "after", parentId: "note-row", index: 0 }, { op: "move", nodeId: "before", parentId: "note-row" }, { op: "move", nodeId: "note-row", parentId: HERO });
+        await expect(mine.locator('[data-layer-id="note-row"] > *').first()).toHaveAttribute("data-layer-id", "after");
+        await expect(mine.locator('[data-layer-id="note-row"] > *').last()).toHaveAttribute("data-layer-id", "before");
+        await expect(mine.locator(`[data-layer-id="${HERO}"] > *`).last()).toHaveAttribute("data-layer-id", "note-row");
+        await expect(note).toHaveCSS("color", "rgb(255, 0, 0)");
+        // And what would take its place away waits.
+        await agent(pair, { op: "move", nodeId: "note-row", parentId: "demo-pricing" });
+        await pair.call(1, "find_layers", { query: "Note" });
+        await page.waitForTimeout(500);
+        expect(await at()).toEqual([5, 10, true]);
+        await field.pressSequentially("things");
+        if (input === "inline") await expect(note).toHaveText("Some things of mine");
+        else await expect(field).toHaveValue("Some things of mine");
+        await (input === "inline" ? field.press("Enter") : field.press("Tab"));
+        await expect.poll(async () => (await layers(pair, "demo-pricing")).get("note")).toMatchObject({ text: "Some things of mine", locked: true });
+        for (const view of pair.views) await expect(view.locator('[data-frame-id="demo-pricing"] [data-layer-id="note"]')).toHaveText("Some things of mine");
+        await noCopies(pair);
+      });
+    }
+
+    test("a Hangul composition goes on while changes arrive", async ({ page, context }) => {
+      const { pair, mine, note } = await open({ page, context });
+      const target = place === "embedded" ? page : mine as import("@playwright/test").Page;
+      await target.bringToFront();
+      await note.dblclick();
+      await note.evaluate((element) => {
+        (window as any).composed = [];
+        for (const type of ["compositionstart", "compositionend", "blur"]) element.addEventListener(type, () => (window as any).composed.push(type));
+      });
+      const input = await target.context().newCDPSession(target);
+      await input.send("Input.imeSetComposition", { text: "한그", selectionStart: 2, selectionEnd: 2 });
+      await agent(pair, text("Agent"), { op: "update_style", nodeId: "note", styles: { color: "#ff0000" } }, { op: "insert", parentId: "note-row", index: 0, node: { id: "before", tag: "p", text: "Before" } });
+      await expect(mine.locator('[data-layer-id="before"]')).toHaveText("Before");
+      await expect(note).toHaveCSS("color", "rgb(255, 0, 0)");
+      await agent(pair, { op: "delete", nodeId: "before" }, { op: "move", nodeId: "note", parentId: HERO });
+      await page.waitForTimeout(500);
+      await expect(note).toHaveText("한그");
+      expect(await note.evaluate(() => (window as any).composed)).toEqual(["compositionstart"]);
+      await input.send("Input.insertText", { text: "한글" });
+      await expect(note).toHaveText("한글");
+      await note.press("Enter");
+      await expect.poll(async () => (await layers(pair)).get("note")).toMatchObject({ text: "한글", parentId: HERO });
+      await noCopies(pair);
+    });
+
+    for (const what of ["layer", "artboard"] as const) {
+      test(`if an agent deletes the ${what}, the editor stays open, the words are kept in one copy, and the window says so`, async ({ page, context }) => {
+        const { pair, mine, other, note } = await open({ page, context });
+        await note.dblclick();
+        await note.fill("Half a wo");
+        await agent(pair, { op: "delete", nodeId: what === "layer" ? "note" : HERO });
+        await expect(other.locator('[data-layer-id="note"]')).toHaveCount(0);
+        await page.waitForTimeout(500);
+        await expect(note).toHaveAttribute("data-goat-editing", "");
+        await note.press("End");
+        await note.pressSequentially("rd");
+        await expect(note).toHaveText("Half a word");
+        await note.press("Enter");
+        await expect(mine.getByTestId("conflict")).toBeVisible();
+        await expect(note).toHaveCount(0);
+        const copies = await pair.keys("conflict/");
+        expect(copies).toHaveLength(1);
+        expect((await pair.stored(copies[0]!)).nodes.find((node: any) => node.id === "note").text).toBe("Half a word");
+        await expect(other.getByTestId("conflict")).toHaveCount(0);
+        await mine.getByRole("button", { name: "Put mine next to it" }).click();
+        for (const view of pair.views) await expect(view.getByText("Half a word")).toHaveCount(1);
+      });
+    }
+  });
+
   test(`two people in one artboard: both edits stay, without a copy, ${place}`, async ({ page, context }) => {
     const pair = place === "embedded" ? await embeddedPair(page) : await standalonePair(context);
     const words = [["Choose Team", "From the left"], ["Talk to sales", "From the right"]] as const;

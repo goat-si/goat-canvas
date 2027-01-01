@@ -106,7 +106,7 @@ describe("GOAT storage keepConflict + expectedRev: 0 + HTTP 409 recovery", () =>
     expect(cells.get(listed[0]!.copyKey)?.value).toBeNull();
   });
 
-  it("reuses the host copy when reading the winning artboard fails after a 409", async () => {
+  it("puts the person's text on top without a copy when reading the other version fails at first after a 409", async () => {
     const { cells, storage } = goatHostWith409();
     let doc = sampleDoc();
     const sync = new DocSync(storage, {
@@ -126,8 +126,9 @@ describe("GOAT storage keepConflict + expectedRev: 0 + HTTP 409 recovery", () =>
     };
     await sync.flush();
     await sync.flush();
-    expect([...cells.keys()].filter((id) => id.startsWith(CONFLICT_PREFIX))).toHaveLength(1);
-    expect(doc.nodes.title?.text).toBe("Remote");
+    expect([...cells.keys()].filter((id) => id.startsWith(CONFLICT_PREFIX))).toEqual([]);
+    expect(doc.nodes.title?.text).toBe("Local");
+    expect(cells.get(key)?.value).toContain("Local");
     sync.stop();
   });
 

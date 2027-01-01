@@ -45,6 +45,14 @@ export function isInside(doc: CanvasDoc, nodeId: string, containerId: string): b
   return nodeId === containerId || ancestorsOf(doc, nodeId).some((node) => node.id === containerId);
 }
 
+/** Whether `after` takes the place away that a text layer has in `before`: it is gone, holds no text any more, or is somewhere else. */
+export function losesPlace(before: CanvasDoc, after: CanvasDoc, nodeId: string): boolean {
+  const node = after.nodes[nodeId];
+  if (!node || node.text === undefined || node.children.length > 0) return true;
+  const place = (doc: CanvasDoc) => [frameOf(doc, nodeId)?.pageId ?? "", doc.nodes[nodeId]?.tag ?? "", ...ancestorsOf(doc, nodeId).map(({ id }) => id)];
+  return !sameList(place(before), place(after));
+}
+
 /** Drops every layer whose ancestor is in the list too. Keeps document order of the input. */
 export function topMost(doc: CanvasDoc, ids: readonly string[]): string[] {
   const set = new Set(ids);

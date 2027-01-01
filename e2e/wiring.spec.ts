@@ -19,12 +19,24 @@ for (const input of ["inline", "inspector"]) {
       await field.fill("Local draft");
       const op = change === "edit" ? { op: "update_text", nodeId: id, text: "Remote text" } : { op: "delete", nodeId: id };
       await tool(other, "patch_layers", { ops: [op] });
+      // The editor stays as it is, also if its layer is gone in the other window.
+      await expect(layer(other, id)).toHaveCount(change === "edit" ? 1 : 0);
+      if (input === "inline") await expect(field).toHaveText("Local draft");
+      else await expect(field).toHaveValue("Local draft");
+      await field.press("Tab");
       if (change === "edit") {
-        if (input === "inline") await expect(field).toHaveText("Local draft");
-        else await expect(field).toHaveValue("Local draft");
-        await field.press("Tab");
+        await saved(page);
+        for (const window of [page, other]) await expect(layer(window, id)).toHaveText("Local draft");
+        await expect(page.getByTestId("conflict")).toHaveCount(0);
+        await target.press("ControlOrMeta+z");
         await expect(target).toHaveText("Remote text");
-      } else await expect(target).toHaveCount(0);
+        await target.press("ControlOrMeta+Shift+z");
+        await saved(page);
+        await page.reload();
+        await expect(target).toHaveText("Local draft");
+        return;
+      }
+      await expect(target).toHaveCount(0);
       await expect(page.getByTestId("conflict")).toBeVisible();
       await saved(page);
       await page.reload();
@@ -33,8 +45,7 @@ for (const input of ["inline", "inspector"]) {
       await saved(page);
       await page.reload();
       await expect(page.locator('button[data-layer-id]', { hasText: "Local draft" })).toHaveCount(1);
-      if (change === "edit") await expect(target).toHaveText("Remote text");
-      else await expect(target).toHaveCount(0);
+      await expect(target).toHaveCount(0);
       await expect(page.getByTestId("conflict")).toHaveCount(0);
     });
   }

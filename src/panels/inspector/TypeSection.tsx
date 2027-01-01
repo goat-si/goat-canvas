@@ -31,7 +31,7 @@ export function TextContent({ bench: { editor, first } }: { bench: Bench }) {
   const finish = () => {
     const pending = editing.current;
     editing.current = null;
-    if (pending) editor.typing = null;
+    if (pending) editor.stopTyping();
     return pending;
   };
   useLayoutEffect(() => () => {
@@ -43,7 +43,7 @@ export function TextContent({ bench: { editor, first } }: { bench: Bench }) {
       <textarea value={draft ?? first.text} rows={2} spellCheck={false}
         onFocus={() => {
           editing.current = { start: editor.state.doc, text: first.text! };
-          editor.typing = { id, before: first.text!, now: () => editing.current?.text ?? first.text! };
+          editor.startTyping({ id, before: first.text!, now: () => editing.current?.text ?? first.text! });
           setDraft(first.text!);
         }}
         onChange={(event) => {

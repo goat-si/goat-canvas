@@ -24,6 +24,8 @@ export interface McpHost {
   getDoc(): CanvasDoc;
   getPageId(): string;
   getSelection(): readonly string[];
+  /** IDs for new layers. A host that runs a call again gives the same ones again. */
+  newId?(prefix: string): string;
   /** Publish the exact result that passed all revision checks, inside the same exclusive call. */
   commit(result: PatchResult, label: string, uses: Uses): void | Promise<void>;
   comment(anchor: CommentAnchor, author: string, body: string): CanvasComment | Promise<CanvasComment>;
@@ -226,13 +228,14 @@ async function patch(host: McpHost, ops: readonly LayerPatchOp[], expectedRev: u
   const direct = framesTouchedBy(before, ops);
   checkRev(before, direct, expectedRev);
   try {
-    const result = applyLayerPatches(before, ops);
+    const result = applyLayerPatches(before, ops, host.newId ? { newId: (prefix) => host.newId!(prefix) } : {});
     const { doc, created, changed, dropped, frames } = result;
     // The operands include deleted artboards and unchanged masters. Propagation can
     // also change an existing artboard that wasn't named anywhere in the request.
     const indirect = frames.filter((id) => before.frames[id] && !direct.includes(id));
     if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev);
-    await host.commit(result, label, { frames: [...new Set([...direct, ...(isPlainObject(expectedRev) ? Object.keys(expectedRev) : [])])], ids: ops.flatMap((op) => (op.op === "insert" ? chosenIds(op.node) : [])) });
+    const links = ops.flatMap((op) => (op.op === "set_link" && op.linkToArtboardId ? [op.linkToArtboardId] : []));
+    await host.commit(result, label, { frames: [...new Set([...direct, ...links, ...(isPlainObject(expectedRev) ? Object.keys(expectedRev) : [])])], ids: ops.flatMap((op) => (op.op === "insert" ? chosenIds(op.node) : [])) });
     return {
       applied: ops.length, created, createdIds: created, changed, dropped, frames,
       rev: Object.fromEntries(frames.map((id) => [id, doc.frames[id]!.rev])),

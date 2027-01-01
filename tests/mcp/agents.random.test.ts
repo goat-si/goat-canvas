@@ -2,8 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LayerPatchOp } from "../../src/core/types.ts";
 import { MemoryCells } from "../../src/storage/memory.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
+import { canEditText } from "../../src/interaction/textEdit.ts";
 import { treeProblems } from "../helpers.ts";
-import { type Answer, finish, openPage, type Page, slow } from "../page.ts";
+import { type Answer, finish, openPage, type Page, slow, typeInto } from "../page.ts";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
@@ -24,7 +25,9 @@ const FIRST = Number(process.env.AGENT_FIRST ?? 1);
 
 /**
  * Three pages on one storage that answers late, sometimes loses an answer and sometimes refuses. On each page an agent works,
- * and on two of them a person too. Every answer must be true: what was applied is there, what was refused is not.
+ * and on two of them a person too, who also types. Every answer must be true: what was applied is there, what was refused is
+ * not. The finished words of a person are shown, unless someone who saw them has replaced them or deleted the layer. If the
+ * layer went away while they typed, a copy has the words.
  */
 it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three agents beside two people are true (seed %i)", async (seed) => {
   const random = generator(seed * 7919);
@@ -60,6 +63,32 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
     return found;
   };
   const calls: Promise<void>[] = [];
+  const typing = new Map<Page, ReturnType<typeof typeInto>>();
+  /** The finished words that nobody has replaced knowingly, with their layer. */
+  const words = new Map<string, string>();
+  const textsOf = (page: Page) => new Map(Object.values(page.editor.state.doc.nodes).flatMap((node) => (node.text ? [[node.text, node.id] as const] : [])));
+  /** Takes the words off the list that `seen` had and `page` does not show any more. */
+  const settleWords = (seen: ReadonlyMap<string, string>, left: (word: string, id: string) => boolean) => {
+    for (const [word, id] of seen) if (words.has(word) && !left(word, id)) words.delete(word);
+  };
+  for (const { editor } of pages) {
+    const adopt = editor.adopt.bind(editor);
+    editor.adopt = (doc, changed, replaced) => {
+      adopt(doc, changed, replaced);
+      // Two people have set the same text. The later one is shown, and undo leads back to the other.
+      for (const { theirs: { id, text = "" }, fields } of replaced?.nodes ?? []) {
+        if (!fields.includes("text") || !words.has(text)) continue;
+        expect(editor.state.history.past.some((step) => step.nodes.get(id)?.[0]?.text === text), `${text} can be reached with undo`).toBe(true);
+        words.delete(text);
+      }
+    };
+  }
+  const finishTyping = (page: Page, open: ReturnType<typeof typeInto>) => {
+    typing.delete(page);
+    settleWords(textsOf(page), (_word, layer) => layer !== open.id);
+    if (page.editor.typedLayer()) words.set(page.editor.typing!.now(), open.id);
+    open.finish();
+  };
   for (let i = 0; i < 40; i += 1) {
     const page = pages[random(3)]!;
     const ids = Object.keys(page.editor.state.doc.nodes);
@@ -70,23 +99,39 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
     const kinds: LayerPatchOp[][] = [
       [marked], [marked], [marked, { op: "insert", parentId: pick(), node: { tag: "div", name: `${id}-b`, attrs: { title: `${id}-b` } } }],
       [{ op: "move", nodeId: pick(), parentId: pick(), index: random(3) }], [{ op: "update_style", nodeId: pick(), styles: { color: `#${100 + i}` } }], [{ ...marked, parentId: "page-1" }], [remove],
+      [{ op: "update_text", nodeId: pick(), text: `agent ${id}` }],
     ];
     const ops = kinds[random(kinds.length)]!;
     const person = page !== pages[2] && random(3) === 0;
-    if (person) {
+    const seen = textsOf(page);
+    const open = typing.get(page);
+    if (person && open) {
+      open.write(`person ${id}`);
+      if (random(3) > 0) finishTyping(page, open);
+    } else if (person && random(2) === 0) {
+      const layer = ids.find((item) => canEditText(page.editor.state.doc, item) && random(3) === 0);
+      if (layer) typing.set(page, typeInto(page, layer));
+    } else if (person) {
       const gone = ops[0] === remove ? inside(remove.nodeId) : null;
       if (page.editor.edit(ops, "Person") && gone) for (const layer of gone) deleted.add(layer);
+      const now = textsOf(page);
+      settleWords(seen, (word) => now.has(word));
     } else {
       const gone = ops[0] === remove ? inside(remove.nodeId) : null;
       calls.push(page.patch(ops).then((answer) => {
         answers.push({ id, ops, answer });
         if (gone && (answer.ok || answer.code === "unconfirmed" || answer.code === "partly_saved")) for (const layer of [...gone, ...inside(remove.nodeId)]) deleted.add(layer);
+        const done = answer.ok || answer.code === "unconfirmed" || answer.code === "partly_saved";
+        const [op] = ops;
+        if (done) settleWords(seen, (_word, layer) => !(op?.op === "update_text" && op.nodeId === layer) && !gone?.has(layer));
       }));
     }
     await vi.advanceTimersByTimeAsync(random(500));
+    for (const [{ editor }, { id: layer }] of typing) expect(editor.state.doc.nodes[layer]?.children, "the layer stays while someone types in it").toEqual([]);
   }
   await finish(Promise.all(calls), 600_000);
   rough = false;
+  for (const [page, open] of [...typing]) finishTyping(page, open);
   await vi.advanceTimersByTimeAsync(120_000);
 
   const fresh = await openPage(cells, "fresh");
@@ -103,6 +148,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
     }
   }
   expect(answers.filter(({ answer }) => answer.ok).length).toBeGreaterThan(5);
+  const visible = [...Object.values(nodes).map(({ text }) => text), ...[...cells.cells].filter(([key]) => key.startsWith("conflict/")).map(([, { value }]) => value)].join("\n");
+  expect([...words].filter(([word]) => !visible.includes(word)), "lost words").toEqual([]);
   expect(pages[2]!.editor.state.conflicts, "copies in the window that only an agent uses").toEqual([]);
   for (const { editor } of pages) {
     expect(treeProblems(editor.state.doc)).toEqual([]);

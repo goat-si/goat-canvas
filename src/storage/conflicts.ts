@@ -179,12 +179,19 @@ export function matchesCopy(doc: CanvasDoc, id: string, record: NonNullable<Retu
   });
 }
 
-/** Whether two stored artboards show the same design in the same place. IDs, revisions and edit notes do not count. */
-export function sameLook(one: string, two: string): boolean {
-  if (one === two) return true;
-  const [a, b] = [parseFrame(one), parseFrame(two)];
-  if (!a || !b || a.frame.pageId !== b.frame.pageId || a.frame.x !== b.frame.x || a.frame.y !== b.frame.y) return false;
-  return matchesCopy({ ...createDoc(), frames: { [a.frame.id]: a.frame }, nodes: a.nodes }, a.frame.id, b, "");
+/** What a stored artboard shows, and where. It is the same text for the same design, because IDs, revisions and edit notes do not count. */
+export function lookOf(value: string): string {
+  const record = parseFrame(value);
+  if (!record) return value;
+  const { pageId, x, y, width, height, id } = record.frame;
+  const layers = subtreeIds(record.nodes, id);
+  const numbers = new Map(layers.map((layer, i) => [layer, `#${i}`]));
+  const sorted = (map: Readonly<Record<string, string>>) => Object.entries(map).sort(([a], [b]) => (a < b ? -1 : 1));
+  return JSON.stringify([pageId, x, y, width, height, ...layers.map((layer) => {
+    const node = remapLinks(record.nodes[layer]!, numbers);
+    return [node.tag, node.name, node.text ?? null, Boolean(node.hidden), Boolean(node.locked), node.children.length, sorted(node.styles), sorted(node.attrs),
+      node.component ?? null, node.instanceOf ?? null, node.sourceId ?? null, node.overrides ?? [], node.linkToArtboardId ?? null, node.transition ?? null];
+  })]);
 }
 
 /** Restores a conflict copy into `doc` (side-by-side by default so neither version is lost) and optionally dismisses the copy. */

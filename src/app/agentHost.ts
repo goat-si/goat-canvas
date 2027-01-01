@@ -1,8 +1,10 @@
 import { type Clash, findClash } from "../core/clash.ts";
 import { addComment, MAX_MESSAGES, replyToComment, resolveComment } from "../core/comments.ts";
-import { frameOf } from "../core/tree.ts";
+import { createId } from "../core/ids.ts";
+import { COMMENT_PREFIX, FRAME_PREFIX } from "../core/records.ts";
+import { frameOf, losesPlace } from "../core/tree.ts";
 import type { CanvasDoc } from "../core/types.ts";
-import { type McpHost, ToolError, type Uses } from "../mcp/engine.ts";
+import { type McpHost, ToolError } from "../mcp/engine.ts";
 import type { Editor } from "../state/editor.ts";
 import type { DocSync } from "../storage/sync.ts";
 import { StoreError } from "../storage/transaction.ts";
@@ -16,6 +18,7 @@ const REASONS: Readonly<Record<string, string>> = {
   disk_space_low: "The disk is almost full",
   rate_limited: "There were too many saves in the last minute",
   not_complete: "Unsaved work of the person has to be saved first",
+  typing: "A person is typing in this artboard, and someone else has just rearranged it",
 };
 
 /** What a tool has made of a document. Nobody else sees it before it is stored. */
@@ -24,7 +27,8 @@ interface Draft {
   doc: CanvasDoc;
   label: string;
   changed: readonly string[];
-  uses: Uses;
+  keys: readonly string[];
+  ids: readonly string[];
 }
 
 /** The revisions, as they are in `now`, of the artboards in which `after` differs from `before`. null for one that is gone. */
@@ -47,26 +51,34 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
     commit: outside, comment: outside, reply: outside, resolve: outside, screenshot,
   };
 
-  const open = (doc: CanvasDoc): Draft => {
+  /** `made` holds the IDs that the same call has given to new layers before. It gives them again in the same order. */
+  const open = (doc: CanvasDoc, made: string[]): Draft => {
+    let count = 0;
     const draft: Draft = {
-      doc, label: "Agent edit", changed: [], uses: { frames: [], ids: [] },
+      doc, label: "Agent edit", changed: [], keys: [], ids: [],
       host: {
         ...live,
         getDoc: () => draft.doc,
+        newId(prefix) {
+          const id = made[count]?.startsWith(prefix) ? made[count]! : createId(prefix);
+          made[count] = id;
+          count += 1;
+          return id;
+        },
         commit(result, label, uses) {
-          Object.assign(draft, { doc: result.doc, label, changed: result.changed.length > 0 ? result.changed : result.frames, uses });
+          Object.assign(draft, { doc: result.doc, label, changed: result.changed.length > 0 ? result.changed : result.frames, keys: uses.frames.map((id) => FRAME_PREFIX + id), ids: uses.ids });
         },
         comment(anchor, author, body) {
           const { doc: next, comment } = addComment(draft.doc, anchor, author, body);
-          Object.assign(draft, { doc: next, uses: { frames: comment.frameId ? [comment.frameId] : [], ids: [] } });
+          Object.assign(draft, { doc: next, keys: comment.frameId ? [FRAME_PREFIX + comment.frameId] : [] });
           return comment;
         },
         reply(id, author, body) {
           if (draft.doc.comments[id]!.messages.length >= MAX_MESSAGES) throw new ToolError("thread_full", `The thread has ${MAX_MESSAGES} messages. Start a new one. Nothing was applied`, { commentId: id });
-          draft.doc = replyToComment(draft.doc, id, author, body);
+          Object.assign(draft, { doc: replyToComment(draft.doc, id, author, body), keys: [COMMENT_PREFIX + id] });
         },
         resolve(id, resolved) {
-          draft.doc = resolveComment(draft.doc, id, resolved);
+          Object.assign(draft, { doc: resolveComment(draft.doc, id, resolved), keys: [COMMENT_PREFIX + id] });
         },
       },
     };
@@ -78,17 +90,20 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
     const shown = editor.state.doc;
     const stored = sync.storedDoc();
     let made: readonly [before: CanvasDoc, after: CanvasDoc] = [shown, shown];
+    const newIds: string[] = [];
 
     const conflict = (now: CanvasDoc, { id, name, fields }: Clash) => new ToolError("conflict", fields[0] === "deleted"
       ? `"${name}" was changed or deleted by someone else at the same time. Read it again, then patch. Nothing was applied`
       : `Someone else has just changed "${name}" (${fields.join(", ")}). Read it again, then patch. Nothing was applied`,
     { currentRev: { ...revisions(now, ...made), ...(frameOf(now, id) ? { [frameOf(now, id)!.id]: frameOf(now, id)!.rev } : {}) }, id, fields });
 
-    /** A person's words win over an agent's, also before they are finished. */
+    /** A person's words win over an agent's, also before they are finished. And nobody takes the layer away in which they type. */
     const typed = (now: CanvasDoc): ToolError | null => {
-      const id = editor.typedLayer();
+      const id = editor.typing?.id;
       const [before, after] = made;
-      if (!id || !before.nodes[id] || before.nodes[id].text === after.nodes[id]?.text) return null;
+      if (!id || !before.nodes[id]) return null;
+      const words = editor.typedLayer() === id && before.nodes[id].text !== after.nodes[id]?.text;
+      if (!words && !losesPlace(before, after, id)) return null;
       return new ToolError("conflict", `A person is typing in "${before.nodes[id].name}" right now. Wait, read it again, then patch. Nothing was applied`, { currentRev: revisions(now, before, after), id, fields: ["text"] });
     };
 
@@ -96,7 +111,7 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
     const explain = async (error: unknown, now: CanvasDoc): Promise<unknown> => {
       if (!(error instanceof ToolError) || !OVERTAKEN.has(error.code)) return error;
       for (const earlier of [shown, stored]) {
-        const draft = open(earlier);
+        const draft = open(earlier, []);
         const fitted = await work(draft.host).then(() => true, () => false);
         if (!fitted) continue;
         return new ToolError("conflict", `${error.message.replace(/\. Nothing was applied$/, "")}. Someone else has changed this at the same time. Read it again, then patch. Nothing was applied`, { ...error.details, currentRev: revisions(now, earlier, draft.doc) });
@@ -106,7 +121,7 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
 
     try {
       return await sync.transact(async (doc) => {
-        const draft = open(doc);
+        const draft = open(doc, newIds);
         const value = await work(draft.host).catch(async (error) => Promise.reject(await explain(error, doc)));
         made = [doc, draft.doc];
         // A caller who has named the right revision has seen everything in it.
@@ -114,10 +129,10 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
         const problem = clash ? conflict(doc, clash) : typed(doc);
         if (problem) throw problem;
         return {
-          value, label: draft.label, doc: draft.doc, ...draft.uses, fixed: guarded ? draft.uses.frames : [],
-          objection(now) {
-            const late = findClash([doc, now], [doc, draft.doc]);
-            return late ? conflict(now, late) : typed(now);
+          value, label: draft.label, doc: draft.doc, keys: draft.keys, ids: draft.ids, fixed: guarded ? draft.keys.map((key) => key.slice(FRAME_PREFIX.length)) : [],
+          objection(span) {
+            const late = findClash(span, [doc, draft.doc]);
+            return late ? conflict(span[1], late) : typed(span[1]);
           },
           publish: (next, step) => editor.land(next, step, draft.changed),
         };
