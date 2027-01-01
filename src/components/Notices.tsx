@@ -92,8 +92,8 @@ export function ConflictBar() {
   const [dismissedDetail, setDismissedDetail] = useState<string | null>(null);
 
   useEffect(() => {
-    if (status.state !== "error") setDismissedDetail(null);
-  }, [status.state, status.detail]);
+    if (status.state === "saved") setDismissedDetail(null);
+  }, [status.state]);
 
   if (draft) return (
     <div className="conflict-bar" role="alert" data-testid="draft-conflict">
@@ -114,10 +114,11 @@ export function ConflictBar() {
   );
   const errorKey = status.state === "error" ? (status.detail ?? "Changes are not stored") : null;
   if (!errorKey || dismissedDetail === errorKey) return null;
+  const retryable = Boolean(editor.sync) && !errorKey.includes("too large to save");
   return (
     <div className="conflict-bar is-error" role="alert" data-testid="save-error-bar">
       <p><strong>{t("Not saved")}</strong> {t(errorKey)}</p>
-      {editor.sync && <button type="button" className="button is-solid" onClick={() => void editor.sync?.flush()}>{t("Retry")}</button>}
+      {retryable && <button type="button" className="button is-solid" onClick={() => void editor.sync?.flush()}>{t("Retry")}</button>}
       <IconButton icon="close" label={t("Dismiss")} className="is-small" onClick={() => setDismissedDetail(errorKey)} />
     </div>
   );

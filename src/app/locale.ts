@@ -229,6 +229,7 @@ const KO = new Map<string, string>([
   ["Saving your latest changes…", "최근 변경 사항을 저장하는 중…"],
   ["Your latest changes were flushed to storage before stopping.", "중단되기 전에 최근 변경 사항이 저장소에 저장되었습니다."],
   ["Changes could not be flushed automatically.", "변경 사항을 자동으로 저장하지 못했습니다."],
+  ["No storage is connected to save changes.", "변경 사항을 저장할 저장소가 연결되어 있지 않습니다."],
   ["Reload", "새로고침"],
   ["Image could not be pasted", "이미지를 붙여넣을 수 없습니다"],
   ["Only PNG, JPEG, GIF, WebP and AVIF images up to 10 MB are supported.", "10 MB 이하의 PNG, JPEG, GIF, WebP, AVIF 이미지만 지원합니다."],

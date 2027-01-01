@@ -145,11 +145,13 @@ function Workspace({ editor }: { editor: Editor }) {
           <AppProvider value={app}>
             <CanvasState />
             <Minimap />
-            <ConflictBar />
+            <div className="stage-notices">
+              <ConflictBar />
+              <AgentNotice />
+            </div>
             <CommentLayer />
             <SelectionBar />
             <CanvasTools />
-            <AgentNotice />
             <Toasts />
             <Dialog />
           </AppProvider>

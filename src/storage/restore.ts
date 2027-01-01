@@ -1,5 +1,6 @@
 import { FRAME_PREFIX, parseFrame, serializeFrame } from "../core/records.ts";
 import type { CanvasDoc } from "../core/types.ts";
+import { hydrateFrameAssets } from "./assets.ts";
 import { withTimeout } from "./conflictCopies.ts";
 import { COPY_SUFFIX, matchesCopy, pruneRestoreMarkers, restoreMarkerKey, readMarker, type RestoreConflictResult } from "./conflicts.ts";
 import type { CanvasStorage } from "./types.ts";
@@ -13,8 +14,10 @@ export async function completeRestore(storage: CanvasStorage, result: RestoreCon
     if (!expected || serializeFrame(current(), frameId) !== expected) throw new Error("The restored artboard changed during recovery");
   };
   const stored = await withTimeout(storage.getWithRev(FRAME_PREFIX + frameId));
-  const frame = stored && parseFrame(stored.value);
-  const original = parseFrame(copyValue);
+  const hydratedStored = stored ? await hydrateFrameAssets(storage, stored.value) : null;
+  const hydratedCopy = await hydrateFrameAssets(storage, copyValue);
+  const frame = hydratedStored ? parseFrame(hydratedStored) : null;
+  const original = hydratedCopy ? parseFrame(hydratedCopy) : null;
   if (!original || !frame || frame.frame.id !== frameId || frame.frame.restoredFrom !== copyKey ||
     frame.frame.pageId !== placed.pageId || frame.frame.x !== placed.x || frame.frame.y !== placed.y ||
     !matchesCopy({ ...doc, nodes: frame.nodes, frames: { [frameId]: frame.frame } }, frameId, original, COPY_SUFFIX)) {

@@ -79,6 +79,9 @@ describe("physical-key Hangul shortcuts & IME guard", () => {
 
   it("preserves non-QWERTY Latin layouts while falling back to event.code for non-Latin keys, and supports plain +/- zoom", () => {
     expect(shortcutKey(new KeyboardEvent("keydown", { key: "z", code: "KeyY" }))).toBe("z");
+    expect(shortcutKey(new KeyboardEvent("keydown", { key: ";", code: "KeyZ" }))).toBe(";");
+    expect(shortcutKey(new KeyboardEvent("keydown", { key: "[", code: "Minus" }))).toBe("[");
+    expect(shortcutKey(new KeyboardEvent("keydown", { key: ")", code: "Minus" }))).toBe(")");
     expect(shortcutKey(new KeyboardEvent("keydown", { key: "ㅋ", code: "KeyZ" }))).toBe("z");
     expect(shortcutKey(new KeyboardEvent("keydown", { key: "ㄹ", code: "KeyF" }))).toBe("f");
 
@@ -289,10 +292,12 @@ describe("HTML paste via importHtml, image file paste & flush-first ErrorBoundar
     });
   });
 
-  it("flushes open text and storage sync before rendering fallback on uncaught render error", () => {
+  it("flushes open text and storage sync and reports accurate failure when sync status is error (P1-4)", async () => {
     const editor = new Editor(sampleDoc());
     const store = vi.fn();
-    const flush = vi.fn().mockResolvedValue(undefined);
+    const flush = vi.fn().mockImplementation(async () => {
+      editor.set({ status: { state: "error", detail: "Storage does not answer. Trying again" } });
+    });
     editor.openText = { store } as never;
     editor.sync = { flush } as never;
 
@@ -307,7 +312,12 @@ describe("HTML paste via importHtml, image file paste & flush-first ErrorBoundar
       });
       expect(store).toHaveBeenCalledWith(true);
       expect(flush).toHaveBeenCalledTimes(1);
-      expect(host.querySelector('[data-testid="error-boundary"]')?.textContent).toContain("Simulated render crash");
+      await vi.waitFor(() => {
+        const el = host.querySelector('[data-testid="error-boundary"]');
+        expect(el?.getAttribute("data-flush-state")).toBe("failed");
+        expect(el?.textContent).toContain("Changes could not be flushed automatically.");
+        expect(el?.textContent).not.toContain("flushed to storage");
+      });
     } finally {
       root.unmount();
       spy.mockRestore();

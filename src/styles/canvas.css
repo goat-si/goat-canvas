@@ -105,7 +105,9 @@
 .composer textarea, .composer input, .dialog textarea { width: 100%; min-width: 0; padding: 6px 8px; border: var(--hairline-width) solid var(--line-strong); border-radius: var(--radius); background: var(--well); box-shadow: var(--shadow-well); resize: none; }
 .composer ::placeholder { color: var(--ink-3); opacity: 1; }
 
-.agent-toast { position: absolute; top: 10px; left: 50%; z-index: 13; display: flex; align-items: center; gap: 4px; max-width: calc(100% - 24px); padding: 3px 4px 3px 6px; border-radius: 999px; background: var(--overlay); box-shadow: var(--shadow-pop); translate: -50% 0; animation: rise 0.16s ease-out; }
+.stage-notices { position: absolute; top: 10px; left: 50%; z-index: 13; display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: calc(100% - 24px); translate: -50% 0; pointer-events: none; }
+.stage-notices > * { pointer-events: auto; }
+.agent-toast { display: flex; align-items: center; gap: 4px; max-width: 100%; padding: 3px 4px 3px 6px; border-radius: 999px; background: var(--overlay); box-shadow: var(--shadow-pop); animation: rise 0.16s ease-out; }
 .agent-toast-focus { display: inline-flex; align-items: center; gap: 7px; min-width: 0; min-height: 24px; padding: 0 6px; border: 0; border-radius: 999px; background: transparent; color: var(--ink); font-size: 12px; text-align: left; }
 .agent-toast-focus:hover { background: var(--hover); }
 .agent-toast-focus > span:not(.agent-toast-dot) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -120,7 +122,7 @@
 .toast p { color: var(--ink-2); overflow-wrap: anywhere; }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 
-.conflict-bar { position: absolute; top: 12px; left: 50%; z-index: 13; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 24px); padding: 8px 8px 8px 14px; border-radius: 10px; background: var(--overlay); box-shadow: var(--shadow-pop); translate: -50% 0; }
+.conflict-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: max-content; max-width: 100%; padding: 8px 8px 8px 14px; border-radius: 10px; background: var(--overlay); box-shadow: var(--shadow-pop); }
 .conflict-bar p { flex: 1 1 280px; }
 .conflict-bar.is-error strong { color: var(--danger); }
 .empty-page { position: absolute; inset: 0; display: grid; place-content: center; gap: 6px; padding: 0 24px; text-align: center; text-wrap: balance; pointer-events: none; color: var(--ink-2); }
@@ -139,7 +141,7 @@
 
 /* At 721-859px side drawers overlay .stage: center floating toolbars over uncovered stage and shift minimap clear of right drawer. */
 @media (min-width: 721px) and (max-width: 859px) {
-  .tools, .selection-bar, .conflict-bar, .agent-toast {
+  .tools, .selection-bar, .stage-notices {
     left: calc(50% + (var(--drawer-l, 0px) - var(--drawer-r, 0px)) / 2);
     max-width: calc(100% - var(--drawer-l, 0px) - var(--drawer-r, 0px) - 12px);
   }
@@ -153,8 +155,7 @@
   .tools { bottom: 10px; }
   .selection-bar { bottom: 58px; }
   .toasts { right: 10px; bottom: 104px; width: calc(100% - 20px); }
-  .conflict-bar { top: 8px; }
-  .agent-toast { top: 8px; }
+  .stage-notices { top: 8px; }
 }
 @media (pointer: coarse) {
   .tools .icon-button { width: 44px; height: 44px; }

@@ -19,11 +19,15 @@ export function isImeKey(event: KeyboardEvent): boolean {
 export function shortcutKey(event: KeyboardEvent): string {
   const key = event.key.toLowerCase();
   if (/^[a-z0-9=+\-]$/.test(key)) return key;
+  if (event.code === "NumpadAdd") return "=";
+  if (event.code === "NumpadSubtract") return "-";
+  if (event.code === "Numpad0") return "0";
+  // Fall back to physical event.code ONLY for non-Latin letter keys (e.g. Hangul) or IME placeholders,
+  // never for ASCII punctuation on non-QWERTY Latin layouts (such as Dvorak ";" / "[" or AZERTY ")").
+  const nonLatin = (/\p{L}/u.test(event.key) && !/^[a-z]$/i.test(event.key)) || event.key === "Process" || event.key === "Unidentified";
+  if (!nonLatin) return key;
   if (/^Key([A-Z])$/.test(event.code)) return event.code.slice(3).toLowerCase();
   if (/^Digit(\d)$/.test(event.code)) return event.code.slice(5);
-  if (event.code === "Equal" || event.code === "NumpadAdd") return "=";
-  if (event.code === "Minus" || event.code === "NumpadSubtract") return "-";
-  if (event.code === "Numpad0") return "0";
   return key;
 }
 

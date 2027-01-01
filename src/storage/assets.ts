@@ -1,3 +1,4 @@
+import { RASTER_DATA_URL } from "../core/css.ts";
 import { withTimeout } from "./conflictCopies.ts";
 import { type CanvasStorage, errorCode } from "./types.ts";
 
@@ -7,10 +8,11 @@ export const ASSET_REF_PREFIX = "goat-asset://sha256/";
 export const ASSET_CHUNK_BYTES = 180 * 1024;
 /** Raster data URLs at or above this size are externalized to content-addressed chunks on save. */
 export const ASSET_INLINE_LIMIT = 32 * 1024;
+/** Shared upper bound on chunks per asset enforced by both writer and reader (~45 MiB base64). */
+export const MAX_ASSET_CHUNKS = 256;
 
 const EMBEDDED_RASTER_RE = /data:image\/(?:png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/]+=*/gi;
 const ASSET_REF_RE = /goat-asset:\/\/sha256\/([0-9a-f]{64})\?chunks=(\d+)/g;
-const MAX_CHUNKS = 256;
 
 export interface ChunkedAsset {
   readonly hash: string;
@@ -81,9 +83,13 @@ export function sha256Hex(text: string): string {
   return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, "0")).join("");
 }
 
+type RawRecord = Record<string, unknown>;
+const isObj = (v: unknown): v is RawRecord => typeof v === "object" && v !== null && !Array.isArray(v);
+
 /**
- * Extracts large embedded raster data URLs from a serialized frame JSON into
- * content-addressed chunks (`canvas/asset/<sha256>/<chunk>`, <= `chunkBytes` each).
+ * Structurally extracts large embedded raster data URLs ONLY from `node.attrs.src` and
+ * `node.styles["background-image"]`, recording their hashes in a top-level `assets` manifest.
+ * User text and other fields are never scanned or rewritten.
  */
 export function extractFrameAssets(
   serializedFrame: string,
@@ -93,9 +99,20 @@ export function extractFrameAssets(
   const inlineLimit = Math.max(0, options.inlineLimit ?? ASSET_INLINE_LIMIT);
   if (!serializedFrame.includes("data:image/")) return { frameJson: serializedFrame, assets: [] };
 
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(serializedFrame);
+  } catch {
+    return { frameJson: serializedFrame, assets: [] };
+  }
+  if (!isObj(parsed) || !Array.isArray(parsed.nodes)) return { frameJson: serializedFrame, assets: [] };
+
   const byHash = new Map<string, ChunkedAsset>();
-  const frameJson = serializedFrame.replace(EMBEDDED_RASTER_RE, (dataUrl) => {
+  const register = (dataUrl: string): string => {
     if (dataUrl.length < inlineLimit) return dataUrl;
+    const chunkCount = Math.ceil(dataUrl.length / chunkBytes);
+    // Keep writer and reader bounds identical so an oversized image fails cleanly via maxValueBytes instead of writing unreadable chunks.
+    if (chunkCount > MAX_ASSET_CHUNKS) return dataUrl;
     const hash = sha256Hex(dataUrl);
     let asset = byHash.get(hash);
     if (!asset) {
@@ -108,35 +125,67 @@ export function extractFrameAssets(
       byHash.set(hash, asset);
     }
     return asset.ref;
+  };
+
+  let changed = false;
+  const nodes = parsed.nodes.map((node) => {
+    if (!isObj(node)) return node;
+    let nextNode = node;
+    if (isObj(node.attrs) && typeof node.attrs.src === "string" && RASTER_DATA_URL.test(node.attrs.src)) {
+      const replaced = register(node.attrs.src);
+      if (replaced !== node.attrs.src) {
+        changed = true;
+        nextNode = { ...nextNode, attrs: { ...node.attrs, src: replaced } };
+      }
+    }
+    if (isObj(node.styles) && typeof node.styles["background-image"] === "string" && node.styles["background-image"].includes("data:image/")) {
+      const bg = node.styles["background-image"];
+      const replaced = bg.replace(EMBEDDED_RASTER_RE, register);
+      if (replaced !== bg) {
+        changed = true;
+        nextNode = { ...nextNode, styles: { ...node.styles, "background-image": replaced } };
+      }
+    }
+    return nextNode;
   });
-  return { frameJson, assets: [...byHash.values()] };
+
+  if (!changed) return { frameJson: serializedFrame, assets: [] };
+  const manifest: Record<string, number> = {};
+  for (const [hash, asset] of byHash) manifest[hash] = asset.chunks.length;
+  return {
+    frameJson: JSON.stringify({ ...parsed, nodes, assets: manifest }),
+    assets: [...byHash.values()],
+  };
 }
 
-/** Stores content-addressed asset chunks once per SHA-256 hash before the referencing frame is written. */
+export interface StoreAssetsResult {
+  /** Non-zero when the write budget was exhausted mid-upload; caller should pause and retry later. */
+  readonly pausedMs: number;
+}
+
+/**
+ * Stores content-addressed asset chunks respecting `waitForBudget()` before every chunk write.
+ * Skips already-persisted chunks so interrupted multi-chunk uploads resume cleanly without restarting from chunk 0.
+ */
 export async function storeFrameAssets(
   storage: CanvasStorage,
   assets: readonly ChunkedAsset[],
   write: (key: string, value: string, expectedRev: number | undefined) => Promise<number>,
   stored: Set<string>,
-  cache?: Map<string, string>,
-): Promise<void> {
+  options: { readonly cache?: Map<string, string>; readonly waitForBudget?: () => number } = {},
+): Promise<StoreAssetsResult> {
   for (const asset of assets) {
-    cache?.set(asset.hash, asset.dataUrl);
+    options.cache?.set(asset.hash, asset.dataUrl);
     if (stored.has(asset.hash)) continue;
-    // If both first and last chunks already exist with exact content, skip rewriting immutable chunks.
-    const firstKey = assetChunkKey(asset.hash, 0);
-    const lastIdx = asset.chunks.length - 1;
-    const lastKey = assetChunkKey(asset.hash, lastIdx);
-    const existingFirst = await withTimeout(storage.getWithRev(firstKey));
-    const existingLast = lastIdx === 0 ? existingFirst : await withTimeout(storage.getWithRev(lastKey));
-    if (existingFirst?.value === asset.chunks[0] && existingLast?.value === asset.chunks[lastIdx]) {
-      stored.add(asset.hash);
-      continue;
-    }
     for (let i = 0; i < asset.chunks.length; i += 1) {
       const key = assetChunkKey(asset.hash, i);
+      const chunk = asset.chunks[i]!;
+      const existing = await withTimeout(storage.getWithRev(key));
+      if (existing?.value === chunk) continue;
+      const delay = options.waitForBudget?.() ?? 0;
+      if (delay > 0) return { pausedMs: delay };
       try {
-        await write(key, asset.chunks[i]!, undefined);
+        await write(key, chunk, undefined);
       } catch (error) {
         // Immutable content-addressed chunk: a concurrent write of the exact same hash is idempotent.
         if (errorCode(error) !== "conflict") throw error;
@@ -144,26 +193,44 @@ export async function storeFrameAssets(
     }
     stored.add(asset.hash);
   }
+  return { pausedMs: 0 };
 }
 
-/** Hydrates `goat-asset://sha256/<hash>?chunks=<n>` references back to verified raster data URLs before parsing. */
+/**
+ * Structurally hydrates `goat-asset://sha256/<hash>?chunks=<n>` references listed in the frame's
+ * top-level `assets` manifest back to verified raster data URLs before `parseFrame`.
+ * Never touches user text or fields outside `attrs.src` and `styles["background-image"]`.
+ * Returns `null` if any referenced chunk is missing or fails SHA-256 verification.
+ */
 export async function hydrateFrameAssets(
   storage: CanvasStorage,
   rawFrameJson: string,
   cache: Map<string, string> = new Map(),
 ): Promise<string | null> {
   if (!rawFrameJson.includes(ASSET_REF_PREFIX)) return rawFrameJson;
-  const refs = new Map<string, { readonly hash: string; readonly count: number }>();
-  for (const match of rawFrameJson.matchAll(ASSET_REF_RE)) {
-    const [ref, hash, rawCount] = match;
-    const count = Number(rawCount);
-    if (!hash || !Number.isInteger(count) || count < 1 || count > MAX_CHUNKS) return null;
-    refs.set(ref, { hash, count });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawFrameJson);
+  } catch {
+    return rawFrameJson;
   }
-  if (refs.size === 0) return rawFrameJson;
+  if (!isObj(parsed) || !Array.isArray(parsed.nodes) || !isObj(parsed.assets)) {
+    // No app-written asset manifest: any `goat-asset://` string is ordinary user content.
+    return rawFrameJson;
+  }
+
+  const manifest = parsed.assets;
+  const needed = new Map<string, number>();
+  for (const [hash, rawCount] of Object.entries(manifest)) {
+    if (!/^[0-9a-f]{64}$/.test(hash) || typeof rawCount !== "number" || !Number.isInteger(rawCount) || rawCount < 1 || rawCount > MAX_ASSET_CHUNKS) {
+      return null;
+    }
+    needed.set(hash, rawCount);
+  }
+  if (needed.size === 0) return rawFrameJson;
 
   const resolved = new Map<string, string>();
-  for (const [ref, { hash, count }] of refs) {
+  for (const [hash, count] of needed) {
     let dataUrl = cache.get(hash);
     if (dataUrl === undefined) {
       const parts = await Promise.all(
@@ -175,7 +242,23 @@ export async function hydrateFrameAssets(
       dataUrl = joined;
       cache.set(hash, dataUrl);
     }
-    resolved.set(ref, dataUrl);
+    resolved.set(`${ASSET_REF_PREFIX}${hash}?chunks=${count}`, dataUrl);
   }
-  return rawFrameJson.replace(ASSET_REF_RE, (ref) => resolved.get(ref) ?? ref);
+
+  const nodes = parsed.nodes.map((node) => {
+    if (!isObj(node)) return node;
+    let nextNode = node;
+    if (isObj(node.attrs) && typeof node.attrs.src === "string") {
+      const hydrated = resolved.get(node.attrs.src);
+      if (hydrated !== undefined) nextNode = { ...nextNode, attrs: { ...node.attrs, src: hydrated } };
+    }
+    if (isObj(node.styles) && typeof node.styles["background-image"] === "string" && node.styles["background-image"].includes(ASSET_REF_PREFIX)) {
+      const bg = node.styles["background-image"].replace(ASSET_REF_RE, (ref) => resolved.get(ref) ?? ref);
+      if (bg !== node.styles["background-image"]) nextNode = { ...nextNode, styles: { ...node.styles, "background-image": bg } };
+    }
+    return nextNode;
+  });
+
+  const { assets: _manifest, ...rest } = parsed;
+  return JSON.stringify({ ...rest, nodes });
 }

@@ -173,7 +173,13 @@ export class DocSync {
       if (this.stopped || !this.started) throw new Error("Storage is closed");
       if (byteLength(value) > this.storage.maxValueBytes) throw new Error("The artboard is too large");
       if (this.waitForBudget() > 0) throw new Error("Write limit reached. Try again in a minute");
-      if (assets.length > 0) await storeFrameAssets(this.storage, assets, (k, v, r) => this.write(k, v, r), this.storedAssets, this.assetCache);
+      if (assets.length > 0) {
+        const stored = await storeFrameAssets(this.storage, assets, (k, v, r) => this.write(k, v, r), this.storedAssets, {
+          cache: this.assetCache,
+          waitForBudget: () => this.waitForBudget(),
+        });
+        if (stored.pausedMs > 0) throw new Error("Write limit reached. Try again in a minute");
+      }
       const drafts = this.drafts.get(ticket) ?? new ConflictCopies(this.storage, (copy, data, rev) => this.write(copy, data, rev));
       this.drafts.set(ticket, drafts);
       await drafts.write(key, value);
@@ -375,7 +381,21 @@ export class DocSync {
       }
       try {
         if (extracted && extracted.assets.length > 0) {
-          await storeFrameAssets(this.storage, extracted.assets, (k, v, r) => this.write(k, v, r), this.storedAssets, this.assetCache);
+          const uploaded = await storeFrameAssets(this.storage, extracted.assets, (k, v, r) => this.write(k, v, r), this.storedAssets, {
+            cache: this.assetCache,
+            waitForBudget: () => this.waitForBudget(),
+          });
+          if (uploaded.pausedMs > 0) {
+            this.host.onStatus({ state: "unsaved", detail: "Saving again in a moment" });
+            this.pause(uploaded.pausedMs);
+            return;
+          }
+          const frameDelay = this.waitForBudget();
+          if (frameDelay > 0) {
+            this.host.onStatus({ state: "unsaved", detail: "Saving again in a moment" });
+            this.pause(frameDelay);
+            return;
+          }
         }
         if (value && this.copies.hasHostCopy(key, value)) await this.conflict(survey, key, value, ref, rawValue);
         else this.settleSlot(key, rawValue, await this.write(key, value, slot.rev), ref, doc, value);
@@ -442,7 +462,7 @@ export class DocSync {
     if (remote && this.slots.get(key)?.unclear?.includes(remote.value)) {
       this.copies.finish([key]);
       const hydrated = key.startsWith(FRAME_PREFIX) ? await hydrateFrameAssets(this.storage, remote.value, this.assetCache) : remote.value;
-      this.settleSlot(key, hydrated ?? remote.value, remote.rev, null, null, remote.value);
+      if (hydrated !== null) this.settleSlot(key, hydrated, remote.rev, null, null, remote.value);
       return;
     }
     if (mine === null) {
@@ -450,7 +470,7 @@ export class DocSync {
       if (!remote) this.slots.delete(key);
       else if (key.startsWith(FRAME_PREFIX)) {
         const hydrated = await hydrateFrameAssets(this.storage, remote.value, this.assetCache);
-        this.waitFor(key, await this.replace([{ key, value: hydrated ?? remote.value, wireValue: remote.value, rev: remote.rev }]));
+        this.waitFor(key, await this.replace([{ key, value: hydrated ?? "", wireValue: remote.value, rev: remote.rev }]));
       } else this.take(key, remote.value, remote.rev);
       return;
     }
@@ -467,10 +487,10 @@ export class DocSync {
     const sourceEntries: Entry[] = await Promise.all(sources.map(async (other) => {
       const slot = this.slots.get(other)!;
       const hydrated = slot.value !== null ? await hydrateFrameAssets(this.storage, slot.value, this.assetCache) : null;
-      return { key: other, value: hydrated ?? slot.value, wireValue: slot.value, rev: slot.rev };
+      return { key: other, value: slot.value === null ? null : (hydrated ?? ""), wireValue: slot.value, rev: slot.rev };
     }));
-    const entries: Entry[] = [{ key, value: hydratedTheirs ?? theirs, wireValue: theirs, rev: remote?.rev ?? 0 }, ...sourceEntries];
-    this.waitFor(key, await this.replace(entries, [key, ...sources], hydratedTheirs ?? theirs, theirs), sources);
+    const entries: Entry[] = [{ key, value: theirs === null ? null : (hydratedTheirs ?? ""), wireValue: theirs, rev: remote?.rev ?? 0 }, ...sourceEntries];
+    this.waitFor(key, await this.replace(entries, [key, ...sources], hydratedTheirs, theirs), sources);
   }
 
   /** Leaves a conflict open while artboards are too large for the copy that would settle it. */
@@ -522,7 +542,11 @@ export class DocSync {
         try {
           const ex = extracted.get(id);
           if (ex && ex.assets.length > 0) {
-            await storeFrameAssets(this.storage, ex.assets, (k, v, r) => this.write(k, v, r), this.storedAssets, this.assetCache);
+            const uploaded = await storeFrameAssets(this.storage, ex.assets, (k, v, r) => this.write(k, v, r), this.storedAssets, {
+              cache: this.assetCache,
+              waitForBudget: () => this.waitForBudget(),
+            });
+            if (uploaded.pausedMs > 0) throw new Error("rate_limited");
           }
           await this.copies.write(id, value!);
         } catch (error) {
@@ -598,10 +622,10 @@ export class DocSync {
       return true;
     }
     const hydrated = await hydrateFrameAssets(this.storage, value, this.assetCache);
-    await this.learnPageOf(hydrated ?? value);
+    if (hydrated !== null) await this.learnPageOf(hydrated);
     // This artboard has no local edits, but another one can show an edit of a layer that it changes.
     let replaced = false;
-    const large = await this.replace([{ key, value: hydrated ?? value, wireValue: value, rev: remote!.rev }], [], null, null, () => {
+    const large = await this.replace([{ key, value: hydrated ?? "", wireValue: value, rev: remote!.rev }], [], null, null, () => {
       const { frames } = this.host.getDoc();
       const id = key.slice(FRAME_PREFIX.length);
       // Copies take time. If the person has edited this artboard meanwhile, its own conflict comes first.

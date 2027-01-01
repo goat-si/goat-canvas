@@ -188,7 +188,7 @@ kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; 
 }
 /* Touch targets (44px / 52px topbar / 16px inputs) apply strictly to coarse pointers, never narrow desktop docks. */
 @media (pointer: coarse) {
-  :root { --top: 52px; }
+  :root, :root[data-embedded="true"] { --top: 52px; }
   .icon-button, .icon-button.is-small { width: 44px; height: 44px; }
   .button, .menu button, .text-button, .command-field { min-height: 44px; }
   .zoom-value { height: 44px; min-width: 44px; }

@@ -8,7 +8,6 @@ import { sendToChat } from "./chat.ts";
 import { canEditText } from "./textEdit.ts";
 
 export const TOOL_KEYS: Readonly<Record<string, Tool>> = { v: "select", h: "hand", f: "frame", r: "box", t: "text", c: "comment" };
-export const TOOL_CODES: Readonly<Record<string, Tool>> = { KeyV: "select", KeyH: "hand", KeyF: "frame", KeyR: "box", KeyT: "text", KeyC: "comment" };
 
 function isTyping(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || target.matches("input, textarea, select"));

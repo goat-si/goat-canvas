@@ -241,7 +241,8 @@ function readPasted(editor: Editor, data: DataTransfer | null, frameWidth?: numb
 
 /** Puts copied layers after the selection, inside a selected box, or on the page if they are artboards. */
 export function pasteInto(editor: Editor, data: DataTransfer | null): boolean {
-  if (data?.files && data.files.length > 0 && pasteImageFiles(editor, data.files)) return true;
+  const hasRichMarkup = Boolean(data?.getData(LAYERS_TYPE) || data?.getData("text/html"));
+  if (!hasRichMarkup && data?.files && data.files.length > 0 && pasteImageFiles(editor, data.files)) return true;
   const target = pasteTarget(editor);
   const { frames, items, dropped } = readPasted(editor, data, target?.frameWidth);
   if (items.length === 0) return false;

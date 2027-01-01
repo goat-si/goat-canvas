@@ -90,11 +90,11 @@ export async function readMarker(storage: CanvasStorage, copyKey: string) {
 
 type Marker = NonNullable<Awaited<ReturnType<typeof readMarker>>>;
 
-function hasReplacement(doc: CanvasDoc, key: string, marker: Marker): boolean {
+function hasReplacement(doc: CanvasDoc, key: string, marker: { readonly value: string | null; readonly destination: Marker["destination"] }): boolean {
   const to = marker.destination;
   const frame = to && doc.frames[to.id];
   if (!to || !frame || frame.restoredFrom !== key || frame.pageId !== to.page || frame.x !== to.x || frame.y !== to.y ||
-    frame.width !== to.width || frame.height !== to.height) return false;
+    frame.width !== to.width || frame.height !== to.height || !marker.value) return false;
   const original = parseFrame(marker.value);
   return !!original && original.frame.id === parseConflictKey(key)?.frameId && matchesCopy(doc, to.id, original, COPY_SUFFIX);
 }
@@ -111,12 +111,13 @@ export async function pruneRestoreMarkers(storage: CanvasStorage, current: () =>
   let kept = 1;
   for (const item of older) {
     const marker = await readMarker(storage, item.copyKey);
-    if (!marker?.destination || !hasReplacement(current(), item.copyKey, marker) || ++kept <= limit) continue;
+    if (!marker?.destination) continue;
+    const hydratedMarker = await hydrateFrameAssets(storage, marker.value);
+    const hydratedEntry = { ...marker, value: hydratedMarker };
+    if (!hasReplacement(current(), item.copyKey, hydratedEntry) || ++kept <= limit) continue;
     const saved = await storage.getWithRev(FRAME_PREFIX + marker.destination.id);
     const hydratedSaved = saved ? await hydrateFrameAssets(storage, saved.value) : null;
-    const hydratedMarker = await hydrateFrameAssets(storage, marker.value);
     const frame = hydratedSaved ? parseFrame(hydratedSaved) : null;
-    const hydratedEntry = hydratedMarker === null ? marker : { ...marker, value: hydratedMarker };
     if (!frame || !hasReplacement(current(), item.copyKey, hydratedEntry)) continue;
     const persisted = { ...current(), frames: { [frame.frame.id]: frame.frame }, nodes: frame.nodes };
     if (hasReplacement(persisted, item.copyKey, hydratedEntry)) await storage.delete(restoreMarkerKey(item.copyKey), { expectedRev: marker.rev });
@@ -127,12 +128,12 @@ async function readConflictCopy(storage: CanvasStorage, copyKey: string) {
   const direct = await storage.getWithRev(copyKey);
   if (direct) {
     const hydrated = await hydrateFrameAssets(storage, direct.value);
-    return { ...direct, value: hydrated ?? direct.value, backup: false, destination: null };
+    return { ...direct, value: hydrated, wireValue: direct.value, backup: false, destination: null };
   }
   const marker = await readMarker(storage, copyKey);
   if (!marker) return null;
   const hydrated = await hydrateFrameAssets(storage, marker.value);
-  return { ...marker, value: hydrated ?? marker.value, backup: true };
+  return { ...marker, value: hydrated, wireValue: marker.value, backup: true };
 }
 
 /** Lists stored conflict copies newest-first, optionally filtered to one artboard frameId. */
@@ -147,7 +148,7 @@ export async function listConflictCopies(storage: CanvasStorage, frameId?: strin
   const listed = await Promise.all(parsed.map(async (entry) => {
     const stored = entry.frameId ? await readConflictCopy(storage, entry.copyKey) : null;
     if (stored && doc && hasReplacement(doc, entry.copyKey, stored)) return null;
-    const frame = stored ? parseFrame(stored.value) : null;
+    const frame = stored?.value ? parseFrame(stored.value) : null;
     const name = frame && frame.frame.id === entry.frameId ? frame.nodes[frame.frame.id]?.name ?? null : null;
     return { ...entry, name, copyRev: stored?.rev };
   }));
@@ -197,7 +198,7 @@ export async function restoreConflictCopy(
 ): Promise<RestoreConflictResult> {
   assertConflictKey(copyKey);
   const stored = await readConflictCopy(storage, copyKey);
-  const parsed = stored ? parseFrame(stored.value) : null;
+  const parsed = stored?.value ? parseFrame(stored.value) : null;
   if (!stored || !parsed || parsed.frame.id !== parseConflictKey(copyKey)?.frameId) throw new Error("conflict_copy_unreadable");
 
   const mode = options.mode ?? "side-by-side";
@@ -313,7 +314,7 @@ export async function restoreConflictCopy(
   if (options.dismiss !== false) {
     dismissed = await dismissConflictCopy(storage, copyKey, stored.rev);
   }
-  return { doc: nextDoc, frameId: restoredFrameId, copyKey, copyRev: stored.rev, copyValue: stored.value, backup: stored.backup, dismissed };
+  return { doc: nextDoc, frameId: restoredFrameId, copyKey, copyRev: stored.rev, copyValue: stored.wireValue, backup: stored.backup, dismissed };
 }
 
 /** Permanently deletes a single conflict copy key (`conflict/...`). Refuses non-conflict keys. */
