@@ -83,6 +83,18 @@ export function applyOverrides(node: LayerNode, local: LayerNode): LayerNode {
   return (local.overrides ?? []).reduce((next, key) => write(next, key, read(local, key)), node);
 }
 
+/** Whether `next` was made with knowledge of every edit whose last author in `node` is `by`. */
+export const includesEdits = (node: LayerNode, next: LayerNode, by: string): boolean => Object.keys(node.edits ?? {}).every((field) => {
+  const last = version(node, field).authors[0];
+  return last?.name !== by || version(next, field).authors.some(({ name, upTo }) => name === by && upTo >= last.upTo);
+});
+
+/** Whether `next` was made with knowledge of an edit that `node` has and `base` has not. */
+export const knowsEdit = (node: LayerNode, base: LayerNode, next: LayerNode): boolean => Object.keys(node.edits ?? {}).some((field) => {
+  const last = version(node, field).authors[0];
+  return node.edits![field] !== base.edits?.[field] && last !== undefined && version(next, field).authors.some(({ name, upTo }) => name === last.name && upTo >= last.upTo);
+});
+
 /** A name for whoever edits from here on. */
 export const createAuthor = () => createId("").slice(0, 8);
 
@@ -105,8 +117,9 @@ export function noteEdits(before: LayerNode, after: LayerNode, author: string): 
   return Object.keys(edits).length > 0 ? { ...after, edits } : after;
 }
 
-/** Whether `a` has a newer version of a field than `b`. The order of child layers alone is not worth a write. */
-export const knowsMore = (a: LayerNode, b: LayerNode): boolean => Object.keys(a.edits ?? {}).some((field) => field !== "children" && newer(version(a, field), version(b, field)));
+/** Whether `a` has a newer version of a field than `b`. Of the child layers only their order counts, because each of them names its parent. */
+export const knowsMore = (a: LayerNode, b: LayerNode): boolean => Object.keys(a.edits ?? {}).some((field) => newer(version(a, field), version(b, field)) &&
+  (field !== "children" || !sameList(orderOf(a.children, b.children), orderOf(b.children, a.children))));
 
 /** `node` in its place, with each field that `other` has in a newer version. */
 export function mergeVersions(node: LayerNode, other: LayerNode): LayerNode {
@@ -117,119 +130,33 @@ export function mergeVersions(node: LayerNode, other: LayerNode): LayerNode {
 }
 
 /**
- * Fields of `node` whose last edit `next` was made without, and which look different there. `by` narrows them down to one author.
+ * Fields of `node` whose last edit `next` was made without, and which look different there. `by` narrows them down to these authors.
  */
-export function lostEdits(node: LayerNode, next: LayerNode, by?: string): string[] {
+export function lostEdits(node: LayerNode, next: LayerNode, by?: ReadonlySet<string>): string[] {
   if (node === next || !node.edits) return [];
   return Object.keys(node.edits).filter((field) => {
     const last = version(node, field).authors[0];
-    if (field === "children" || !last || (by !== undefined && last.name !== by)) return false;
+    if (field === "children" || !last || (by && !by.has(last.name))) return false;
     const included = version(next, field).authors.some(({ name, upTo }) => name === last.name && upTo >= last.upTo);
     return !included && !same(read(node, field), read(next, field));
   });
 }
 
-/** Whether `node` has an edit or a move that was made after `base`. The order of the layers inside is not one. */
-export const isEdited = (node: LayerNode, base: LayerNode): boolean => lostEdits(node, base).length > 0 || (node.moves ?? 0) > (base.moves ?? 0);
-
-/**
- * `mine`, so that what it has changed since `base` is shown instead of what `theirs` has there. `replaced` names the fields that
- * `theirs` has set too. What an instance inherits is no edit, and neither is an edit that was taken back.
- */
-export function putOnTop(base: LayerNode, mine: LayerNode, theirs: LayerNode, author: string): { readonly node: LayerNode; readonly replaced: readonly string[] } {
-  const noted = Object.keys(mine.edits ?? {}).filter((field) => newer(version(mine, field), version(base, field)));
-  const inherits = Boolean(mine.instanceOf || mine.sourceId);
-  const fields = [...new Set([...noted, ...(inherits ? [] : changedFields(base, mine))])].filter((field) => field !== "children");
-  const LINK = ["linkToArtboardId", "transition"];
-  const changed = (field: string): boolean => (LINK.includes(field) ? LINK : [field]).some((item) => !same(read(base, item), read(mine, item)));
-  const edits: Record<string, string> = { ...mine.edits };
-  const replaced: string[] = [];
-  const unknown = new Set(lostEdits(mine, theirs));
-  for (const field of fields) {
-    const [was, here, there] = [version(base, field), version(mine, field), version(theirs, field)];
-    if (!changed(field)) {
-      if (was.count > 0) edits[field] = text(was);
-      else delete edits[field];
-      continue;
-    }
-    const elsewhere = !same(read(base, field), read(theirs, field));
-    const equal = same(read(mine, field), read(theirs, field));
-    // Whoever has set it there has seen this edit, so theirs is the later one.
-    if (!equal && newer(there, here) && here.authors.length > 0 && !unknown.has(field)) continue;
-    if (elsewhere) replaced.push(field);
-    if (equal) continue;
-    if (elsewhere || newer(there, was)) edits[field] = editedAfter(here, there, author);
-  }
-  const { edits: _old, ...rest } = mine;
-  const node = JSON.stringify(edits) === JSON.stringify(mine.edits ?? {}) ? mine : { ...rest, ...(Object.keys(edits).length > 0 ? { edits } : {}) };
-  return { node, replaced };
+const orderOf = (list: readonly string[], other: readonly string[]) => list.filter((id) => other.includes(id));
+/** Whether `next` has the layers inside in another order than `node`, in which `by` has changed the list last, without knowing of that. */
+export function losesOrder(node: LayerNode, next: LayerNode, by: ReadonlySet<string>): boolean {
+  const last = version(node, "children").authors[0];
+  return last !== undefined && by.has(last.name) && !sameList(orderOf(node.children, next.children), orderOf(next.children, node.children)) &&
+    !version(next, "children").authors.some(({ name, upTo }) => name === last.name && upTo >= last.upTo);
 }
 
-/**
- * `mine` after `theirs` was stored in another artboard at the same moment. Where both have set a field since `base` and neither
- * knew of the other, `author` keeps what it has set. If all others would show `theirs`, the edit counts once more.
- */
-export function putAgain(base: LayerNode, mine: LayerNode, theirs: LayerNode, author: string): { readonly node: LayerNode; readonly replaced: readonly string[] } {
-  const unaware = new Set(lostEdits(theirs, mine));
-  const replaced = lostEdits(mine, theirs, author).filter((field) => unaware.has(field) && newer(version(theirs, field), version(base, field)));
-  const beaten = replaced.filter((field) => newer(version(theirs, field), version(mine, field)));
-  if (beaten.length === 0) return { node: mine, replaced };
-  return { node: { ...mine, edits: { ...mine.edits, ...Object.fromEntries(beaten.map((field) => [field, editedAfter(version(mine, field), version(theirs, field), author)])) } }, replaced };
+/** `node` with the value that `mine` has in this field, noted as an edit by someone who knows that of `theirs` too. */
+export function setLast(node: LayerNode, field: string, mine: LayerNode, theirs: LayerNode, author: string): LayerNode {
+  return { ...write(node, field, read(mine, field)), edits: { ...node.edits, [field]: editedAfter(version(mine, field), version(theirs, field), author) } };
 }
 
-/**
- * The fields in which `author` has set something in `mine` that gives way to `theirs`, although that was made without knowledge of
- * it. `sameRecord` says that `theirs` is the next version of the same record, so it is shown in any case.
- */
-export const overtaken = (mine: LayerNode, theirs: LayerNode, author: string, sameRecord: boolean): string[] =>
-  lostEdits(mine, theirs, author).filter((field) => sameRecord || newer(version(theirs, field), version(mine, field)));
-
-/** The items of `list` that keep their order among each other if as few as possible are moved to get to `next`. */
-function unmoved(list: readonly string[], next: readonly string[]): Set<string> {
-  const place = new Map(list.map((id, i) => [id, i]));
-  const ids = next.filter((id) => place.has(id));
-  const best = ids.map(() => 1);
-  const from = ids.map(() => -1);
-  let last = ids.length > 0 ? 0 : -1;
-  for (let i = 0; i < ids.length; i += 1) {
-    for (let j = 0; j < i; j += 1) {
-      if (place.get(ids[j]!)! < place.get(ids[i]!)! && best[j]! + 1 > best[i]!) [best[i], from[i]] = [best[j]! + 1, j];
-    }
-    if (best[i]! > best[last]!) last = i;
-  }
-  const kept = new Set<string>();
-  for (let i = last; i >= 0; i = from[i]!) kept.add(ids[i]!);
-  return kept;
-}
-
-/**
- * `theirs` with what `mine` has moved and added since `base`. Each of these goes behind the neighbour that it has in `mine`, and
- * a new one at the end stays at the end. What only `theirs` has moved stays there.
- */
-export function joinLists(base: readonly string[], mine: readonly string[], theirs: readonly string[]): string[] {
-  const [was, is] = [new Set(base), new Set(mine)];
-  const old = base.filter((id) => is.has(id));
-  const now = mine.filter((id) => was.has(id));
-  const still = sameList(old, now) ? new Set(old) : unmoved(old, now);
-  const list = theirs.filter((id) => !was.has(id) || !is.has(id) || still.has(id));
-  const listed = new Set(list);
-  mine.forEach((id, i) => {
-    if (listed.has(id)) return;
-    const neighbour = mine.slice(0, i).findLast((item) => listed.has(item));
-    const atEnd = !was.has(id) && neighbour !== undefined && was.has(neighbour) && !mine.slice(i).some((item) => was.has(item));
-    list.splice(atEnd ? list.length : neighbour === undefined ? 0 : list.indexOf(neighbour) + 1, 0, id);
-    listed.add(id);
-  });
-  return list;
-}
-
-/** `mine` with the order and the new layers of both sides. Where both have moved the same layer, `mine` decides. */
-export function joinChildren(base: LayerNode, mine: LayerNode, theirs: LayerNode, author: string): LayerNode {
-  const [was, here, there] = [base, mine, theirs].map((node) => version(node, "children")) as [Version, Version, Version];
-  if (!newer(here, was) || !newer(there, was)) return mine;
-  const children = joinLists(base.children, mine.children, theirs.children);
-  return { ...mine, children, edits: { ...mine.edits, children: editedAfter(here, there, author) } };
-}
+/** How often a field has been edited. */
+export const editCount = (node: LayerNode, field: string): number => version(node, field).count;
 
 /**
  * A layer holds text or layers. If one person typed into an empty box while another put a layer in it, the text becomes the

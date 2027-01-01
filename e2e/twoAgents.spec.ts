@@ -86,6 +86,20 @@ for (const place of ["embedded", "standalone"] as const) {
         await noCopies(pair);
       });
 
+      test("changes of two artboards at once both stay as a whole, and nothing is left behind", async ({ page, context }) => {
+        const pair = await open({ page, context });
+        for (let round = 0; round < ROUNDS; round += 1) {
+          const ops = (who: string) => [box(`${who}-a-${round}`), box(`${who}-b-${round}`, "demo-pricing")];
+          const answers = await both(pair, ops("one"), ops("two"));
+          const [hero, pricing] = [await layers(pair), await layers(pair, "demo-pricing")];
+          expect(answers.map((answer) => answer.ok), said(answers)).toEqual([true, true]);
+          for (const who of ["one", "two"]) expect([hero.has(`${who}-a-${round}`), pricing.has(`${who}-b-${round}`)], who).toEqual([true, true]);
+        }
+        for (const frameId of [HERO, "demo-pricing"]) await agree(pair, frameId);
+        await noCopies(pair);
+        await expect.poll(() => pair.keys("lock/")).toEqual([]);
+      });
+
       test("an insert against the delete of its parent: one of them happens, and the other agent hears of the conflict", async ({ page, context }) => {
         const pair = await open({ page, context });
         let oneAfterTheOther = 0;
@@ -310,15 +324,26 @@ for (const place of ["embedded", "standalone"] as const) {
 }
 
 test("a save that takes too long is answered as not confirmed within GOAT's limit, and arrives once", async ({ page }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   const pair = await embeddedPair(page);
-  await pair.slow({ min: 6000, max: 6000 });
-  const start = Date.now();
-  const answer = await pair.call(0, "patch_layers", { ops: [box("late")] });
-  expect(Date.now() - start).toBeLessThan(12_000);
-  expect(answer).toMatchObject({ ok: false, code: "unconfirmed" });
+  const patch = async (id: string) => {
+    const start = Date.now();
+    const answer = await pair.call(0, "patch_layers", { ops: [box(id)] });
+    expect(Date.now() - start).toBeLessThan(12_000);
+    return answer;
+  };
+  // The first look at the storage takes 8 seconds. Then the change is sent.
+  await pair.slow({ min: 4000, max: 4000 });
+  expect(await patch("late")).toMatchObject({ ok: false, code: "unconfirmed" });
   await pair.slow({ min: 0, max: 4 });
   for (const view of pair.views) await expect(view.locator('[data-layer-id="late"]')).toHaveCount(1, { timeout: 15_000 });
   expect((await layers(pair)).has("late")).toBe(true);
+  // Here the time is over before anything was sent. So nothing may arrive later either.
+  await pair.slow({ min: 6000, max: 6000 });
+  expect(await patch("never")).toMatchObject({ ok: false, code: "not_saved" });
+  await pair.slow({ min: 0, max: 4 });
+  await page.waitForTimeout(8000);
+  expect((await layers(pair)).has("never")).toBe(false);
+  expect(await pair.call(0, "patch_layers", { ops: [box("after")] })).toMatchObject({ ok: true });
   await noCopies(pair);
 });

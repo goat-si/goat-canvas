@@ -51,18 +51,21 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
     commit: outside, comment: outside, reply: outside, resolve: outside, screenshot,
   };
 
-  /** `made` holds the IDs that the same call has given to new layers before. It gives them again in the same order. */
-  const open = (doc: CanvasDoc, made: string[]): Draft => {
-    let count = 0;
+  /** `made` holds the IDs that the same call has given to new layers before, by operation. `pin` belongs to the call too. */
+  const open = (doc: CanvasDoc, made: Map<string, string>, pin: NonNullable<McpHost["pin"]>): Draft => {
+    const counts = new Map<number, number>();
     const draft: Draft = {
       doc, label: "Agent edit", changed: [], keys: [], ids: [],
       host: {
         ...live,
         getDoc: () => draft.doc,
-        newId(prefix) {
-          const id = made[count]?.startsWith(prefix) ? made[count]! : createId(prefix);
-          made[count] = id;
-          count += 1;
+        pin,
+        newId(prefix, index, of) {
+          const count = counts.get(index) ?? 0;
+          if (of === undefined) counts.set(index, count + 1);
+          const name = `${index}/${prefix}/${of ?? count}`;
+          const id = made.get(name) ?? createId(prefix);
+          made.set(name, id);
           return id;
         },
         commit(result, label, uses) {
@@ -90,7 +93,8 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
     const shown = editor.state.doc;
     const stored = sync.storedDoc();
     let made: readonly [before: CanvasDoc, after: CanvasDoc] = [shown, shown];
-    const newIds: string[] = [];
+    const newIds = new Map<string, string>();
+    const pin: NonNullable<McpHost["pin"]> = {};
 
     const conflict = (now: CanvasDoc, { id, name, fields }: Clash) => new ToolError("conflict", fields[0] === "deleted"
       ? `"${name}" was changed or deleted by someone else at the same time. Read it again, then patch. Nothing was applied`
@@ -111,7 +115,7 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
     const explain = async (error: unknown, now: CanvasDoc): Promise<unknown> => {
       if (!(error instanceof ToolError) || !OVERTAKEN.has(error.code)) return error;
       for (const earlier of [shown, stored]) {
-        const draft = open(earlier, []);
+        const draft = open(earlier, new Map(), {});
         const fitted = await work(draft.host).then(() => true, () => false);
         if (!fitted) continue;
         return new ToolError("conflict", `${error.message.replace(/\. Nothing was applied$/, "")}. Someone else has changed this at the same time. Read it again, then patch. Nothing was applied`, { ...error.details, currentRev: revisions(now, earlier, draft.doc) });
@@ -120,12 +124,14 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
     };
 
     try {
-      return await sync.transact(async (doc) => {
-        const draft = open(doc, newIds);
+      return await sync.transact(async (doc, isStored) => {
+        // The revisions were right when the change was stored. What the person has done since does not count.
+        pin.passed = isStored;
+        const draft = open(doc, newIds, pin);
         const value = await work(draft.host).catch(async (error) => Promise.reject(await explain(error, doc)));
         made = [doc, draft.doc];
-        // A caller who has named the right revision has seen everything in it.
-        const clash = guarded ? null : findClash([stored, doc], made);
+        // A caller who has named the right revision has seen everything that is stored, but the storage can have refused an edit of the person.
+        const clash = findClash([guarded ? sync.storedDoc() : stored, doc], made);
         const problem = clash ? conflict(doc, clash) : typed(doc);
         if (problem) throw problem;
         return {
@@ -149,6 +155,8 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
           });
         case "contended":
           throw new ToolError("conflict", "Others kept changing the same artboard while this was being saved. Read it again, then patch. Nothing was applied", { currentRev });
+        case "overtaken":
+          throw new ToolError("conflict", "Someone else has changed the same artboards while this was being saved. Read them again, then patch. Nothing was applied", { currentRev: { ...currentRev, ...error.revs } });
         case "partly":
           throw new ToolError("partly_saved", "Someone else changed the same artboards at the same moment, so only a part of the change was saved. Read them again before you go on", { saved: error.keys.map((key) => key.slice(key.lastIndexOf("/") + 1)), currentRev });
         default:

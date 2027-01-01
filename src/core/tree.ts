@@ -45,12 +45,18 @@ export function isInside(doc: CanvasDoc, nodeId: string, containerId: string): b
   return nodeId === containerId || ancestorsOf(doc, nodeId).some((node) => node.id === containerId);
 }
 
-/** Whether `after` takes the place away that a text layer has in `before`: it is gone, holds no text any more, or is somewhere else. */
+/**
+ * Whether `after` takes the place away that a text layer has in `before`: it is gone, holds no text any more, is somewhere else or
+ * out of sight, or belongs to an instance only in one of the two, so that its text is edited in another way.
+ */
 export function losesPlace(before: CanvasDoc, after: CanvasDoc, nodeId: string): boolean {
   const node = after.nodes[nodeId];
   if (!node || node.text === undefined || node.children.length > 0) return true;
-  const place = (doc: CanvasDoc) => [frameOf(doc, nodeId)?.pageId ?? "", doc.nodes[nodeId]?.tag ?? "", ...ancestorsOf(doc, nodeId).map(({ id }) => id)];
-  return !sameList(place(before), place(after));
+  const chain = (doc: CanvasDoc) => (doc.nodes[nodeId] ? [doc.nodes[nodeId]!, ...ancestorsOf(doc, nodeId)] : []);
+  const place = (doc: CanvasDoc) => [frameOf(doc, nodeId)?.pageId ?? "", doc.nodes[nodeId]?.tag ?? "", String(chain(doc).some((item) => item.instanceOf || item.sourceId)), ...chain(doc).map(({ id }) => id)];
+  const unseen = (doc: CanvasDoc) => chain(doc).filter((item) => item.hidden || item.styles.display === "none").map(({ id }) => id);
+  const was = unseen(before);
+  return !sameList(place(before), place(after)) || unseen(after).some((id) => !was.includes(id));
 }
 
 /** Drops every layer whose ancestor is in the list too. Keeps document order of the input. */
@@ -80,6 +86,22 @@ export function shallowEqual(a: Readonly<Record<string, unknown>>, b: Readonly<R
 }
 
 export const sameList = (a: readonly string[], b: readonly string[]) => a === b || (a.length === b.length && a.every((id, i) => id === b[i]));
+
+/**
+ * Goes back to the list `to` where `current` still has the order of `from`. What someone else has put in since stays behind the
+ * same neighbour, or at the end. If someone else has changed the order, theirs stays.
+ */
+export function orderBack(to: readonly string[], from: readonly string[], current: readonly string[]): readonly string[] {
+  if (!sameList(current.filter((id) => from.includes(id)), from.filter((id) => current.includes(id)))) return current;
+  const list = to.filter((id) => !from.includes(id) || current.includes(id));
+  current.forEach((id, i) => {
+    if (from.includes(id) || list.includes(id)) return;
+    const before = current.slice(0, i).findLast((item) => list.includes(item));
+    const after = current.slice(i + 1).find((item) => list.includes(item));
+    list.splice(after === undefined ? list.length : before === undefined ? list.indexOf(after) : list.indexOf(before) + 1, 0, id);
+  });
+  return list;
+}
 
 export function sameLinks(a: LayerNode, b: LayerNode): boolean {
   return a.component === b.component && a.instanceOf === b.instanceOf && a.sourceId === b.sourceId &&

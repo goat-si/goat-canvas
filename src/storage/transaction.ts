@@ -32,21 +32,25 @@ export interface Call {
 
 /**
  * `busy` and `refused`: nothing was stored. `contended`: others were faster each time, nothing was stored. `partly`: some of
- * the keys are stored and could not be taken back. `unconfirmed`: nobody knows yet.
+ * the keys are stored and could not be taken back. `overtaken`: someone else has changed what the caller relied on, or what was
+ * stored first, and nothing of the change is left. `unconfirmed`: nobody knows yet.
  */
-export type StoreProblem = "busy" | "refused" | "contended" | "partly" | "unconfirmed";
+export type StoreProblem = "busy" | "refused" | "contended" | "partly" | "overtaken" | "unconfirmed";
 
 export class StoreError extends Error {
   readonly problem: StoreProblem;
   /** The error code of the storage, if there was one. */
   readonly code: string | undefined;
   readonly keys: readonly string[];
-  constructor(problem: StoreProblem, code?: string, keys: readonly string[] = []) {
+  /** Stored revisions of artboards whose newer version is not on screen yet. */
+  readonly revs: Readonly<Record<string, number | null>>;
+  constructor(problem: StoreProblem, code?: string, keys: readonly string[] = [], revs: StoreError["revs"] = {}) {
     super(code ? `${problem}: ${code}` : problem);
     this.name = "StoreError";
     this.problem = problem;
     this.code = code;
     this.keys = keys;
+    this.revs = revs;
   }
 }
 

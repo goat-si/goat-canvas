@@ -5,38 +5,13 @@ import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { DocSync, type SaveStatus } from "../../src/storage/sync.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
 import { sampleDoc, treeProblems } from "../helpers.ts";
+import { generator, unreliable } from "./unreliable.ts";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
-
-function generator(seed: number) {
-  let state = seed;
-  return (limit: number) => {
-    state = (state * 48271) % 2147483647;
-    return state % limit;
-  };
-}
-
-/** Answers late, and now and then loses the answer of a write that did land. */
-function unreliable(storage: CanvasStorage, random: (limit: number) => number, calm: () => boolean): CanvasStorage {
-  const late = async <T>(work: () => Promise<T>, write: boolean): Promise<T> => {
-    await new Promise((resolve) => setTimeout(resolve, random(60)));
-    const result = await work();
-    await new Promise((resolve) => setTimeout(resolve, random(60)));
-    if (write && !calm() && random(12) === 0) throw new Error("storage_timeout");
-    return result;
-  };
-  return {
-    ...storage,
-    getWithRev: (key) => late(() => storage.getWithRev(key), false),
-    set: (key, value, options) => late(() => storage.set(key, value, options), true),
-    delete: (key, options) => late(() => storage.delete(key, options), true),
-    onChange: (callback) => storage.onChange((event) => setTimeout(callback, random(80), event)),
-  };
-}
 
 const content = (doc: CanvasDoc) => ({
   frames: Object.fromEntries(Object.values(doc.frames).map((frame) => [frame.id, { ...frame, rev: 0 }])),
@@ -91,7 +66,7 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
       getDoc: () => client.doc, onStatus: (status) => void (client.status = status), onConflict: () => {},
       adopt(doc, _changed, replaced) {
         client.doc = doc;
-        for (const { theirs, fields } of [...(replaced?.nodes ?? []), ...(replaced?.beaten ?? []).map(({ mine, fields }) => ({ theirs: mine, fields }))]) replacedWords.push(...fields.flatMap((field) => (field === "text" ? [theirs.text ?? ""] : field === "attrs.title" ? [theirs.attrs.title ?? ""] : [])));
+        for (const { theirs, fields } of replaced ?? []) replacedWords.push(...fields.flatMap((field) => (field === "text" ? [theirs.text ?? ""] : field === "attrs.title" ? [theirs.attrs.title ?? ""] : [])));
       },
     });
     const loading = client.sync.load();

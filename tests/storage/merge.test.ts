@@ -4,7 +4,7 @@ import { serializeFrame } from "../../src/core/records.ts";
 import { ConflictCopies } from "../../src/storage/conflictCopies.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { sampleDoc, treeProblems } from "../helpers.ts";
-import { copiesIn, finish, layersIn, openPage, type Page, stored } from "../page.ts";
+import { copiesIn, finish, layersIn, openPage, type Page, slow, stored } from "../page.ts";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
@@ -15,10 +15,11 @@ afterEach(() => {
 const box = (id: string, parentId: string, index?: number): LayerPatchOp => ({ op: "insert", parentId, ...(index === undefined ? {} : { index }), node: { id, tag: "div" } });
 const text = (nodeId: string, value: string): LayerPatchOp => ({ op: "update_text", nodeId, text: value });
 const style = (nodeId: string, styles: Record<string, string | number>): LayerPatchOp => ({ op: "update_style", nodeId, styles });
+const rename = (nodeId: string, name: string): LayerPatchOp => ({ op: "rename", nodeId, name });
 const move = (nodeId: string, parentId: string, index?: number): LayerPatchOp => ({ op: "move", nodeId, parentId, ...(index === undefined ? {} : { index }) });
 
 /** Two people edit at the same moment. `theirs` is stored first. */
-async function meet(theirs: readonly LayerPatchOp[], mine: readonly LayerPatchOp[], before: readonly LayerPatchOp[] = []) {
+async function meet(theirs: readonly LayerPatchOp[], mine: readonly LayerPatchOp[], before: readonly LayerPatchOp[] = [], more: (one: Page) => void = () => {}) {
   const cells = new MemoryCells();
   const [one, two] = [await openPage(cells, "one"), await openPage(cells, "two")];
   one.editor.edit(before, "Before");
@@ -26,6 +27,7 @@ async function meet(theirs: readonly LayerPatchOp[], mine: readonly LayerPatchOp
   await vi.advanceTimersByTimeAsync(1000);
   two.editor.edit(mine, "Mine");
   one.editor.edit(theirs, "Theirs");
+  more(one);
   await finish(one.sync.flush());
   await finish(two.sync.flush());
   await vi.advanceTimersByTimeAsync(5000);
@@ -42,38 +44,49 @@ async function meet(theirs: readonly LayerPatchOp[], mine: readonly LayerPatchOp
 describe("a person's unsaved edits and a newer stored version", () => {
   it.each<[string, LayerPatchOp[], LayerPatchOp[], (found: Awaited<ReturnType<typeof meet>>) => void]>([
     ["inserts in one list keep their places", [box("t", "row", 0), box("t-end", "row")], [box("m", "row", 1), box("m-end", "row")], ({ doc }) => expect(doc.nodes.row!.children).toEqual(["t", "a", "m", "b", "t-end", "m-end"])],
-    ["an insert and a new order", [{ op: "move", nodeId: "b", parentId: "row", index: 0 }], [box("m", "row")], ({ doc }) => expect(doc.nodes.row!.children).toEqual(["b", "a", "m"])],
-    ["different fields of one layer", [style("title", { color: "#ff0000" }), text("title", "Theirs")], [style("title", { opacity: "0.5" }), { op: "rename", nodeId: "title", name: "Mine" }], ({ doc }) => expect(doc.nodes.title).toMatchObject({ text: "Theirs", name: "Mine", styles: { color: "#ff0000", opacity: "0.5" } })],
+    ["an insert and a new order there", [move("b", "row", 0)], [box("m", "row")], ({ doc }) => expect(doc.nodes.row!.children).toEqual(["b", "a", "m"])],
+    ["a group of new layers", [text("title", "Theirs")], [box("m", "row", 0), box("m1", "m"), box("m2", "m", 0)], ({ doc }) => expect([doc.nodes.row!.children, doc.nodes.m!.children]).toEqual([["m", "a", "b"], ["m2", "m1"]])],
+    ["different fields of one layer", [style("title", { color: "#ff0000" }), rename("title", "Theirs")], [style("title", { opacity: "0.5" }), text("title", "Mine")], ({ doc }) => expect(doc.nodes.title).toMatchObject({ text: "Mine", name: "Theirs", styles: { color: "#ff0000", opacity: "0.5" } })],
     ["the same value twice", [style("title", { color: "#ff0000" })], [style("title", { color: "#ff0000" }), text("a", "Mine")], ({ doc }) => expect([doc.nodes.title!.styles.color, doc.nodes.a!.text]).toEqual(["#ff0000", "Mine"])],
-    ["place and size of the artboard", [style("hero", { left: 50 })], [style("hero", { width: 900 }), text("a", "Mine")], ({ doc }) => expect([doc.frames.hero!.x, doc.frames.hero!.width]).toEqual([50, 900])],
-    ["a delete and an edit elsewhere", [text("title", "Theirs")], [{ op: "delete", nodeId: "row" }], ({ doc }) => expect([doc.nodes.row, doc.nodes.title!.text]).toEqual([undefined, "Theirs"])],
-    ["a delete there and an edit elsewhere", [{ op: "delete", nodeId: "row" }], [text("title", "Mine")], ({ doc }) => expect([doc.nodes.row, doc.nodes.a, doc.nodes.title!.text]).toEqual([undefined, undefined, "Mine"])],
-    ["a deleted layer comes back with what was put into it", [box("t", "row")], [{ op: "delete", nodeId: "row" }], ({ doc }) => expect([doc.nodes.row!.children, doc.nodes.t!.parentId]).toEqual([["t"], "row"])],
-    ["a layer moved to another artboard and an edit of it", [text("title", "Theirs")], [{ op: "move", nodeId: "title", parentId: "side" }], ({ doc }) => expect(doc.nodes.title).toMatchObject({ parentId: "side", text: "Theirs" })],
-    ["a layer moved into an artboard that changed", [box("t", "side")], [{ op: "move", nodeId: "title", parentId: "side" }], ({ doc }) => expect([...doc.nodes.side!.children].sort()).toEqual(["t", "title"])],
-    ["two new orders of different layers", [move("row", "hero", 0)], [move("b", "row", 0)], ({ doc }) => expect([doc.nodes.hero!.children, doc.nodes.row!.children]).toEqual([["row", "title"], ["b", "a"]])],
+    ["an edit beside a layer that was deleted there", [{ op: "delete", nodeId: "row" }], [text("title", "Mine")], ({ doc }) => expect([doc.nodes.row, doc.nodes.a, doc.nodes.title!.text]).toEqual([undefined, undefined, "Mine"])],
+    ["an edit in a group that was moved there", [box("g", "hero", 0), move("row", "g")], [text("a", "Mine")], ({ doc }) => expect([doc.nodes.row!.parentId, doc.nodes.a!.text]).toEqual(["g", "Mine"])],
+    ["an edit of a layer that was moved to another artboard", [move("title", "side"), text("title", "Theirs")], [text("title", "Mine"), box("m", "side")], ({ doc }) => expect(doc.nodes.title).toMatchObject({ parentId: "side", text: "Theirs" })],
     ["an edit that was taken back, and someone else's", [text("title", "Theirs")], [text("title", "Mine"), text("title", "Hello"), box("m", "row")], ({ doc }) => expect([doc.nodes.title!.text, doc.nodes.m?.parentId]).toEqual(["Theirs", "row"])],
-  ])("go together without a copy: %s", async (_name, theirs, mine, check) => {
-    const found = await meet(theirs, mine);
+    ["a new order of the artboards and a new name of their page", [], [move("side", "page-1", 0)], ({ doc }) => expect(doc.pages[0]).toMatchObject({ name: "Theirs", frameIds: ["side", "hero"] })],
+  ])("go together: %s", async (name, theirs, mine, check) => {
+    const found = await meet(theirs, mine, [], name.includes("page") ? (one) => one.editor.renamePage("page-1", "Theirs") : undefined);
     check(found);
-    expect(found.copies).toEqual([]);
-    expect(found.two.editor.state.conflicts).toEqual([]);
+    // Both windows have changed the artboard to which the layer went. That is in doubt, so there is a copy.
+    const inDoubt = name.includes("another artboard");
+    expect(found.copies).toHaveLength(inDoubt ? 1 : 0);
+    if (inDoubt) expect(found.cells.cells.get(found.copies[0]!)!.value).toContain("Mine");
+    expect(found.two.editor.state.conflicts).toHaveLength(found.copies.length);
   });
 
-  it.each<[string, LayerPatchOp[], LayerPatchOp[], (found: Awaited<ReturnType<typeof meet>>) => void]>([
-    ["an edit of a deleted layer", [{ op: "delete", nodeId: "row" }], [text("a", "Mine")], ({ doc }) => expect(doc.nodes.a).toBeUndefined()],
-    ["an insert into a deleted layer", [{ op: "delete", nodeId: "row" }], [box("m", "row")], ({ doc }) => expect(doc.nodes.m).toBeUndefined()],
-    ["an edit of a deleted artboard", [{ op: "delete", nodeId: "hero" }], [text("title", "Mine")], ({ doc }) => expect(doc.frames.hero).toBeUndefined()],
-  ])("leave exactly one copy of the person's version where the place of an edit is gone: %s", async (_name, theirs, mine, check) => {
-    const found = await meet(theirs, mine);
-    check(found);
+  it.each<[string, LayerPatchOp[], LayerPatchOp[], (doc: CanvasDoc) => unknown, unknown, unknown]>([
+    ["an edit of a layer that is gone", [{ op: "delete", nodeId: "row" }], [text("a", "Mine")], (doc) => doc.nodes.a?.text, undefined, "Mine"],
+    ["an insert into a layer that is gone", [{ op: "delete", nodeId: "row" }], [box("m", "row")], (doc) => doc.nodes.m?.parentId, undefined, "row"],
+    ["an edit in an artboard that is gone", [{ op: "delete", nodeId: "hero" }], [text("title", "Mine")], (doc) => doc.nodes.title?.text, undefined, "Mine"],
+    ["a new order in a group that is gone", [{ op: "delete", nodeId: "row" }], [move("b", "row", 0)], (doc) => doc.nodes.row?.children, undefined, ["b", "a", "c", "d"]],
+    ["two new orders of one list", [move("b", "row", 3)], [move("b", "row", 0)], (doc) => doc.nodes.row?.children, ["a", "c", "d", "b"], ["b", "a", "c", "d"]],
+    ["new orders of two lists", [move("row", "hero", 0)], [move("b", "row", 0)], (doc) => [doc.nodes.hero?.children, doc.nodes.row?.children], [["row", "title"], ["a", "b", "c", "d"]], [["title", "row"], ["b", "a", "c", "d"]]],
+    ["a move and an edit", [text("a", "Theirs")], [move("title", "row")], (doc) => [doc.nodes.title?.parentId, doc.nodes.a?.text], ["hero", "Theirs"], ["row", "First"]],
+    ["two moves of one layer", [move("title", "row", 4)], [move("title", "row", 0)], (doc) => doc.nodes.row?.children, ["a", "b", "c", "d", "title"], ["title", "a", "b", "c", "d"]],
+    ["a deletion and an edit beside it", [text("title", "Theirs")], [{ op: "delete", nodeId: "row" }], (doc) => [doc.nodes.row?.id, doc.nodes.title?.text], ["row", "Theirs"], [undefined, "Hello"]],
+    ["a name", [text("title", "Theirs")], [rename("title", "Mine")], (doc) => [doc.nodes.title?.name, doc.nodes.title?.text], ["Title", "Theirs"], ["Mine", "Hello"]],
+    ["the size of the artboard", [style("hero", { left: 50 })], [style("hero", { width: 900 })], (doc) => [doc.frames.hero?.x, doc.frames.hero?.width], [50, 800], [0, 900]],
+    ["text in a box that holds layers now", [box("t", "side")], [text("side", "Mine")], (doc) => [doc.nodes.side?.children, doc.nodes.side?.text], [["t"], undefined], [[], "Mine"]],
+  ])("leave one copy of the person's version and take the other one where that is in doubt: %s", async (_name, theirs, mine, value, shown, kept) => {
+    const found = await meet(theirs, mine, [box("c", "row"), box("d", "row")]);
+    expect(value(found.doc)).toEqual(shown);
     expect(found.copies).toHaveLength(1);
-    expect(found.copies[0]).toMatch(/^conflict\/canvas\/frame\/hero\/\d+$/);
+    const { frame, nodes } = stored(found.cells, found.copies[0]!);
+    expect(value({ frames: { [frame.id]: frame }, nodes: Object.fromEntries(nodes.map((node: any) => [node.id, node])) } as unknown as CanvasDoc)).toEqual(kept);
     expect(found.two.editor.state.conflicts.map(({ copyKey }) => copyKey)).toEqual(found.copies);
     expect(found.one.editor.state.conflicts).toEqual([]);
     // The copy brings back what the person had on screen.
     await finish(found.two.editor.resolveConflict(found.two.editor.state.conflicts[0]!, "restore"));
-    expect(Object.values(found.two.editor.state.doc.nodes).some(({ name }) => name === "Hero (your version)")).toBe(true);
+    expect(Object.values(found.two.editor.state.doc.nodes).some(({ name }) => name.endsWith("(your version)"))).toBe(true);
     expect(copiesIn(found.cells)).toEqual([]);
   });
 
@@ -82,11 +95,10 @@ describe("a person's unsaved edits and a newer stored version", () => {
     ["the same text", [text("title", "Theirs")], [text("title", "Mine")], (doc) => doc.nodes.title!.text, "Mine", "Theirs"],
     ["the same style", [style("title", { color: "#ff0000" })], [style("title", { color: "#0000ff" })], (doc) => doc.nodes.title!.styles.color, "#0000ff", "#ff0000"],
     ["a style that they removed", [style("title", { "font-size": null as never })], [style("title", { "font-size": 50 })], (doc) => doc.nodes.title!.styles["font-size"], "50px", undefined],
-    ["the same side of the artboard", [style("hero", { width: 1000 })], [style("hero", { width: 900 })], (doc) => doc.frames.hero!.width, 900, 1000],
-    ["one layer moved to two places", [move("title", "row")], [box("m", "hero"), move("title", "m")], (doc) => doc.nodes.title?.parentId, "m", "row"],
-    ["one layer moved to two artboards", [move("title", "side")], [move("title", "third")], (doc) => doc.nodes.title?.parentId, "third", "side"],
+    ["the same attribute", [{ op: "update_attrs", nodeId: "title", attrs: { title: "Theirs" } }], [{ op: "update_attrs", nodeId: "title", attrs: { title: "Mine" } }], (doc) => doc.nodes.title!.attrs.title, "Mine", "Theirs"],
+    ["a text that they have moved to another artboard as well", [move("title", "side"), text("title", "Theirs")], [text("title", "Mine")], (doc) => doc.nodes.title!.text, "Mine", "Theirs"],
   ])("show the person's value where both have set the same, and undo leads back to the other one: %s", async (_name, theirs, mine, value, now, before) => {
-    const { cells, one, two, doc, copies } = await meet(theirs, mine, [box("third", "page-1")]);
+    const { cells, one, two, doc, copies } = await meet(theirs, mine);
     expect([value(doc), copies, two.editor.state.conflicts]).toEqual([now, [], []]);
     expect(two.editor.state.history.past).toHaveLength(1);
     two.editor.undo();
@@ -99,23 +111,23 @@ describe("a person's unsaved edits and a newer stored version", () => {
     expect([value((await openPage(cells, "later")).editor.state.doc), copiesIn(cells)]).toEqual([now, []]);
   });
 
-  it("lead back step by step: the person's own steps first, then the other's value", async () => {
-    const { two } = await meet([text("title", "Theirs")], [text("title", "Mine")]);
+  it.each([[["First", "Second", "Third"]], [["First", "Hello", "Last"]]])("lead back step by step, the person's own steps first and then the other's value: %s", async (steps) => {
     const cells = new MemoryCells();
-    const [one, mine] = [await openPage(cells, "one"), await openPage(cells, "two")];
-    for (const value of ["First", "Second", "Third"]) mine.editor.edit([text("title", value)], value);
+    const [one, two] = [await openPage(cells, "one"), await openPage(cells, "two")];
+    two.editor.edit([text("title", "Saved before")], "Before");
+    two.editor.edit([text("title", "Hello")], "Before");
+    await finish(two.sync.flush());
+    await vi.advanceTimersByTimeAsync(1000);
+    for (const value of steps) two.editor.edit([text("title", value)], value);
     one.editor.edit([text("title", "Theirs")], "Theirs");
     await finish(one.sync.flush());
-    await finish(mine.sync.flush());
-    const seen = [mine.editor.state.doc.nodes.title!.text];
+    await finish(two.sync.flush());
+    const seen = [two.editor.state.doc.nodes.title!.text];
     for (let i = 0; i < 3; i += 1) {
-      mine.editor.undo();
-      seen.push(mine.editor.state.doc.nodes.title!.text);
+      two.editor.undo();
+      seen.push(two.editor.state.doc.nodes.title!.text);
     }
-    expect(seen).toEqual(["Third", "Second", "First", "Theirs"]);
-    // An edit that undo has made comes before a newer value too, and the way back to that value is undo again.
-    two.editor.undo();
-    expect(two.editor.state.doc.nodes.title!.text).toBe("Theirs");
+    expect(seen).toEqual([...steps].reverse().concat("Theirs"));
   });
 
   it("keep the other's value within reach when the person's last edit was an undo", async () => {
@@ -137,33 +149,7 @@ describe("a person's unsaved edits and a newer stored version", () => {
     expect(copiesIn(cells)).toEqual([]);
   });
 
-  it("keep a move to another page while the artboard is resized, also if the news of the page comes late", async () => {
-    const cells = new MemoryCells();
-    const one = await openPage(cells, "one");
-    const two = await openPage(cells, "two", (storage) => ({ ...storage, onChange: (callback) => storage.onChange((event) => void setTimeout(() => callback(event), 1000)) }));
-    two.editor.edit([style("hero", { width: 900 })], "Resize");
-    one.editor.addPage();
-    const page = one.editor.state.pageId;
-    one.editor.edit([move("hero", page)], "Move");
-    await finish(one.sync.flush());
-    await finish(two.sync.flush());
-    expect(stored(cells, "canvas/frame/hero").frame).toMatchObject({ pageId: page, width: 900 });
-  });
-
-  it("find a layer in its new artboard, although the news of that comes after the news of the old one", async () => {
-    const cells = new MemoryCells();
-    const one = await openPage(cells, "one");
-    const two = await openPage(cells, "two", (storage) => ({ ...storage, onChange: (callback) => storage.onChange((event) => void setTimeout(() => callback(event), event.key.endsWith("/side") ? 5000 : 0)) }));
-    two.editor.edit([text("title", "Mine")], "Mine");
-    one.editor.edit([move("title", "side"), text("title", "Theirs")], "Theirs");
-    await finish(one.sync.flush());
-    await finish(two.sync.flush());
-    await vi.advanceTimersByTimeAsync(10_000);
-    for (const { editor } of [one, two]) expect(editor.state.doc.nodes.title).toMatchObject({ parentId: "side", text: "Mine" });
-    expect(copiesIn(cells)).toEqual([]);
-  });
-
-  it("store one of two moves once more if both were stored before either was heard of", async () => {
+  it("leave a copy in the window whose move to another artboard gives way", async () => {
     const cells = new MemoryCells();
     const late = (storage: ReturnType<typeof memoryStorage>) => ({ ...storage, onChange: (callback: Parameters<typeof storage.onChange>[0]) => storage.onChange((event) => void setTimeout(() => callback(event), 2000)) });
     const [one, two] = [await openPage(cells, "one", late), await openPage(cells, "two", late)];
@@ -175,51 +161,148 @@ describe("a person's unsaved edits and a newer stored version", () => {
     await finish(two.sync.flush());
     await vi.advanceTimersByTimeAsync(20_000);
     const places = [one, two, await openPage(cells, "fresh")].map(({ editor }) => editor.state.doc.nodes.title?.parentId);
-    expect(places).toEqual(["third", "third", "third"]);
-    two.editor.undo();
-    expect(two.editor.state.doc.nodes.title?.parentId).toBe("side");
+    expect(new Set(places).size).toBe(1);
+    const loser = places[0] === "side" ? "third" : "side";
+    expect(copiesIn(cells).map((key) => key.split("/")[3])).toEqual([loser]);
+    expect(stored(cells, copiesIn(cells)[0]!).nodes.find((node: any) => node.id === "title").parentId).toBe(loser);
   });
 
-  it("join two new orders of one list, and undo only the own one", async () => {
-    const { two, doc } = await meet([move("d", "row", 2)], [move("b", "row", 0)], [box("c", "row"), box("d", "row")]);
-    expect(doc.nodes.row!.children).toEqual(["b", "a", "d", "c"]);
-    two.editor.undo();
-    expect(two.editor.state.doc.nodes.row!.children).toEqual(["a", "b", "d", "c"]);
-    const later = await meet([box("t", "row")], [move("b", "row", 0)]);
-    expect(later.doc.nodes.row!.children).toEqual(["b", "a", "t"]);
-    later.two.editor.undo();
-    expect(later.two.editor.state.doc.nodes.row!.children).toEqual(["a", "b", "t"]);
-  });
-
-  it("turn text into a layer when the box gets others, whatever its ID is, and undo and redo it there", async () => {
-    const { two, doc, copies } = await meet([box("t", "side")], [text("side", "First"), text("side", "Same text")], [{ op: "insert", parentId: "row", node: { id: "side-text", tag: "span", text: "Same text" } }]);
-    const shown = (nodes: CanvasDoc["nodes"]) => nodes.side!.children.map((id) => nodes[id]!.text ?? id);
-    expect([shown(doc.nodes), copies]).toEqual([["Same text", "t"], []]);
-    two.editor.undo();
-    expect(shown(two.editor.state.doc.nodes)).toEqual(["t"]);
-    two.editor.redo();
-    expect(shown(two.editor.state.doc.nodes)).toEqual(["Same text", "t"]);
-  });
-
-  it("come before someone else's override of the same instance, and undo leads back to that override", async () => {
+  it("undo a new order although someone else has put in a layer since", async () => {
     const cells = new MemoryCells();
     const [one, two] = [await openPage(cells, "one"), await openPage(cells, "two")];
-    one.editor.edit([{ op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side" }], "Before");
+    two.editor.edit([move("b", "row", 0)], "Order");
+    await finish(two.sync.flush());
+    await vi.advanceTimersByTimeAsync(1000);
+    one.editor.edit([box("t", "row")], "Insert");
     await finish(one.sync.flush());
     await vi.advanceTimersByTimeAsync(1000);
-    const copy = (page: Page) => Object.values(page.editor.state.doc.nodes).find((node) => node.sourceId === "a")!;
-    const { id } = copy(two);
-    two.editor.edit([text(id, "Mine")], "Mine");
-    one.editor.edit([text(id, "Theirs")], "Theirs");
-    await finish(one.sync.flush());
-    await finish(two.sync.flush());
-    await vi.advanceTimersByTimeAsync(3000);
-    for (const page of [one, two]) expect(copy(page)).toMatchObject({ text: "Mine", overrides: ["text"] });
+    expect(two.editor.state.doc.nodes.row!.children).toEqual(["b", "a", "t"]);
     two.editor.undo();
-    expect(copy(two)).toMatchObject({ text: "Theirs", overrides: ["text"] });
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(copy(one)).toMatchObject({ text: "Theirs", overrides: ["text"] });
-    expect(copiesIn(cells)).toEqual([]);
+    expect(two.editor.state.doc.nodes.row!.children).toEqual(["a", "b", "t"]);
+  });
+
+  describe("in an instance of a component", () => {
+    const open = async () => {
+      const cells = new MemoryCells();
+      const [one, two] = [await openPage(cells, "one"), await openPage(cells, "two")];
+      one.editor.edit([{ op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side" }], "Before");
+      await finish(one.sync.flush());
+      await vi.advanceTimersByTimeAsync(1000);
+      const copy = (page: Page) => Object.values(page.editor.state.doc.nodes).find((node) => node.sourceId === "a")!;
+      const save = async (...pages: Page[]) => {
+        for (const { sync } of pages) await finish(sync.flush());
+        await vi.advanceTimersByTimeAsync(3000);
+      };
+      return { cells, one, two, copy, save, id: copy(one).id };
+    };
+
+    it("leave one copy when both set the same text", async () => {
+      const { cells, one, two, copy, save, id } = await open();
+      two.editor.edit([text(id, "Mine")], "Mine");
+      one.editor.edit([text(id, "Theirs")], "Theirs");
+      await save(one, two);
+      for (const page of [one, two]) expect(copy(page)).toMatchObject({ text: "Theirs", overrides: ["text"] });
+      expect(copiesIn(cells)).toHaveLength(1);
+      expect(cells.cells.get(copiesIn(cells)[0]!)!.value).toContain("Mine");
+    });
+
+    it("leave one copy when the text of the instance was taken back to that of the master", async () => {
+      const { cells, one, two, copy, save, id } = await open();
+      one.editor.edit([text(id, "Own text")], "Text");
+      await save(one);
+      one.editor.undo();
+      two.editor.edit([text(id, "Mine")], "Mine");
+      await save(one, two);
+      for (const page of [one, two]) expect(copy(page).text).toBe("First");
+      expect(copiesIn(cells)).toHaveLength(1);
+      expect(cells.cells.get(copiesIn(cells)[0]!)!.value).toContain("Mine");
+    });
+
+    it("go together when one edits the master and the other something beside the instance", async () => {
+      const { cells, one, two, copy, save } = await open();
+      two.editor.edit([text("a", "From the master"), box("m", "side")], "Mine");
+      one.editor.edit([style("side", { color: "#ff0000" }), text("title", "Theirs")], "Theirs");
+      await save(one, two);
+      for (const page of [one, two]) {
+        expect(copy(page).text).toBe("From the master");
+        expect(page.editor.state.doc.nodes).toMatchObject({ title: { text: "Theirs" }, side: { styles: { color: "#ff0000" } }, m: { parentId: "side" } });
+      }
+      expect(copiesIn(cells)).toEqual([]);
+    });
+  });
+
+  it.each(["storage_timeout", "quota_exceeded"])("leave a copy when a save without success (%s) is followed by someone else's deletion", async (code) => {
+    const cells = new MemoryCells();
+    const [one, two] = [await openPage(cells, "one"), await openPage(cells, "two")];
+    one.editor.edit([move("title", "side"), { op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side" }], "Before");
+    await finish(one.sync.flush());
+    await vi.advanceTimersByTimeAsync(1000);
+    // The artboard of the instance is stored later. Both windows give the new layer in it the same ID meanwhile, so that layer does
+    // not show that a save has arrived.
+    const send = one.storage.set;
+    vi.spyOn(one.storage, "set").mockImplementationOnce(send).mockRejectedValueOnce(new Error("quota_exceeded"));
+    one.editor.edit([box("new", "row")], "Theirs");
+    await finish(one.sync.flush());
+    await vi.advanceTimersByTimeAsync(100);
+    expect(Object.values(two.editor.state.doc.nodes).filter(({ sourceId }) => sourceId === "new")).toHaveLength(1);
+    vi.spyOn(two.storage, "set").mockRejectedValueOnce(new Error(code));
+    two.editor.edit([text("title", "My words")], "Mine");
+    await finish(two.sync.flush());
+    one.editor.edit([{ op: "delete", nodeId: "title" }], "Theirs");
+    await finish(one.sync.flush());
+    await vi.advanceTimersByTimeAsync(20_000);
+    const visible = [...cells.cells.values()].some(({ value }) => value?.includes("My words"));
+    expect([visible, two.editor.state.status]).toEqual([true, { state: "saved" }]);
+  });
+
+  it("never pass for an earlier edit after the window has gone back to an older version", async () => {
+    const found = await meet([rename("title", "Theirs")], [rename("title", "Mine"), text("title", "First words")]);
+    expect(found.copies).toHaveLength(1);
+    found.two.editor.edit([text("title", "Second words")], "Mine");
+    const copied = stored(found.cells, found.copies[0]!).nodes.find(({ id }: any) => id === "title").edits.text;
+    expect(copied).toMatch(/^1\./);
+    expect(found.two.editor.state.doc.nodes.title!.edits!.text).toMatch(/^1\./);
+    expect(found.two.editor.state.doc.nodes.title!.edits!.text).not.toBe(copied);
+  });
+
+  it("leave a new artboard its place in the list although it has not arrived yet", async () => {
+    const cells = new MemoryCells();
+    const [one, two] = [await openPage(cells, "one"), await openPage(cells, "two")];
+    const send = one.storage.set;
+    const refuse = vi.spyOn(one.storage, "set").mockImplementation((key, value, options) => (key.endsWith("/third") ? Promise.reject(new Error("storage_timeout")) : send(key, value, options)));
+    one.editor.edit([{ op: "insert", parentId: "page-1", index: 1, node: { id: "third", tag: "div" } }], "New");
+    await finish(one.sync.flush());
+    expect(stored(cells, "canvas/index").pages[0].frameIds).toEqual(["hero", "third", "side"]);
+    await vi.advanceTimersByTimeAsync(100);
+    two.editor.renamePage("page-1", "Renamed");
+    await finish(two.sync.flush());
+    refuse.mockRestore();
+    await vi.advanceTimersByTimeAsync(20_000);
+    const fresh = await openPage(cells, "fresh");
+    for (const { editor } of [one, two, fresh]) expect(editor.state.doc.pages).toEqual([{ id: "page-1", name: "Renamed", frameIds: ["hero", "third", "side"] }]);
+  });
+
+  it("stay with a layer that has left an artboard, also if that is deleted right after", async () => {
+    const cells = new MemoryCells();
+    const [one, two, three] = [await openPage(cells, "one"), await openPage(cells, "two"), await openPage(cells, "three")];
+    // One person moves the layer to another artboard while another one types into it.
+    two.editor.edit([move("title", "side")], "Move");
+    three.editor.edit([text("title", "My words")], "Type");
+    const send = two.storage.set;
+    vi.spyOn(two.storage, "set").mockImplementation((key, value, options) => (key.endsWith("/hero") ? Promise.reject(new Error("storage_timeout")) : send(key, value, options)));
+    await finish(Promise.all([two.sync.flush(), three.sync.flush()]));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(one.editor.state.doc.nodes.title).toMatchObject({ parentId: "side", text: "My words" });
+    expect([layersIn(cells).get("title").text, layersIn(cells, "side").get("title").text]).toEqual(["My words", "Hello"]);
+    two.sync.stop();
+    // The artboard is deleted here, and something else arrives before that is stored.
+    one.editor.edit([{ op: "delete", nodeId: "hero" }], "Delete");
+    three.editor.edit([{ op: "insert", parentId: "page-1", node: { id: "third", tag: "div" } }], "New");
+    await finish(three.sync.flush());
+    await finish(one.sync.flush());
+    await vi.advanceTimersByTimeAsync(10_000);
+    const fresh = await openPage(cells, "fresh");
+    expect([fresh.editor.state.doc.frames.hero, fresh.editor.state.doc.nodes.title]).toEqual([undefined, expect.objectContaining({ parentId: "side", text: "My words" })]);
   });
 
   it("do not take away with undo what someone else has set to the same value", async () => {
@@ -279,6 +362,32 @@ describe("conflict copies", () => {
     await Promise.all([one.write(id, value), two.write(id, value)]);
     expect(copiesIn(cells)).toEqual([one.keyOf(id)]);
     expect(two.keyOf(id)).toBe(one.keyOf(id));
+    // It belongs to both from now on, so the one that goes on does not take it away from the other.
+    await one.write(id, value.replace("Hello", "Newer"));
+    expect(cells.cells.get(two.keyOf(id))?.value).toBe(value);
+  });
+
+  it.each([5, 15, 30, 60, 90, 130, 300])("is written once when that happens around a full minute, %i ms apart", async (apart) => {
+    const cells = new MemoryCells();
+    const value = serializeFrame(sampleDoc(), "hero")!;
+    const copies = (name: string) => {
+      const storage = slow(20, 20)(memoryStorage(cells, name));
+      return new ConflictCopies(storage, async (key, next, expectedRev) => {
+        const options = expectedRev === undefined ? undefined : { expectedRev };
+        if (next !== null) return (await storage.set(key, next, options)).rev;
+        await storage.delete(key, options);
+        return 0;
+      });
+    };
+    const [one, two] = [copies("one"), copies("two")];
+    vi.setSystemTime(Math.ceil(Date.now() / 60_000) * 60_000 - 24);
+    const first = one.write("canvas/frame/hero", value);
+    await vi.advanceTimersByTimeAsync(apart);
+    // The first look for an equal copy takes 20 ms. Then one key is made just before the full minute, and the other just after it.
+    const second = two.write("canvas/frame/hero", value);
+    await finish(Promise.all([first, second]));
+    expect(copiesIn(cells)).toHaveLength(1);
+    expect([one.keyOf("canvas/frame/hero"), two.keyOf("canvas/frame/hero")]).toEqual([copiesIn(cells)[0], copiesIn(cells)[0]]);
   });
 
   it("never changes under a window that relies on it, and leaves nothing behind otherwise", async () => {

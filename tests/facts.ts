@@ -1,0 +1,120 @@
+import { type FrameRecord, parseFrame } from "../src/core/records.ts";
+import { rootIdOf } from "../src/core/tree.ts";
+import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode } from "../src/core/types.ts";
+import { changedFields, read, same } from "../src/core/versions.ts";
+import type { DocSync } from "../src/storage/sync.ts";
+import { apply, sampleDoc } from "./helpers.ts";
+
+/** Something that shows layers: a whole document, or one artboard in a conflict copy. */
+export interface View {
+  readonly nodes: Readonly<Record<string, LayerNode>>;
+  readonly frames: Readonly<Record<string, ArtboardFrame>>;
+  readonly pages?: readonly CanvasPage[];
+}
+/** One thing that a person has done, such that it can be seen whether it is still there. */
+export interface Fact {
+  readonly name: string;
+  /** The layer or the artboard that it is about. */
+  readonly id: string;
+  /** The two layers of which it says which comes first. */
+  readonly pair?: readonly [string, string];
+  /** The artboard from which a layer was deleted. */
+  readonly from?: string;
+  holds(view: View): boolean;
+}
+
+export function viewOfCopy(value: string): View {
+  const record = parseFrame(value);
+  return record ? { nodes: record.nodes, frames: { [record.frame.id]: record.frame } } : { nodes: {}, frames: {} };
+}
+/** What undo leads back to where a person's value came before someone else's. Only the named fields count. */
+export const viewOfReplaced = (theirs: LayerNode, fields: readonly string[]): View => {
+  const only = (group: "styles" | "attrs") => Object.fromEntries(Object.entries(theirs[group]).filter(([key]) => fields.includes(`${group}.${key}`)));
+  return { frames: {}, nodes: { [theirs.id]: { id: theirs.id, tag: theirs.tag, name: "", parentId: null, children: [], styles: only("styles"), attrs: only("attrs"), ...(fields.includes("text") ? { text: theirs.text } : {}) } as LayerNode } };
+};
+
+/** The pairs that stand the other way round than before: each was put before the other by this step. */
+function turned(was: readonly string[], now: readonly string[]): (readonly [string, string])[] {
+  const common = now.filter((id) => was.includes(id));
+  return common.slice(1).flatMap((id, i) => (was.indexOf(common[i]!) > was.indexOf(id) ? [[common[i]!, id] as const] : []));
+}
+const inOrder = (list: readonly string[], [first, second]: readonly [string, string]) => !list.includes(first) || !list.includes(second) || list.indexOf(first) < list.indexOf(second);
+
+/**
+ * What the step from `before` to `after` has done. The deletion of a whole artboard is not in it,
+ * because that gives way to an edit on purpose. `homes` names the artboards in which each layer has been so far.
+ */
+export function factsOf(before: CanvasDoc, after: CanvasDoc, homes: ReadonlyMap<string, ReadonlySet<string>> = new Map()): Fact[] {
+  const facts: Fact[] = [];
+  const add = (id: string, name: string, holds: Fact["holds"], more: Pick<Fact, "pair" | "from"> = {}) => void facts.push({ id, name, holds, ...more });
+  for (const id in { ...before.nodes, ...after.nodes }) {
+    const [was, now] = [before.nodes[id], after.nodes[id]];
+    if (was === now) continue;
+    if (!was) {
+      if (!now!.sourceId) add(id, `insert ${id}`, ({ nodes }) => Boolean(nodes[id]));
+      continue;
+    }
+    if (!now) {
+      const frameId = rootIdOf(before, id)!;
+      if (was.sourceId || !was.parentId || !after.nodes[was.parentId] || !after.frames[frameId]) continue;
+      // If someone else takes the layer to another place at the same moment, it stays there. Nothing is lost by that.
+      add(id, `delete ${id}`, ({ nodes, frames, pages }) => (nodes[id] ? (nodes[id]!.moves ?? 0) > (was.moves ?? 0) : Boolean(pages ?? frames[frameId] ?? Object.keys(frames).some((frame) => homes.get(id)?.has(frame)))), { from: frameId });
+      continue;
+    }
+    // A copy counts by what it shows. So a layer that looks the same can stand there under another ID.
+    const alike = (node: LayerNode) => node.parentId === now.parentId && node.tag === now.tag && node.name === now.name && node.text === now.text;
+    if (was.parentId !== now.parentId && !now.sourceId) add(id, `move ${id} to ${now.parentId}`, ({ nodes, pages }) => nodes[id]?.parentId === now.parentId || (!pages && Object.values(nodes).some(alike)));
+    if (!now.sourceId && !now.instanceOf) for (const pair of turned(was.children, now.children)) add(id, `order ${pair.join()} in ${id}`, ({ nodes }) => Boolean(nodes[id]) && inOrder(nodes[id]!.children, pair), { pair });
+    for (const field of changedFields(was, now)) {
+      if (field === "children") continue;
+      // What an instance takes over is an edit of its master.
+      if ((now.sourceId || now.instanceOf || was.sourceId || was.instanceOf) && !field.startsWith("overrides.") && !now.overrides?.includes(field)) continue;
+      const value = read(now, field);
+      // Once the instance is detached, its own values are plain values.
+      const marks = field.startsWith("overrides.") && Boolean(value);
+      add(id, `${field} ${id} = ${String(value).slice(0, 40)}`, ({ nodes }) => (nodes[id] ? same(read(nodes[id]!, field), value) || (marks && !nodes[id]!.sourceId && !nodes[id]!.instanceOf) : false) || (field === "text" && Boolean(value) && nodes[`${id}-text`]?.text === value));
+    }
+  }
+  for (const id in after.frames) {
+    const [was, now] = [before.frames[id], after.frames[id]!];
+    if (was) for (const key of ["pageId", "x", "y", "width", "height"] as const) {
+      const root = after.nodes[id]!;
+      if (was[key] !== now[key] && !(root.instanceOf && !root.overrides?.includes("styles." + key))) add(id, `${key} ${id} = ${now[key]}`, ({ frames }) => frames[id]?.[key] === now[key]);
+    }
+  }
+  for (const page of after.pages) {
+    const was = before.pages.find(({ id }) => id === page.id);
+    const shown = ({ pages }: View) => pages?.find(({ id }) => id === page.id);
+    if (!was) continue;
+    if (was.name !== page.name) add(page.id, `name of page ${page.id} = ${page.name}`, (view) => shown(view)?.name === page.name);
+    for (const pair of turned(was.frameIds, page.frameIds)) add(page.id, `order ${pair.join()} in page ${page.id}`, (view) => Boolean(shown(view)) && inOrder(shown(view)!.frameIds, pair));
+  }
+  return facts;
+}
+
+/**
+ * The facts that can still be expected after someone has made `after` of `before`. `read` is what their window has read from the
+ * storage. A layer can be stored in two artboards, and whoever deletes it where it is shown deletes it in the other one too.
+ */
+export const stillOpen = (facts: readonly Fact[], before: CanvasDoc, after: CanvasDoc, read: readonly View[] = []): Fact[] => facts.filter((fact) => {
+  // Whoever takes one of two layers out of a list ends the order that they had there.
+  const together = (doc: CanvasDoc) => !fact.pair || (doc.nodes[fact.id] ?? doc.pages.map(({ frameIds }) => ({ children: frameIds })).find(({ children }) => fact.pair!.every((id) => children.includes(id))))?.children.filter((id) => fact.pair!.includes(id)).length === 2;
+  if (fact.holds(before) && together(before) && !together(after)) return false;
+  // The deletion of a whole artboard gives way to someone else's edit in it. Then everything in it comes back.
+  if (fact.from && before.frames[fact.from] && !after.frames[fact.from]) return false;
+  if (fact.holds(after)) return true;
+  const deleted = Boolean(before.nodes[fact.id]) && !after.nodes[fact.id];
+  return !fact.holds(before) && !(deleted && read.some((view) => fact.holds(view)));
+});
+
+/** A list of four, a group in a group, a component with an instance in another artboard, and a third artboard. */
+export const busyDoc = (): CanvasDoc => apply(sampleDoc(), [
+  { op: "insert", parentId: "row", node: { id: "c", tag: "span", text: "Third" } }, { op: "insert", parentId: "row", node: { id: "d", tag: "span", text: "Fourth" } },
+  { op: "insert", parentId: "hero", node: { id: "box", tag: "div", children: [{ id: "inner", tag: "div", children: [{ id: "e", tag: "p", text: "Inside" }] }, { id: "f", tag: "p", text: "Beside" }] } },
+  { op: "insert", parentId: "page-1", node: { id: "third", tag: "div", name: "Third", children: [{ id: "card", tag: "div", children: [{ id: "label", tag: "p", text: "Label" }, { id: "note", tag: "p", text: "Note" }] }] } },
+  { op: "create_component", nodeId: "card" }, { op: "instantiate_component", nodeId: "card", parentId: "side" }, { op: "instantiate_component", nodeId: "card", parentId: "hero" },
+]);
+
+/** The artboards that a window has read from the storage, as it knows them. */
+export const readBy = (sync: DocSync): View[] => [...(sync as unknown as { slots: Map<string, { record?: FrameRecord }> }).slots.values()]
+  .flatMap(({ record }) => (record ? [{ nodes: record.nodes, frames: { [record.frame.id]: record.frame } }] : []));

@@ -1,12 +1,10 @@
 import { createDoc } from "../core/pages.ts";
 import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex } from "../core/records.ts";
 import { subtreeIds } from "../core/tree.ts";
-import type { Replaced } from "../core/history.ts";
 import { resolveTokenValue, tokenAttribute, type TokenMap, usedTokens } from "../core/tokens.ts";
 import type { CanvasComment, CanvasDoc, LayerNode } from "../core/types.ts";
-import { knowsMore } from "../core/versions.ts";
+import { knowsEdit, knowsMore } from "../core/versions.ts";
 import { withTimeout } from "./conflictCopies.ts";
-import { keepMine, keepsBoth, type Rebase, rebaseFrame } from "./rebase.ts";
 import type { CanvasStorage } from "./types.ts";
 
 export interface Slot {
@@ -25,10 +23,6 @@ export interface Entry {
   readonly key: string;
   readonly value: string | null;
   readonly rev: number;
-  /** Puts the unsaved edits of this client on top, instead of replacing them. */
-  readonly rebase?: boolean;
-  /** This client has met the version while saving its own. So what it has stored in another artboard meanwhile is the later one. */
-  readonly met?: boolean;
 }
 /** What the document becomes when some stored artboards are put in. Nothing has happened yet. */
 export interface Built {
@@ -36,12 +30,6 @@ export interface Built {
   readonly doc: CanvasDoc;
   readonly changed: readonly string[];
   readonly problem: string | null;
-  /** Whether the unsaved edits of each entry with `rebase` fit on top of it, and nothing of either side is missing. */
-  readonly whole: boolean;
-  /** The document from before, with its unsaved edits as they go on top of the newer versions. */
-  readonly mine: CanvasDoc;
-  /** What these edits were put on top of. */
-  readonly replaced: Replaced;
 }
 /** Something that cannot be stored now. It is tried again as soon as one of the records it depends on has changed. */
 export interface Refusal {
@@ -173,82 +161,59 @@ export function surveyOf(doc: CanvasDoc, slots: ReadonlyMap<string, Slot>): Surv
     for (const layer in record.nodes) {
       const home = homes.get(layer);
       if (!home || home === record.frame.id) continue;
-      // Shown in another artboard, and what is stored there lacks the layer or an edit that is shown: until that is stored too,
-      // this version is needed. An edit that is not shown either went away with something that was deleted here.
+      // Shown in another artboard, and what is stored there lacks the layer, or an edit or a move that is shown: until that is stored
+      // too, this version is needed. An edit that is not shown either went away with something that was deleted here.
       const node = record.nodes[layer]!;
       const there = slots.get(FRAME_PREFIX + home)?.record?.nodes[layer];
-      if (!there || (knowsMore(node, there) && !knowsMore(node, doc.nodes[layer]!))) guests.set(key, [...(guests.get(key) ?? []), node]);
+      const moved = there && (node.moves ?? 0) > (there.moves ?? 0) && (doc.nodes[layer]!.moves ?? 0) >= (node.moves ?? 0);
+      if (!there || moved || (knowsMore(node, there) && !knowsMore(node, doc.nodes[layer]!))) guests.set(key, [...(guests.get(key) ?? []), node]);
     }
   }
   return { doc, homes, guests };
 }
 
-const NO_MOVES: ReadonlyMap<string, number> = new Map();
-
 /**
- * The version that an unsaved artboard and `theirs` both come from. If the answer of a save got lost, others can have built on it
- * already. What `theirs` has from there was sent by this window.
+ * The version that an unsaved artboard and `theirs` both come from. A save whose answer got lost can have arrived, and others can have
+ * built on it already. Then it is that one.
  */
-function baseOf(slot: Slot | undefined, theirs: FrameRecord): FrameRecord | null {
+export function baseOf(slot: Slot | undefined, theirs: FrameRecord): FrameRecord | null {
   const sent = (slot?.unclear ?? []).flatMap((value) => parseFrame(value) ?? []).reverse();
-  const base = slot?.record ?? sent[0];
-  if (!base) return null;
-  const landed = Object.keys(theirs.nodes).flatMap((id) => (base.nodes[id] ? [] : sent.find(({ nodes }) => nodes[id])?.nodes[id] ?? []));
-  return landed.length > 0 ? { ...base, nodes: { ...base.nodes, ...Object.fromEntries(landed.map((node) => [node.id, node])) } } : base;
+  const old = slot?.record;
+  if (!old) return sent[0] ?? null;
+  return sent.find(({ nodes }) => Object.values(nodes).some((node) => {
+    const there = theirs.nodes[node.id];
+    // The layers of an instance, and a text that became a layer, get the same ID in every window. So they prove nothing.
+    const derived = Boolean(node.sourceId) || (node.parentId !== null && node.id.startsWith(node.parentId.slice(0, 56) + "-text"));
+    return there && (old.nodes[node.id] ? knowsEdit(node, old.nodes[node.id]!, there) : !derived);
+  })) ?? old;
 }
 
-/**
- * The document with these stored artboards in it, and every other artboard without local edits built anew from what is stored.
- * `own` are the stored moves of this window.
- */
-export function composeUpdate(shown: CanvasDoc, current: ReadonlyMap<string, Slot>, index: IndexRecord | null, entries: readonly Entry[], own = NO_MOVES): Built {
+/** The document with these stored artboards in it, and every other artboard without local edits built anew from what is stored. */
+export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Slot>, index: IndexRecord | null, entries: readonly Entry[]): Built {
   const slots = new Map<string, Slot>([...current].map(([key, slot]) => [key, { ...slot }]));
-  let problem: string | null = null;
-  let whole = true;
-  const taken = new Set<string>();
-  const rebased = new Map<string, Rebase>();
-  const read = entries.map((entry) => {
-    const record = entry.value === null ? null : parseFrame(entry.value);
-    return { ...entry, id: entry.key.slice(FRAME_PREFIX.length), record: record?.frame.id === entry.key.slice(FRAME_PREFIX.length) ? record : null };
-  });
-  const isOpen = (id: string) => {
-    if (current.get(FRAME_PREFIX + id)?.ref === shown.frames[id]) return false;
-    // The version on screen gives way to the stored one, and its edits with it.
-    return read.some((entry) => entry.id === id && !entry.rebase) ? null : true;
-  };
-  const incoming = read.flatMap(({ record }) => record ?? []);
-  const isMet = (id: string) => read.some((entry) => entry.id === id && (entry.rebase || entry.met));
-  const bases = new Map(read.flatMap(({ key, record, rebase }) => (rebase && record ? [[key, baseOf(current.get(key), record)] as const] : [])));
-  const stored = [...new Set([...current.keys(), ...bases.keys()])].flatMap((key) => bases.get(key) ?? current.get(key)?.record ?? []);
-  const kept = keepMine(shown, surveyOf(shown, current).homes, stored, incoming, isOpen, isMet, own);
-  const before = kept.nodes.size > 0 ? { ...shown, nodes: { ...shown.nodes, ...Object.fromEntries(kept.nodes) } } : shown;
   let doc = before;
-  for (const { key, id, value, rev, rebase, record } of read) {
+  let problem: string | null = null;
+  const taken = new Set<string>();
+  for (const { key, value, rev } of entries) {
+    const id = key.slice(FRAME_PREFIX.length);
     const slot = slots.get(key);
     if (value === null) {
       slots.delete(key);
       doc = dropFrame(doc, id);
       continue;
     }
-    if (!record) {
+    const record = parseFrame(value);
+    if (!record || record.frame.id !== id) {
       problem = "Another writer stored an artboard that cannot be read. Your version is kept on screen";
       if (slot) slot.refused = { why: problem, because: [[key, before.frames[id], (surveyOf(before, current).guests.get(key) ?? []).map((node) => node.id).join()]] };
       continue;
     }
-    taken.add(id);
-    if (rebase) {
-      const moved = (layer: LayerNode) => [...slots].some(([other, { record: there }]) => other !== key && (there?.nodes[layer.id]?.moves ?? 0) > (layer.moves ?? 0));
-      const base = bases.get(key);
-      const mine = base && before.frames[id] ? rebaseFrame(before, base, record, moved) : null;
-      if (mine) rebased.set(id, mine);
-      else whole = false;
-    }
     slots.set(key, { rev, value, ref: doc.frames[id] ?? null, record });
+    taken.add(id);
   }
-  const records = [...slots.values()].filter(({ ref, record }) => record && (taken.has(record.frame.id) || (doc.frames[record.frame.id] && ref === doc.frames[record.frame.id])))
-    .map(({ record }) => ({ ...record!, frame: rebased.get(record!.frame.id)?.frame ?? record!.frame }));
+  const records = [...slots.values()].filter(({ ref, record }) => record && (taken.has(record.frame.id) || (doc.frames[record.frame.id] && ref === doc.frames[record.frame.id]))).map(({ record }) => record!);
   // A layer of another artboard that the document does not show was deleted here, and that is still to be stored.
-  const skip = (layer: string, frameId: string) => (taken.has(frameId) ? Boolean(rebased.get(frameId)?.dropped.has(layer)) : !before.nodes[layer]);
+  const skip = (layer: string, frameId: string) => !taken.has(frameId) && !before.nodes[layer];
   const composed = new Set(records.map(({ frame }) => frame.id));
   // An artboard with local edits stays as it is, but its stored version can hold a layer that was shown elsewhere until now.
   const spares = [...slots.values()].flatMap(({ record }) => {
@@ -257,16 +222,14 @@ export function composeUpdate(shown: CanvasDoc, current: ReadonlyMap<string, Slo
     const own = new Set(subtreeIds(doc.nodes, frameId));
     return Object.values(record.nodes).filter((node) => !own.has(node.id) && !skip(node.id, frameId)).map((node) => ({ node, frameId }));
   });
-  const { doc: next, mixed, split } = composeFrames(doc, records, skip, spares, [...[...rebased.values()].flatMap(({ locals }) => locals), ...kept.again]);
+  // A layer that has left an artboard in time can have its newest text only in the stored version there. If the artboard is deleted
+  // here and that is not stored yet, the text must not go with it.
+  const leftovers = [...slots.values()].flatMap(({ record }) => (record && !doc.frames[record.frame.id] ? Object.values(record.nodes).filter((node) => before.nodes[node.id]) : []));
+  const { doc: next, mixed } = composeFrames(doc, records, skip, spares, leftovers);
   const followed = followRemote(before, inIndexOrder(next, index));
   for (const { frame } of records) {
-    // Something that was edited here can be carried here with its parent. Nobody has stored that yet, so this artboard has to
-    // be saved. The same holds for edits that were put on top.
-    slots.get(FRAME_PREFIX + frame.id)!.ref = mixed.has(frame.id) || rebased.has(frame.id) ? null : followed.doc.frames[frame.id];
+    // Something that was edited here can be carried here with its parent. Nobody has stored that yet, so this artboard has to be saved.
+    slots.get(FRAME_PREFIX + frame.id)!.ref = mixed.has(frame.id) ? null : followed.doc.frames[frame.id];
   }
-  for (const mine of rebased.values()) whole &&= keepsBoth(before, followed.doc, mine, kept.replaced);
-  const wasText = (id: string) => [...current.values()].find(({ record }) => record?.nodes[id])?.record!.nodes[id]!.text;
-  const texts = split.filter(({ id }) => shown.nodes[id]?.text?.trim()).map((item) => ({ ...item, was: wasText(item.id) })).filter(({ id, was }) => shown.nodes[id]!.text !== was);
-  const replaced: Replaced = { nodes: kept.replaced, beaten: kept.beaten, frames: [...rebased.values()].flatMap((mine) => mine.replaced), texts };
-  return { slots, doc: followed.doc, changed: followed.changed, problem, whole, mine: before, replaced };
+  return { slots, doc: followed.doc, changed: followed.changed, problem };
 }

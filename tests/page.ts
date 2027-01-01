@@ -5,6 +5,7 @@ import { createEngine, ToolError } from "../src/mcp/engine.ts";
 import { Editor } from "../src/state/editor.ts";
 import { type MemoryCells, memoryStorage } from "../src/storage/memory.ts";
 import { DocSync } from "../src/storage/sync.ts";
+import { TURN_KEY } from "../src/storage/turn.ts";
 import type { CanvasStorage } from "../src/storage/types.ts";
 import { sampleDoc } from "./helpers.ts";
 
@@ -17,12 +18,24 @@ export interface Answer {
 }
 export type Page = Awaited<ReturnType<typeof openPage>>;
 
+/** A test that steps in at the first write of a change means its first artboard. So the record of the turn goes past its mocks. */
+function besideTurns(storage: CanvasStorage): CanvasStorage {
+  const { getWithRev, set, delete: remove } = storage;
+  return {
+    ...storage,
+    getWithRev: (key) => (key === TURN_KEY ? getWithRev(key) : storage.getWithRev(key)),
+    set: (key, value, options) => (key === TURN_KEY ? set(key, value, options) : storage.set(key, value, options)),
+    delete: (key, options) => (key === TURN_KEY ? remove(key, options) : storage.delete(key, options)),
+    keys: (prefix) => storage.keys(prefix),
+  };
+}
+
 /** One open page of the app without its screen: editor, sync and tools, wired as in `Session`. */
 export async function openPage(cells: MemoryCells, name: string, change: (storage: CanvasStorage) => CanvasStorage = (storage) => storage, seed: () => CanvasDoc = sampleDoc) {
   const editor = new Editor(sampleDoc());
   // Shared by all pages of a test, as IndexedDB and GOAT's storage are.
   const storage = change({ ...memoryStorage(cells, name), kind: "indexeddb" });
-  const sync = new DocSync(storage, {
+  const sync = new DocSync(besideTurns(storage), {
     getDoc: () => editor.state.doc, adopt: (doc, changed, replaced) => editor.adopt(doc, changed, replaced), typingGuard: () => editor.typingGuard(),
     onStatus: (status) => editor.set({ status }), onConflict: (notice) => editor.addConflict(notice),
   });

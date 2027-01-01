@@ -7,6 +7,7 @@ export const THEIRS = "#theirs";
 const COPIES_KEPT = 20;
 const TIMEOUT_MS = 15_000;
 const MINUTE = 60_000;
+const TWIN_MS = 300;
 
 export function withTimeout<T>(work: Promise<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -67,28 +68,59 @@ export class ConflictCopies {
     const source = id.replace(THEIRS, "");
     const look = lookOf(value);
     const last = this.open.get(id);
-    const copy = (await this.findEqual(source, value, look)) ?? (await this.create(source, value, look));
+    const copy = (await this.findEqual(source, value, look)) ?? (await this.orTwin(source, await this.create(source, value, look), look));
     this.open.set(id, copy);
     if (!last?.made || last.copyKey === copy.copyKey) return;
-    // Nobody needs the version from a moment ago, unless another window has taken it for its own copy since.
-    await this.send(last.copyKey, null, last.rev).catch((error) => {
-      if (errorCode(error) !== "conflict") throw error;
-    });
+    // Nobody needs the version from a moment ago.
+    await this.remove(last);
   }
 
   private async create(source: string, value: string, look: string): Promise<Copy> {
     for (let stamp = stampOf(look); ; stamp += 1) {
       const copyKey = `${CONFLICT_PREFIX}${source}/${stamp}`;
+      const again = this.sent.has(copyKey);
       this.sent.add(copyKey);
       try {
         return { copyKey, rev: await this.send(copyKey, value, 0), value, made: true };
       } catch (error) {
         if (errorCode(error) !== "conflict") throw error;
+        // Someone else was first. Only a write from before, whose answer got lost, can have made it ours.
+        if (!again) this.sent.delete(copyKey);
         const equal = await this.claim(copyKey, value, look);
         if (equal) return equal;
         this.sent.delete(copyKey);
       }
     }
+  }
+
+  /**
+   * Two windows that make the same copy on both sides of a full minute give it different keys. One of the two is enough: the window
+   * with the later key takes the other one at once. The other window waits for that first, so that they do not change places.
+   */
+  private async orTwin(source: string, copy: Copy, look: string): Promise<Copy> {
+    if (!copy.made) return copy;
+    const twins = async () => {
+      const keys = (await withTimeout(this.storage.keys(`${CONFLICT_PREFIX}${source}/`))).filter((key) => key !== copy.copyKey && parseConflictKey(key)?.sourceKey === source);
+      const values = await Promise.all(keys.map(async (key) => [key, await withTimeout(this.storage.getWithRev(key))] as const));
+      return values.filter(([, there]) => there && lookOf(there.value) === look).map(([key]) => key).sort();
+    };
+    let [twin] = await twins();
+    if (twin && twin > copy.copyKey) {
+      await new Promise((resolve) => setTimeout(resolve, TWIN_MS));
+      [twin] = await twins();
+    }
+    const other = twin === undefined ? null : await this.claim(twin, copy.value, look);
+    if (!other) return copy;
+    this.sent.delete(copy.copyKey);
+    await this.remove(copy);
+    return other;
+  }
+
+  /** Removes a copy, unless another window has taken it for its own since. */
+  private async remove({ copyKey, rev }: Copy): Promise<void> {
+    await this.send(copyKey, null, rev).catch((error) => {
+      if (errorCode(error) !== "conflict") throw error;
+    });
   }
 
   /** A stored copy of the same artboard that already shows what `value` shows. A second one would tell the person nothing. */

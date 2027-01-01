@@ -8,7 +8,7 @@ import { repairTree } from "./history.ts";
 import { MAX_FRAME, MAX_LAYERS, MIN_FRAME } from "./patch.ts";
 import { cleanName, cleanText, isAllowedTag, isContainerTag, isSvgTag, isVoidTag, sanitizeAttrs } from "./sanitizer.ts";
 import { checkTokenLimit, replaceReferences, sanitizeTokens, type TokenMap } from "./tokens.ts";
-import { sameNode, shallowEqual, subtreeIds } from "./tree.ts";
+import { orderBack, sameList, sameNode, shallowEqual, subtreeIds } from "./tree.ts";
 import { mergeVersions, parseEdits, sameEdits, splitText } from "./versions.ts";
 import type { ArtboardFrame, CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 
@@ -17,9 +17,13 @@ export const FRAME_PREFIX = "canvas/frame/";
 export const COMMENT_PREFIX = "canvas/comment/";
 export const CONFLICT_PREFIX = "conflict/";
 
+/** How many deleted layers an artboard names. They matter only for a change that is on its way at that moment. */
+export const GONE_LAYERS = 50;
 export interface FrameRecord {
   readonly frame: ArtboardFrame;
   readonly nodes: Readonly<Record<string, LayerNode>>;
+  /** Layers that were deleted here lately, with their count of moves. Else they would look like layers that went to another artboard. */
+  readonly gone?: Readonly<Record<string, number>>;
 }
 export interface IndexRecord {
   readonly tokens?: TokenMap;
@@ -32,13 +36,13 @@ export interface IndexRecord {
 }
 
 /** `guests` are layers on their way to another artboard. They stay here until that one is stored. */
-export function serializeFrame(doc: CanvasDoc, frameId: string, guests: readonly LayerNode[] = []): string | null {
+export function serializeFrame(doc: CanvasDoc, frameId: string, guests: readonly LayerNode[] = [], gone: FrameRecord["gone"] = {}): string | null {
   const frame = doc.frames[frameId];
   if (!frame) return null;
   const own = subtreeIds(doc.nodes, frameId);
   const here = new Set([...own, ...guests.map((node) => node.id)]);
   const kept = guests.map((node) => (node.parentId && here.has(node.parentId) ? node : { ...node, parentId: frameId }));
-  return JSON.stringify({ v: 1, frame, nodes: [...own.map((id) => doc.nodes[id]), ...kept] });
+  return JSON.stringify({ v: 1, frame, nodes: [...own.map((id) => doc.nodes[id]), ...kept], ...(Object.keys(gone).length > 0 ? { gone } : {}) });
 }
 function indexTokens(input: unknown) {
   const tokens = sanitizeTokens(input);
@@ -109,7 +113,9 @@ export function parseFrame(text: string, dropped: string[] = []): FrameRecord | 
     ...(restoredFrom ? { restoredFrom } : {}),
   };
   const whole = repairTree({ ...createDoc(), pages: [{ id: frame.pageId, name: "", frameIds: [id] }], frames: { [id]: frame }, nodes });
-  return whole.frames[id] ? { frame, nodes: checkedRoles(whole, id) } : null;
+  if (!whole.frames[id]) return null;
+  const gone = isObject(raw.gone) ? Object.entries(raw.gone).filter((item): item is [string, number] => isId(item[0]) && Number.isSafeInteger(item[1])).slice(-GONE_LAYERS) : [];
+  return { frame, nodes: checkedRoles(whole, id), ...(gone.length > 0 ? { gone: Object.fromEntries(gone) } : {}) };
 }
 
 export function parseIndex(text: string): IndexRecord | null {
@@ -166,13 +172,12 @@ export function parseComment(text: string): CanvasComment | null {
 
 /**
  * For layers moving between two records, higher moves wins, then smaller artboard ID. Merge each field by edit version.
- * Spares supply layers from records with local edits. Locals are layers of an artboard in `records` that hold unsaved edits.
- * Mixed frames contain local edits that still need saving. `split` lists the text that became a layer, with the layer it was in.
+ * Spares supply layers from records with local edits. Mixed frames contain local edits that still need saving.
  */
 export function composeFrames(
   doc: CanvasDoc, records: readonly FrameRecord[], skip: (layer: string, frameId: string) => boolean = () => false,
-  spares: readonly { readonly node: LayerNode; readonly frameId: string }[] = [], locals: typeof spares = [],
-): { doc: CanvasDoc; mixed: ReadonlySet<string>; split: readonly { readonly id: string; readonly child: string }[] } {
+  spares: readonly { readonly node: LayerNode; readonly frameId: string }[] = [], leftovers: readonly LayerNode[] = [],
+): { doc: CanvasDoc; mixed: ReadonlySet<string> } {
   const placed = new Set(records.map(({ frame }) => frame.id));
   const nodes: Record<string, LayerNode> = {};
   const origin = new Map<string, string>();
@@ -192,9 +197,10 @@ export function composeFrames(
     else shown.delete(node.id);
   };
   for (const id in doc.frames) if (!placed.has(id)) for (const layer of subtreeIds(doc.nodes, id)) offer(doc.nodes[layer]!, id, true);
-  for (const { node, frameId } of locals) offer(node, frameId, true);
   for (const { frame, nodes: layers } of records) for (const layer in layers) if (!skip(layer, frame.id)) offer(layers[layer]!, frame.id);
   for (const { node, frameId } of spares) offer(node, frameId);
+  // What a layer has in an artboard that is about to be deleted says nothing about its place.
+  for (const node of leftovers) if (nodes[node.id]) versions.get(node.id)!.push({ node, local: false });
   for (const [id, all] of versions) {
     if (all.length < 2) continue;
     // What is stored first, so that a local version only counts where it knows more.
@@ -210,14 +216,12 @@ export function composeFrames(
   const sorted = Object.fromEntries(Object.keys(nodes).sort().map((id) => [id, nodes[id]!]));
   const repaired = repairTree({ ...doc, nodes: sorted, frames });
   const whole = { ...repaired, nodes: { ...repaired.nodes } };
-  const split: { id: string; child: string }[] = [];
   for (const id of Object.keys(whole.nodes)) {
     if (whole.nodes[id]!.text === undefined || whole.nodes[id]!.children.length === 0) continue;
     const { node, child } = splitText(whole.nodes[id]!, (wanted) => whole.nodes[wanted]);
     whole.nodes[id] = node;
     if (!child) continue;
     whole.nodes[child.id] = child;
-    split.push({ id, child: child.id });
     origin.set(child.id, origin.get(id)!);
     if (shown.has(id)) shown.add(child.id);
   }
@@ -230,7 +234,7 @@ export function composeFrames(
       if (origin.get(layer) !== id) carried[layer] = { ...whole.nodes[layer]!, moves: (whole.nodes[layer]!.moves ?? 0) + 1 };
     }
   }
-  return { doc: reconcileComponents({ ...whole, nodes: { ...whole.nodes, ...carried } }), mixed, split };
+  return { doc: reconcileComponents({ ...whole, nodes: { ...whole.nodes, ...carried } }), mixed };
 }
 
 /**
@@ -303,13 +307,19 @@ export function dropFrame(doc: CanvasDoc, frameId: string): CanvasDoc {
   return repairTree({ ...doc, frames });
 }
 
-/** Keeps what either side added, deleted or renamed since `base`. If both renamed a page, the local name stays. */
+/**
+ * Keeps what either side added, deleted or renamed since `base`. If both renamed a page, the local name stays. A new order of the
+ * artboards stays if only one side has changed it, else the other side decides.
+ */
 export function mergePageLists(base: readonly CanvasPage[], mine: readonly CanvasPage[], theirs: readonly CanvasPage[]): readonly CanvasPage[] {
   const find = (pages: readonly CanvasPage[], id: string) => pages.find((page) => page.id === id);
   const kept = theirs.filter((page) => find(mine, page.id) || !find(base, page.id)).map((page) => {
     const local = find(mine, page.id);
     const before = find(base, page.id);
-    return local && before && local.name !== before.name ? { ...page, name: local.name } : page;
+    if (!local || !before) return page;
+    const common = (list: readonly string[], other: readonly string[]) => list.filter((id) => other.includes(id));
+    const reordered = !sameList(common(local.frameIds, before.frameIds), common(before.frameIds, local.frameIds));
+    return { ...page, name: local.name !== before.name ? local.name : page.name, frameIds: reordered ? orderBack(local.frameIds, before.frameIds, page.frameIds) : page.frameIds };
   });
   const merged = [...kept, ...mine.filter((page) => !find(base, page.id) && !find(theirs, page.id))];
   return merged.length > 0 ? merged : mine;

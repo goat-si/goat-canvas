@@ -142,6 +142,16 @@ function bySource(nodes: CanvasDoc["nodes"], root: LayerNode): Map<string, Layer
   return found;
 }
 
+/** The instances that do not have the layers of their master, because the two were stored at different times. */
+export function unlikeMaster(doc: CanvasDoc): string[] {
+  return Object.values(doc.nodes).filter((node) => {
+    if (!node.instanceOf || !doc.nodes[node.instanceOf]?.component) return false;
+    const copies = bySource(doc.nodes, node);
+    const sources = subtreeIds(doc.nodes, node.instanceOf);
+    return !copies || copies.size !== sources.length || sources.some((id) => !copies.has(id));
+  }).map(({ id }) => id);
+}
+
 interface Change {
   readonly before: CanvasDoc;
   readonly reject?: (reason: string) => never;

@@ -32,7 +32,8 @@ interface Context {
   readonly draft: Draft;
   readonly dropped: string[];
   readonly created: string[];
-  readonly newId: (prefix: string) => string;
+  /** `of` names the layer that the new one is a copy of. */
+  readonly newId: (prefix: string, of?: string) => string;
   readonly copiesByParent: Map<string, Map<string, string>>;
   index: number;
 }
@@ -136,7 +137,7 @@ function insertFrame(context: Context, clean: CleanNode, page: CanvasPage, index
 
 function copyTree(context: Context, sourceId: string, parentId: string | null, id: string, target: string): void {
   const { draft } = context;
-  const ids = new Map(subtreeIds(draft.nodes, sourceId).map((key) => [key, key === sourceId ? id : context.newId("n")]));
+  const ids = new Map(subtreeIds(draft.nodes, sourceId).map((key) => [key, key === sourceId ? id : context.newId("n", key)]));
   const together = context.copiesByParent.get(target) ?? new Map<string, string>();
   for (const [key, copy] of ids) {
     const source = draft.nodes[key]!;
@@ -427,12 +428,12 @@ export function framesTouchedBy(doc: CanvasDoc, ops: readonly LayerPatchOp[]): s
 export function applyLayerPatches(
   doc: CanvasDoc,
   ops: readonly LayerPatchOp[],
-  options: { readonly newId?: (prefix: string) => string } = {},
+  options: { readonly newId?: (prefix: string, index: number, of?: string) => string } = {},
 ): PatchResult {
   if (!Array.isArray(ops)) throw new PatchError("invalid_op", 0, "ops is not a list");
   const context: Context = {
     draft: { doc, nodes: { ...doc.nodes }, frames: { ...doc.frames }, pages: [...doc.pages] },
-    dropped: [], created: [], newId: options.newId ?? createId, index: 0, copiesByParent: new Map(),
+    dropped: [], created: [], newId: (prefix, of) => options.newId?.(prefix, context.index, of) ?? createId(prefix), index: 0, copiesByParent: new Map(),
   };
   let pending = false;
   ops.forEach((op, index) => {

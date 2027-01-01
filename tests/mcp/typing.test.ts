@@ -127,13 +127,13 @@ describe.each([["normal", 0, 4], ["slow", 200, 900]] as const)("a person types i
     const { cells, mine, other } = await open();
     const typing = typeInto(mine, "a");
     await finish(other.patch([{ op: "delete", nodeId: "a" }]));
-    mine.editor.edit([{ op: "rename", nodeId: "title", name: "Renamed" }], "Rename");
+    mine.editor.edit([text("title", "Earlier")], "Edit text");
     await rest();
     expect(mine.editor.state.status.state).toBe("unsaved");
     typing.finish();
     await rest();
     expect(mine.editor.state.status).toEqual({ state: "saved" });
-    expect(layersIn(cells).get("title").name).toBe("Renamed");
+    expect(layersIn(cells).get("title").text).toBe("Earlier");
     expect([mine.editor.state.doc.nodes.a, copiesIn(cells)]).toEqual([undefined, []]);
   });
 });

@@ -24,8 +24,10 @@ export interface McpHost {
   getDoc(): CanvasDoc;
   getPageId(): string;
   getSelection(): readonly string[];
-  /** IDs for new layers. A host that runs a call again gives the same ones again. */
-  newId?(prefix: string): string;
+  /** IDs for new layers. A host that runs a call again gives the same ones again: `index` is the operation, `of` the layer that is copied. */
+  newId?(prefix: string, index: number, of?: string): string;
+  /** The artboard that an `expectedRev` without a name was first meant for. It stays the same when the call runs again. `passed` says that the revisions were checked before. */
+  readonly pin?: { frame?: string; passed?: boolean };
   /** Publish the exact result that passed all revision checks, inside the same exclusive call. */
   commit(result: PatchResult, label: string, uses: Uses): void | Promise<void>;
   comment(anchor: CommentAnchor, author: string, body: string): CanvasComment | Promise<CanvasComment>;
@@ -190,15 +192,16 @@ const describeComment = (comment: CanvasComment) => ({
   messages: comment.messages.map(({ author, body, at }) => ({ author, body, at: new Date(at).toISOString() })),
 });
 
-function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown): void {
-  if (expected === undefined || expected === null) return;
+function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown, pin: McpHost["pin"] = {}): void {
+  if (expected === undefined || expected === null || pin.passed) return;
   let wanted: Record<string, unknown>;
   if (typeof expected === "number") {
     if (!Number.isInteger(expected) || expected < 0) {
       throw new ToolError("invalid_args", "expectedRev must be a non-negative integer or {artboardId: rev}", { expectedRev: expected });
     }
     if (touched.length > 1) throw new ToolError("invalid_args", "expectedRev must be {artboardId: rev} when the ops touch several artboards", { frames: touched });
-    wanted = touched[0] ? { [touched[0]]: expected } : {};
+    pin.frame ??= touched[0];
+    wanted = pin.frame ? { [pin.frame]: expected } : {};
   } else if (typeOf(expected) === "object") {
     wanted = expected as Record<string, unknown>;
     for (const [id, rev] of Object.entries(wanted)) {
@@ -209,14 +212,14 @@ function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown)
   } else {
     throw new ToolError("invalid_args", "expectedRev must be a number or {artboardId: rev}");
   }
-  const missing = touched.filter((id) => !Object.hasOwn(wanted, id));
-  if (missing.length > 0) throw new ToolError("invalid_args", "expectedRev must name every artboard the ops touch", { missing });
   const current: Record<string, number | null> = {};
   for (const [id, rev] of Object.entries(wanted)) {
     const now = isId(id) ? doc.frames[id]?.rev ?? null : null;
     if (now !== rev) current[id] = now;
   }
   if (Object.keys(current).length > 0) throw new ToolError("conflict", "The artboard changed since you read it. Read it again, then patch. Nothing was applied", { currentRev: current });
+  const missing = touched.filter((id) => !Object.hasOwn(wanted, id));
+  if (missing.length > 0) throw new ToolError("invalid_args", "expectedRev must name every artboard the ops touch", { missing });
 }
 
 const chosenIds = (node: LayerNodeInput): string[] =>
@@ -226,14 +229,14 @@ async function patch(host: McpHost, ops: readonly LayerPatchOp[], expectedRev: u
   validateOps(ops);
   const before = host.getDoc();
   const direct = framesTouchedBy(before, ops);
-  checkRev(before, direct, expectedRev);
+  checkRev(before, direct, expectedRev, host.pin);
   try {
-    const result = applyLayerPatches(before, ops, host.newId ? { newId: (prefix) => host.newId!(prefix) } : {});
+    const result = applyLayerPatches(before, ops, host.newId ? { newId: (prefix, index, of) => host.newId!(prefix, index, of) } : {});
     const { doc, created, changed, dropped, frames } = result;
     // The operands include deleted artboards and unchanged masters. Propagation can
     // also change an existing artboard that wasn't named anywhere in the request.
     const indirect = frames.filter((id) => before.frames[id] && !direct.includes(id));
-    if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev);
+    if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev, host.pin);
     const links = ops.flatMap((op) => (op.op === "set_link" && op.linkToArtboardId ? [op.linkToArtboardId] : []));
     await host.commit(result, label, { frames: [...new Set([...direct, ...links, ...(isPlainObject(expectedRev) ? Object.keys(expectedRev) : [])])], ids: ops.flatMap((op) => (op.op === "insert" ? chosenIds(op.node) : [])) });
     return {

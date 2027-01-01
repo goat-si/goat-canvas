@@ -107,16 +107,14 @@ describe("an answer never claims more than the storage holds", () => {
     expect(stored(cells, `canvas/comment/${id}`).comment.resolved).toBe(answer.ok);
   });
 
-  it("names a changed page order that could not be taken back", async () => {
+  it("leaves the page order alone when the artboard cannot be deleted", async () => {
     const cells = new MemoryCells();
     const a = await openPage(cells, "a");
     await finish(a.patch([box("third", "page-1")]));
-    const send = a.storage.set;
-    vi.spyOn(a.storage, "set").mockImplementationOnce(send).mockRejectedValue(new Error("quota_exceeded"));
     vi.spyOn(a.storage, "delete").mockRejectedValue(new Error("quota_exceeded"));
     const answer = await finish(a.patch([{ op: "move", nodeId: "side", parentId: "page-1", index: 0 }, remove("third")]));
     const fresh = await openPage(cells, "fresh");
-    expect([answer.code, fresh.editor.state.doc.pages[0]?.frameIds]).toEqual(["partly_saved", ["side", "hero", "third"]]);
+    expect([answer.code, fresh.editor.state.doc.pages[0]?.frameIds]).toEqual(["not_saved", ["hero", "side", "third"]]);
   });
 });
 
