@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LayerPatchOp } from "../../src/core/types.ts";
 import { MemoryCells } from "../../src/storage/memory.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
+import { busyDoc } from "../facts.ts";
 import { copiesIn, finish, layersIn, openPage, stored } from "../page.ts";
 
 beforeEach(() => void vi.useFakeTimers());
@@ -131,6 +132,30 @@ describe("a conflict copy", () => {
       const texts = [(await openPage(cells, "fresh", limit)).editor.state.doc.nodes.title?.text, ...copiesIn(cells).flatMap((key) => stored(cells, key).nodes.map((node: any) => node.text))];
       expect(texts).toContain("Mine");
     }
+  });
+
+  it.each([0, 1, 2])("has a layer that the person moved while someone else took its group to a third artboard (after copy %i)", async (after) => {
+    const cells = new MemoryCells();
+    let copies = 0;
+    let move = () => {};
+    const mine = await openPage(cells, "mine", (storage) => ({ ...storage, async set(key, value, options) {
+      if (key.startsWith("conflict/") && copies++ === after) move();
+      return storage.set(key, value, options);
+    } }), busyDoc);
+    const theirs = await openPage(cells, "theirs", undefined, busyDoc);
+    await vi.advanceTimersByTimeAsync(3000);
+    let isMoved = false;
+    move = () => void (isMoved = Boolean(mine.editor.edit([{ op: "move", nodeId: "b", parentId: "third", index: 0 }], "Move")) && mine.editor.state.doc.nodes.b!.parentId === "third");
+    mine.editor.edit([{ op: "insert", parentId: "row", index: 1, node: { id: "new", tag: "p" } }, { op: "delete", nodeId: "card" }, { op: "toggle", nodeId: "side", hidden: false }, { op: "rename", nodeId: "side", name: "Mine" }], "Mine");
+    theirs.editor.edit([{ op: "move", nodeId: "row", parentId: "side", index: 2 }], "Theirs");
+    await finish(theirs.sync.flush());
+    await finish(mine.sync.flush());
+    await vi.advanceTimersByTimeAsync(30_000);
+    if (!isMoved) move();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(mine.editor.state.status.state).toBe("saved");
+    const homes = [(await openPage(cells, "fresh")).editor.state.doc.nodes.b?.parentId, ...copiesIn(cells).map((key) => stored(cells, key).nodes.find((node: any) => node.id === "b")?.parentId)];
+    expect(homes).toContain("third");
   });
 
   it("is never deleted only because there are many", async () => {

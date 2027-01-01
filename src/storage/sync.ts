@@ -886,7 +886,9 @@ export class DocSync {
   private isOpenMove(node: LayerNode, now: LayerNode, home: string): boolean {
     const { moves = 0 } = node;
     const dirty = this.slots.get(FRAME_PREFIX + home)?.ref !== this.host.getDoc().frames[home];
-    if (dirty && moves > (this.storedAt(node.id, "") ?? moves)) return true;
+    // Or it is stored nowhere at the moment: the artboard it came from has lost it, and where it has gone was not read yet.
+    const known = this.storedAt(node.id, "");
+    if (dirty && !node.sourceId && (known === null || moves > known)) return true;
     const own = this.ownMoves.get(node.id);
     return own?.moves === moves && ((now.moves ?? 0) === moves || this.contested.has(node.id) || (own.from !== FRAME_PREFIX + home && Boolean(this.slots.get(own.from)?.record?.nodes[node.id])));
   }

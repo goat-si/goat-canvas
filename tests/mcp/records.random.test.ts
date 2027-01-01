@@ -62,6 +62,9 @@ const danglingIn = ({ nodes, frames }: CanvasDoc) => Object.values(nodes).flatMa
   ...(linkToArtboardId && !frames[linkToArtboardId] && nodes[sourceId ?? ""]?.linkToArtboardId !== linkToArtboardId ? [`${id} links to nothing`] : []), ...(instanceOf && !nodes[instanceOf]?.component ? [`${id} has no component`] : []),
 ]);
 
+/** All layers with a link to nothing, also those that have it from their component. They keep it when the component goes. */
+const deadLinksIn = ({ nodes, frames }: CanvasDoc) => Object.values(nodes).flatMap(({ id, linkToArtboardId }) => (linkToArtboardId && !frames[linkToArtboardId] ? [`${id} links to nothing`] : []));
+
 /** The IDs that the new layers got. Each has the name under which the agent has made it. */
 function idsOf(writes: readonly Write[]): Map<string, string> {
   const layers = writes.filter(({ key }) => key.startsWith(FRAME)).flatMap(({ value }) => nodesOf(value)).filter((node) => !isDerived(node));
@@ -354,7 +357,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
       else now.set(key, value);
       const doc = await docOf(now);
       // What others have left behind in an earlier round does not count.
-      const known = danglingIn(await docOf(before));
+      const old = await docOf(before);
+      const known = [...danglingIn(old), ...deadLinksIn(old)];
       expect([...treeProblems(doc), ...danglingIn(doc).filter((problem) => !known.includes(problem))], `round ${round}: after the write of ${key}\n${story()}`).toEqual([]);
     }
     if (gone !== undefined) pages[gone] = await openPage(cells, names[gone]!, mortal(names[gone]!, gone));

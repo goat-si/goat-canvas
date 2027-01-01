@@ -135,7 +135,8 @@ another. Its rules:
   someone else.
 - Everything else is in doubt: an order, a move, a name, a deletion, the place or size of an artboard, and an edit in an instance.
   Then the local artboard is stored under `conflict/<key>/<ts>` first. After that the remote one is taken over, and a notice offers
-  to restore the copy. Nothing that a person does is lost without a word. It is in the document or in a copy.
+  to restore the copy. Nothing that a person does in an artboard is lost without a word. It is in
+  the document or in a copy, or the window says that it is not saved.
 - The page list and comment threads merge. A new order of the artboards stays if only one side has changed it. If two windows change
   the order of the same page, or the same page name or token, at the same moment, one of the two is lost.
 - No write asks the host for `keepConflict`, because the host would also keep a copy of what merges. A copy never changes. Its
