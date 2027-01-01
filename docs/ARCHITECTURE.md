@@ -171,6 +171,8 @@ another. Its rules:
 - The page list names an artboard that is being deleted with its revision. If an edit brings the artboard back, its newer
   revision protects it.
 - A notice about a change stays queued until its revision was read, also while unsaved edits stand in the way.
+- If a deleted layer is stored in two artboards, its older version is saved away first, before the page list and the artboard that
+  had the newer one. Otherwise other windows would show the older version for a moment and could store it as their own.
 - Saves are coalesced and stay below the host's budget of 240 writes a minute for all windows. Deletes come first, because they
   make room. Every window hears of every write, and agents stop at 200 of them, so that a person's save still finds room.
 

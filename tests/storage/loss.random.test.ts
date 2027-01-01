@@ -63,6 +63,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
   const people = [await open("one"), await open("two"), await open("three")];
   let facts: Fact[] = [];
   const deleted = new Set<string>();
+  const doneBy = new Map<string, Client[]>();
   const homes = new Map<string, Set<string>>();
   const noteHomes = (doc: CanvasDoc) => {
     for (const id in doc.nodes) homes.set(id, (homes.get(id) ?? new Set()).add(rootIdOf(doc, id)!));
@@ -111,7 +112,15 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
     for (const id in before.nodes) if (!after.nodes[id]) deleted.add(id);
     noteHomes(before);
     noteHomes(after);
-    facts = [...stillOpen(facts, before, after, readBy(client.sync)), ...factsOf(before, after, homes)];
+    // Someone else can have done and stored the very same just before, and this window has not heard of it. Then it is theirs, and
+    // whoever has seen that may change it.
+    const stored = [...cells.cells].flatMap(([key, { value }]) => (key.startsWith("canvas/frame/") && value !== null ? [viewOfCopy(value)] : []));
+    const made = factsOf(before, after, homes);
+    const read = readBy(client.sync);
+    const isThere = (views: readonly View[], fact: Fact) => views.some((view) => view.nodes[fact.id] && fact.holds(view));
+    const own = made.filter((fact) => !(doneBy.get(fact.name)?.some((who) => who !== client) && isThere(stored, fact) && !isThere(read, fact)));
+    for (const { name } of made) doneBy.set(name, [...(doneBy.get(name) ?? []), client]);
+    facts = [...stillOpen(facts, before, after, read), ...own];
     client.doc = after;
     client.sync.noteChange();
   };

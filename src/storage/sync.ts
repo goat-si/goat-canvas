@@ -1,7 +1,4 @@
-import {
-  baseOf, type Built, composeUpdate, type Entry, followFrames, inIndexOrder, nodeTokens, readDocument, type Refusal, retainTokens,
-  type Slot, type Survey, surveyOf, tokenConflict,
-} from "./syncRecords.ts";
+import { baseOf, type Built, composeUpdate, type Entry, followFrames, inIndexOrder, isNewerPlace, nodeTokens, readDocument, type Refusal, retainTokens, type Slot, type Survey, surveyOf, tokenConflict } from "./syncRecords.ts";
 import { repairTree, type Replaced } from "../core/history.ts";
 import {
   COMMENT_PREFIX, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, mergePageLists, mergeTokens, parseComment, parseFrame, parseIndex,
@@ -551,12 +548,21 @@ export class DocSync {
     const settled = (id: string) => clashing.size === 0 || waiting.some(([key]) => key === FRAME_PREFIX + id) || !subtreeIds(doc.nodes, id).some((layer) => clashing.has(layer));
     const frames = [...first, ...[...edited].filter((id) => !first.has(id))].filter((id) => ready(id) && settled(id)).map((id) => FRAME_PREFIX + id);
     const comments = Object.keys(doc.comments).map((id) => COMMENT_PREFIX + id).filter((key) => this.slots.get(key)?.ref !== this.recordOf(doc, key));
-    return [
+    const keys = [
       ...(indexDirty && open(INDEX_KEY) ? [INDEX_KEY] : []),
       // Deleting makes room, so it comes first. An artboard with guests waits. Once they are stored it has none.
       ...deletes.filter((key) => !guests.has(key) && open(key)),
       ...[...frames, ...comments].filter(open),
     ];
+    // If a layer that was deleted here is stored in two artboards, the older version goes first. Else others would see it come back
+    // there. The page list names the deleted artboards, so it waits for that too.
+    const recordAt = (key: string) => this.slots.get(key)?.record;
+    const olderThan = (key: string): string[] => {
+      if (key === INDEX_KEY) return deletes.flatMap(olderThan);
+      const gone = Object.keys(recordAt(key)?.nodes ?? {}).filter((layer) => !homes.has(layer));
+      return gone.length === 0 ? [] : keys.filter((other) => other !== key && gone.some((layer) => recordAt(other)?.nodes[layer] && isNewerPlace(recordAt(key)!, recordAt(other)!, layer)));
+    };
+    return [...new Set(keys.flatMap((key) => [...olderThan(key), key]))];
   }
 
   private recordOf(doc: CanvasDoc, key: string): unknown {

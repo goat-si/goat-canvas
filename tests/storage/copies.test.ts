@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LayerPatchOp } from "../../src/core/types.ts";
-import { MemoryCells } from "../../src/storage/memory.ts";
+import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
+import { readDocument } from "../../src/storage/syncRecords.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
 import { busyDoc } from "../facts.ts";
 import { copiesIn, finish, layersIn, openPage, stored } from "../page.ts";
@@ -12,6 +13,65 @@ const text = (value: string): LayerPatchOp => ({ op: "update_text", nodeId: "tit
 // A new name cannot be joined with someone else's change, so it goes into a copy.
 const rename = (name: string): LayerPatchOp => ({ op: "rename", nodeId: "title", name });
 const board = (id: string, words: string): LayerPatchOp => ({ op: "insert", parentId: "page-1", node: { id, tag: "div", children: [{ id: id + "-words", tag: "p", text: words }] } });
+
+describe("a layer that is stored in two artboards", () => {
+  // Someone moves the group, and the save of the artboard it came from does not get through before the layer is deleted.
+  it.each(["the layer", "the group", "the artboard"])("does not come back in its older version while a person deletes %s", async (what) => {
+    const cells = new MemoryCells();
+    let isStuck = false;
+    const mine = await openPage(cells, "mine", (storage) => ({ ...storage, async set(key, value, options) {
+      if (isStuck && key === "canvas/frame/side") throw new Error("quota_exceeded");
+      return storage.set(key, value, options);
+    } }));
+    mine.editor.edit([{ op: "insert", parentId: "side", node: { id: "group", tag: "div", children: [{ id: "inside", tag: "p", text: "Inside" }] } }], "Insert");
+    await finish(mine.sync.flush());
+    isStuck = true;
+    mine.editor.edit([{ op: "move", nodeId: "group", parentId: "hero" }, { op: "update_text", nodeId: "inside", text: "Newest" }], "Move");
+    await finish(mine.sync.flush());
+    expect([layersIn(cells, "hero").get("inside").text, layersIn(cells, "side").get("inside").text], "it is stored twice").toEqual(["Newest", "Inside"]);
+    isStuck = false;
+    const seen: (string | undefined)[] = [];
+    const reads: Promise<unknown>[] = [];
+    cells.listeners.add(({ key }) => {
+      if (!key.startsWith("canvas/")) return;
+      const now = new MemoryCells();
+      for (const [other, cell] of cells.cells) now.cells.set(other, { ...cell });
+      reads.push(readDocument(memoryStorage(now)).then(({ result }) => seen.push(result.doc.nodes.inside?.text)));
+    });
+    mine.editor.edit([{ op: "delete", nodeId: what === "the layer" ? "inside" : what === "the group" ? "group" : "hero" }], "Delete");
+    await finish(mine.sync.flush());
+    await vi.advanceTimersByTimeAsync(20_000);
+    await Promise.all(reads);
+    expect(mine.editor.state.status.state).toBe("saved");
+    expect(seen.at(-1)).toBeUndefined();
+    expect(seen).not.toContain("Inside");
+  });
+});
+
+describe("an artboard that is not in the stored page list yet", () => {
+  it("stays where the person has put it when something else arrives first", async () => {
+    const cells = new MemoryCells();
+    let isSlow = false;
+    const mine = await openPage(cells, "mine", (storage) => ({ ...storage, async set(key, value, options) {
+      if (isSlow && key === "canvas/index") throw new Error("storage_timeout");
+      return storage.set(key, value, options);
+    } }));
+    const theirs = await openPage(cells, "theirs");
+    isSlow = true;
+    mine.editor.edit([board("first", "First")], "New artboard");
+    mine.editor.edit([{ op: "move", nodeId: "first", parentId: "page-1", index: 0 }], "Move");
+    const order = ["first", "hero", "side"];
+    expect(mine.editor.state.doc.pages[0]!.frameIds).toEqual(order);
+    await finish(mine.sync.flush());
+    expect(await finish(theirs.byHand([{ op: "update_attrs", nodeId: "side", attrs: { title: "Theirs" } }]))).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(mine.editor.state.doc.nodes.side!.attrs.title).toBe("Theirs");
+    expect(mine.editor.state.doc.pages[0]!.frameIds).toEqual(order);
+    isSlow = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await openPage(cells, "fresh")).editor.state.doc.pages[0]!.frameIds).toEqual(order);
+  });
+});
 
 describe("a conflict copy", () => {
   it("keeps a first draft that never arrived, if another window has made an artboard with the same ID", async () => {

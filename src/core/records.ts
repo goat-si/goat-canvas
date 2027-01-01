@@ -326,7 +326,10 @@ export function mergePageLists(base: readonly CanvasPage[], mine: readonly Canva
     if (!local || !before) return page;
     const common = (list: readonly string[], other: readonly string[]) => list.filter((id) => other.includes(id));
     const reordered = !sameList(common(local.frameIds, before.frameIds), common(before.frameIds, local.frameIds));
-    return { ...page, name: local.name !== before.name ? local.name : page.name, frameIds: reordered ? orderBack(local.frameIds, before.frameIds, page.frameIds) : page.frameIds };
+    // A new artboard that does not stand at the end was put there.
+    const known = local.frameIds.map((id) => before.frameIds.includes(id));
+    const placed = known.lastIndexOf(true) > known.indexOf(false) && known.includes(false);
+    return { ...page, name: local.name !== before.name ? local.name : page.name, frameIds: reordered || placed ? orderBack(local.frameIds, before.frameIds, page.frameIds) : page.frameIds };
   });
   const merged = [...kept, ...mine.filter((page) => !find(base, page.id) && !find(theirs, page.id))];
   return merged.length > 0 ? merged : mine;

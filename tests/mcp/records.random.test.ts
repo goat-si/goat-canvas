@@ -34,15 +34,13 @@ interface Write {
 interface Call {
   readonly who: string;
   readonly ops: readonly LayerPatchOp[];
-  /** Whether agents do this all the time, so that it must never be refused as a whole. */
-  readonly common: boolean;
+  /** Whether agents do this all the time, so that it must never be refused as a whole. Then these are the layers that it touches. */
+  readonly common: readonly string[] | null;
   /** Missing for a window that has vanished. */
   readonly answer: Answer | null;
   /** Everything that was stored when the call was made. */
   readonly start: ReadonlyMap<string, string>;
   readonly writes: readonly Write[];
-  /** How many writes there had been in this round when the call was made. */
-  readonly since: number;
 }
 
 const nodesOf = (value: string | null): LayerNode[] => (value === null ? [] : JSON.parse(value).nodes);
@@ -62,8 +60,9 @@ const danglingIn = ({ nodes, frames }: CanvasDoc) => Object.values(nodes).flatMa
   ...(linkToArtboardId && !frames[linkToArtboardId] && nodes[sourceId ?? ""]?.linkToArtboardId !== linkToArtboardId ? [`${id} links to nothing`] : []), ...(instanceOf && !nodes[instanceOf]?.component ? [`${id} has no component`] : []),
 ]);
 
-/** All layers with a link to nothing, also those that have it from their component. They keep it when the component goes. */
-const deadLinksIn = ({ nodes, frames }: CanvasDoc) => Object.values(nodes).flatMap(({ id, linkToArtboardId }) => (linkToArtboardId && !frames[linkToArtboardId] ? [`${id} links to nothing`] : []));
+/** All links to nothing in the records. Another stored version of the layer can hide one until that is gone. */
+const deadLinksIn = (values: ReadonlyMap<string, string>) => [...values].flatMap(([key, value]) => (key.startsWith(FRAME) ? nodesOf(value) : []))
+  .flatMap(({ id, linkToArtboardId }) => (linkToArtboardId && !values.has(FRAME + linkToArtboardId) ? [`${id} links to nothing`] : []));
 
 /** The IDs that the new layers got. Each has the name under which the agent has made it. */
 function idsOf(writes: readonly Write[]): Map<string, string> {
@@ -105,7 +104,7 @@ async function differences(id: string, values: ReadonlyMap<string, string>, ops:
  * Checks each write of a call against the promise: the record holds the whole effect that the operations have on it, made on the very
  * version that was stored before, and nothing else.
  */
-async function wrongWrites({ ops, writes, answer, start, since }: Call, log: readonly Write[]): Promise<string[]> {
+async function wrongWrites({ ops, writes, answer, start }: Call, log: readonly Write[]): Promise<string[]> {
   const wrong: string[] = [];
   const ids = new Map([...Object.entries<string>(answer?.value?.ids ?? answer?.details?.ids ?? {}), ...idsOf(writes)]);
   const seen = new Map<string, Write>();
@@ -138,8 +137,8 @@ async function wrongWrites({ ops, writes, answer, start, since }: Call, log: rea
     const complaints: string[][] = [];
     const compare = async (values: ReadonlyMap<string, string>) => void complaints.push(await differences(id, values, withIds(ops, ids), write, here));
     for (const values of [base, only(base), old, only(old)]) await compare(values);
-    // It can also have met the others in between.
-    if (complaints.every((list) => list.length > 0)) for (const { before } of log.slice(since, log.indexOf(write))) {
+    // It can also have met the others in between. And what they have stored shortly before the call it can hear of later.
+    if (complaints.every((list) => list.length > 0)) for (const { before } of log.slice(0, log.indexOf(write))) {
       const between = new Map(before);
       if (was === null) between.delete(key);
       else between.set(key, was);
@@ -232,7 +231,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
     await vi.advanceTimersByTimeAsync(5000);
     const { nodes, frames } = (await openPage(cells, "before")).editor.state.doc;
     const ids = Object.keys(nodes);
-    const inMaster = (id: string) => nodes[id] !== undefined && [nodes[id]!, ...ancestorsOf({ nodes } as CanvasDoc, id)].some(({ component }) => component);
+    const inMaster = ({ nodes: all }: CanvasDoc, id: string) => all[id] !== undefined && [all[id]!, ...ancestorsOf({ nodes: all } as CanvasDoc, id)].some(({ component }) => component);
     const choose = (fits: (layer: LayerNode) => boolean) => {
       const found = ids.filter((id) => fits(nodes[id]!));
       return found[random(Math.max(1, found.length))] ?? "gone";
@@ -285,11 +284,11 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
       const now = page.editor.state.doc;
       const guard = random(4) === 0 ? Object.fromEntries(Object.values(now.frames).map((frame) => [frame.id, frame.rev])) : undefined;
       answered.delete(names[i]!);
-      const [start, since] = [values(), log.length];
+      const start = values();
       const answer = await page.patch(ops, guard);
       answered.add(names[i]!);
       // A component that gets and loses layers at once has to be split.
-      return { who: names[i]!, ops, common: usual && ![box, other, away, child, words].some(inMaster), answer, start, writes: [], since };
+      return { who: names[i]!, ops, common: usual ? [box, other, away, child, words] : null, answer, start, writes: [] };
     };
     log = [];
     last = values();
@@ -324,12 +323,15 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
     await vi.advanceTimersByTimeAsync(30_000);
     const story = () => JSON.stringify(all.map(({ who, ops, answer }) => ({ who, ops, vanished: gone !== undefined && names[gone] === who, answer: answer?.ok ? answer.value.artboards : [answer?.code, answer?.message, answer?.details] })), null, 1);
     expect(late, `round ${round}: written after the answer\n${story()}`).toEqual([]);
+    const states = await Promise.all([...log.map(({ before }) => before), values()].map(docOf));
     for (const item of all) {
       const mine = { ...item, writes: log.filter(({ by, key }) => by === item.who && key.startsWith("canvas/")) };
       const { answer, common, writes } = mine;
       const vanished = gone !== undefined && names[gone] === item.who;
       expect(["conflict", "not_saved", "unconfirmed", "partly_saved", "split_needed", "not_found", "invalid_target", undefined], JSON.stringify(answer)).toContain(answer!.code);
-      if (common) expect(answer!.code, `round ${round}: agents do this all the time\n${story()}`).not.toBe("split_needed");
+      // Another agent can have made a component of one of them in the same round.
+      const isCommon = common !== null && !states.some((state) => common.some((id) => inMaster(state, id)));
+      if (isCommon) expect(answer!.code, `round ${round}: agents do this all the time\n${story()}`).not.toBe("split_needed");
       expect(await wrongWrites(mine, log), `round ${round}: ${item.who} has stored something else\n${story()}`).toEqual([]);
       if (answer!.ok) applied += 1;
       const said: Record<string, string> = { ...(answer!.ok ? answer!.value.artboards : answer!.details?.artboards) };
@@ -358,7 +360,9 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
       const doc = await docOf(now);
       // What others have left behind in an earlier round does not count.
       const old = await docOf(before);
-      const known = [...danglingIn(old), ...deadLinksIn(old)];
+      // An instance keeps the link that it has from its component when the component goes.
+      const inherited = Object.values(old.nodes).flatMap(({ id, linkToArtboardId }) => (linkToArtboardId && !old.frames[linkToArtboardId] ? [`${id} links to nothing`] : []));
+      const known = [...danglingIn(old), ...inherited, ...deadLinksIn(before)];
       expect([...treeProblems(doc), ...danglingIn(doc).filter((problem) => !known.includes(problem))], `round ${round}: after the write of ${key}\n${story()}`).toEqual([]);
     }
     if (gone !== undefined) pages[gone] = await openPage(cells, names[gone]!, mortal(names[gone]!, gone));
@@ -374,8 +378,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
     for (const key of copiesIn(cells)) if (!copies.has(key)) {
       copies.add(key);
       const layers = nodesOf(cells.cells.get(key)!.value).filter(({ id, attrs }) => colours.get(attrs.lang ?? "") === id);
-      // The person's new colour did not fit on what someone else has stored.
-      const isNew = layers.some(({ id, attrs }) => attrs.lang === colour && after.nodes[id]?.attrs.lang !== colour);
+      // The person's new colour did not fit on what someone else has stored. An instance of the component shows it too.
+      const isNew = after.nodes[painted]?.attrs.lang !== colour && nodesOf(cells.cells.get(key)!.value).some(({ id, sourceId, attrs }) => attrs.lang === colour && (id === painted || sourceId === painted));
       // Or the layer was stored in two artboards, and the version with an older colour went first. At that moment nobody can know whether
       // the layer will be deleted in the other one as well. An agent may delete what the person has stored before, without a copy.
       const states = [...log.map(({ before }) => before), values()];

@@ -194,6 +194,15 @@ export function baseOf(slot: Slot | undefined, theirs: FrameRecord): FrameRecord
   })) ?? old;
 }
 
+/** Whether the layer is stored in `a` because someone has taken it there, or a group around it, after it was in `b`. */
+export function isNewerPlace(a: FrameRecord, b: FrameRecord, layer: string): boolean {
+  for (let id: string | null = layer; id && a.nodes[id] && b.nodes[id]; id = a.nodes[id]!.parentId) {
+    const lead: number = (a.nodes[id]!.moves ?? 0) - (b.nodes[id]!.moves ?? 0);
+    if (lead !== 0) return lead > 0;
+  }
+  return a.frame.id < b.frame.id;
+}
+
 /** An artboard that only follows the page list has not been edited by that. */
 export function followFrames(slots: ReadonlyMap<string, Slot>, before: CanvasDoc, after: CanvasDoc): void {
   for (const id in before.frames) {
