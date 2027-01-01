@@ -122,6 +122,13 @@ change to accept the stored definition before trying again.
 
 The artboard record carries its `pageId`. If the index and the artboards disagree, the artboards win.
 Deleted artboards are listed in the index until their keys are gone, so an interrupted delete never brings one back.
+The index is stored before its artboards. During the first save, `unwritten` in it lists the artboards of the sample design that are still
+to be stored. If the window of a first visit is gone before they are, the next window takes them from the sample design (`readDocument`)
+and stores them at once. When all of them are stored, the index is written once more without `unwritten`, because later it could bring
+back an artboard that was deleted. For the same reason no artboard is deleted from the storage while the stored index still lists it
+there. An artboard that is missing without being listed there stays away. Older versions ignore that list and drop it with their next
+write, together with the artboards they did not find. Should the first window still be at it, both write the same artboards, and the usual
+rules for a conflict hold.
 
 `storage/sync.ts` writes with `expectedRev`, where `0` means that the key must not exist yet. All storage work runs one after
 another. Its rules:

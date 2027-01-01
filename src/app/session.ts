@@ -29,7 +29,7 @@ export class Session {
     });
     editor.set({ storage: { kind: storage.kind, optimistic: storage.optimistic } });
     try {
-      const { doc, empty, problems } = await sync.load();
+      const { doc, empty, problems } = await sync.load(createDemoDoc);
       editor.load(empty ? createDemoDoc() : doc);
       for (const problem of problems) editor.toast(problem, { tone: "error" });
     } catch (error) {

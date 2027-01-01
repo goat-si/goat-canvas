@@ -43,11 +43,12 @@ const SHELL = `<!doctype html><title>Shell</title><style>html,body,iframe{margin
   addEventListener("message", (event) => {
     if (event.data?.type !== "goat.bridge.hello") return;
     port = event.ports[0];
-    port.onmessage = ({ data }) => {
+    port.onmessage = async ({ data }) => {
       if (data.type === "goat.tool.result") return waiting.get(data.callId)(data);
       if (data.type === "goat.tool.names") return void (window.host.registered = data.names);
       try {
         const value = data.type === "goat.composer" ? void window.host.chips.push(data.args.chip) : storage[data.op](data.args);
+        if (data.op === "set" && window.answerAfter) await new Promise((resolve) => setTimeout(resolve, window.answerAfter));
         port.postMessage({ id: data.id, ok: true, value });
       } catch (code) { port.postMessage({ id: data.id, ok: false, code }); }
     };
@@ -107,6 +108,26 @@ test("runs in GOAT's sandbox: an agent's patch shows at once, pulses and is stor
   const shot = await call(page, "screenshot", { id: "demo-pricing" });
   expect(shot.value).toMatchObject({ width: 1280, height: 600, mimeType: "image/png" });
 });
+
+for (const wait of [0, 400]) {
+  test(`finishes the first save if the window is loaded again ${wait} ms after the very first opening`, async ({ page }) => {
+    // The window is gone before the storage has answered the first write.
+    await page.addInitScript(() => void ((window as any).answerAfter = 1000));
+    const app = await embed(page, BRIDGE);
+    await page.waitForTimeout(wait);
+    await page.reload();
+    await page.evaluate(() => void ((window as any).answerAfter = 0));
+    const stored = () => page.evaluate(() => [...(window as any).host.cells].filter(([, { value }]) => value !== null).map(([key]) => key).sort());
+    for (const id of ["demo-hero", "demo-pricing", "demo-mobile"]) await expect(app.locator(`[data-layer-id="${id}"]`)).toBeVisible();
+    await expect.poll(stored).toEqual(["canvas/frame/demo-hero", "canvas/frame/demo-mobile", "canvas/frame/demo-pricing", "canvas/index"]);
+    await expect(app.getByTestId("save-status")).toHaveText("Saved");
+    await expect(app.getByTestId("conflict")).toHaveCount(0);
+    await call(page, "patch_layers", { ops: ["demo-hero", "demo-pricing", "demo-mobile"].map((nodeId) => ({ op: "delete", nodeId })) });
+    await expect.poll(stored).toEqual(["canvas/index"]);
+    await page.reload();
+    await expect(app.getByText("This page has no artboards yet")).toBeVisible();
+  });
+}
 
 test("takes a change that arrives through storage.onChange and points it out", async ({ page }) => {
   const app = await embed(page, BRIDGE);

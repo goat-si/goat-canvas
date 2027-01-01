@@ -28,6 +28,8 @@ export interface IndexRecord {
   readonly deletedFrames: readonly string[];
   /** The revision each of them had when it was deleted. A newer one was brought back by an edit and must not be deleted. */
   readonly deletedAt?: Readonly<Record<string, number>>;
+  /** During the first save, the artboards of the sample design that are still to be stored. One that is missing was not deleted then. */
+  readonly unwritten?: readonly string[];
 }
 
 /** `guests` are layers on their way to another artboard. They stay here until that one is stored. */
@@ -121,6 +123,7 @@ export function parseIndex(text: string): IndexRecord | null {
   if (pages.length === 0) return null;
   return { ...indexTokens(raw.tokens), name: cleanName(typeof raw.name === "string" ? raw.name : "") || "Untitled", pages, deletedFrames: Array.isArray(raw.deletedFrames) ? raw.deletedFrames.filter(isId) : [],
     deletedAt: Object.fromEntries(Object.entries(isObject(raw.deletedAt) ? raw.deletedAt : {}).filter((item): item is [string, number] => isId(item[0]) && typeof item[1] === "number")),
+    ...(Array.isArray(raw.unwritten) ? { unwritten: raw.unwritten.filter(isId) } : {}),
   };
 }
 

@@ -59,6 +59,8 @@ export class DocSync {
   readonly storage: CanvasStorage;
   private readonly host: SyncHost;
   private slots = new Map<string, Slot>();
+  /** Artboards of the sample design that are still to be stored for the first time. Once out of the stored page list's note, they never come back in. */
+  private unfinished = new Set<string>();
   private unreadable = new Map<string, string[]>();
   private index: IndexRecord | null = null;
   /** The index fields that hold no edit of this client beyond the stored index. */
@@ -85,7 +87,7 @@ export class DocSync {
   }
 
   /** Reads everything. Throws when the storage cannot be read, and then nothing may be written either. */
-  async load(): Promise<LoadResult> {
+  async load(sample?: () => CanvasDoc): Promise<LoadResult> {
     // Listening starts before reading, so that a change in between is not missed.
     this.stopListening();
     this.stopListening = this.storage.onChange((event) => {
@@ -94,7 +96,8 @@ export class DocSync {
       if ((this.news.get(event.key)?.rev ?? 0) <= event.rev) this.news.set(event.key, event);
       if (this.started) void this.enqueue(() => this.readNews());
     });
-    const loaded = await readDocument(this.storage);
+    const loaded = await readDocument(this.storage, sample?.() ?? null);
+    this.unfinished = new Set(loaded.unfinished);
     this.slots = loaded.slots;
     this.unreadable = loaded.unreadable;
     this.index = loaded.index;
@@ -108,7 +111,11 @@ export class DocSync {
     this.host.adopt({ ...this.host.getDoc(), author: this.author }, []);
     if (this.news.size > 0) void this.enqueue(() => this.readNews());
     if (this.pending().length === 0) this.report();
-    else this.noteChange();
+    else {
+      this.noteChange();
+      // An earlier window could not finish its first save. This does not wait, so that nobody edits in between.
+      if (this.index?.unwritten) void this.flush();
+    }
   }
 
   stop(): void {
@@ -228,13 +235,16 @@ export class DocSync {
     const deletedFrames = [...this.slots.keys()].filter((key) => key.startsWith(FRAME_PREFIX) && !guests.has(key)).map((key) => key.slice(FRAME_PREFIX.length)).filter((id) => !doc.frames[id]);
     const tokens = doc.tokens === this.indexRef?.tokens ? doc.tokens : retainTokens(doc.tokens, this.index?.tokens,
       [...this.slots.values()].flatMap(({ record, ref }) => record && ref !== doc.frames[record.frame.id] ? [record.nodes] : []));
-    return { name: doc.name, pages, tokens, deletedFrames, deletedAt: Object.fromEntries(deletedFrames.map((id) => [id, this.slots.get(FRAME_PREFIX + id)!.rev])) };
+    const unwritten = [...this.unfinished].filter((id) => doc.frames[id]);
+    return { name: doc.name, pages, tokens, deletedFrames, deletedAt: Object.fromEntries(deletedFrames.map((id) => [id, this.slots.get(FRAME_PREFIX + id)!.rev])), ...(unwritten.length > 0 ? { unwritten } : {}) };
   }
 
   private indexNeedsSave(survey: Survey): boolean {
     const { doc } = survey;
     const next = this.indexFor(doc, survey);
     if (next.tokens && Object.keys(next.tokens).length > MAX_TOKENS) return true;
+    // The note goes as soon as the first save is through. Later it could bring back an artboard that was deleted.
+    if (this.index?.unwritten?.length && !next.unwritten) return true;
     if (this.index && next.deletedFrames.some((id) => this.index!.deletedAt?.[id] !== next.deletedAt![id])) return true;
     if (this.indexRef?.pages === doc.pages && this.indexRef.name === doc.name && this.indexRef.tokens === doc.tokens) return false;
     const list = ({ name, pages, tokens }: IndexRecord) => serializeIndex({ name, pages, tokens, deletedFrames: [] });
@@ -283,8 +293,9 @@ export class DocSync {
     const comments = Object.keys(doc.comments).map((id) => COMMENT_PREFIX + id).filter((key) => this.slots.get(key)?.ref !== this.recordOf(doc, key));
     return [
       ...(indexDirty && open(INDEX_KEY) ? [INDEX_KEY] : []),
-      // Deleting makes room, so it comes first. An artboard with guests waits. Once they are stored it has none.
-      ...deletes.filter((key) => !guests.has(key) && open(key)),
+      // Deleting makes room, so it comes first. An artboard with guests waits. Once they are stored it has none. One that the stored page
+      // list notes as unwritten waits for a new list, because the next window would take it for unfinished.
+      ...deletes.filter((key) => !guests.has(key) && open(key) && !this.index?.unwritten?.includes(key.slice(FRAME_PREFIX.length))),
       ...[...frames, ...comments].filter(open),
     ];
   }
@@ -394,10 +405,12 @@ export class DocSync {
     }
     if (key === INDEX_KEY) {
       this.index = parseIndex(value);
+      this.unfinished = new Set(this.index?.unwritten);
       if (doc) this.indexRef = shallowEqual(doc.tokens ?? {}, this.index?.tokens ?? {}) ? doc : { ...doc, tokens: this.index?.tokens };
     }
     const record = key.startsWith(FRAME_PREFIX) ? parseFrame(value) : null;
     this.slots.set(key, { rev, value, ref, ...(record ? { record } : {}) });
+    if (record) this.unfinished.delete(record.frame.id);
   }
 
   /** Someone else wrote `key` first. `survey` is of the document that `mine` was made from. */
@@ -592,6 +605,7 @@ export class DocSync {
   private apply({ slots, doc, changed, problem }: Built): void {
     if (this.indexRef?.pages === this.host.getDoc().pages) this.indexRef = { ...this.indexRef, pages: doc.pages };
     this.slots = slots;
+    for (const { record } of slots.values()) if (record) this.unfinished.delete(record.frame.id);
     // A conflicting frame may win with references to a name being retired.
     const tokens = doc.tokens === this.indexRef?.tokens ? doc.tokens : retainTokens(doc.tokens, this.index?.tokens, [doc.nodes]);
     this.host.adopt(tokens === doc.tokens ? doc : { ...doc, tokens }, changed);
