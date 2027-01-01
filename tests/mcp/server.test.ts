@@ -92,7 +92,7 @@ describe("the stdio server, driven by the official MCP client", () => {
 
 describe("manifests", () => {
   it("describe exactly the tools that exist, within the limits of the contract", () => {
-    expect(manifest.mcp.tools).toEqual(TOOLS.map(({ name, description, readOnly, inputSchema }) => ({ name, description, readOnly, inputSchema })));
+    expect(manifest.mcp.tools).toEqual(TOOLS.map(({ name, description, readOnly, annotations, inputSchema }) => ({ name, description, readOnly, annotations, inputSchema })));
     for (const app of [manifest, level2]) {
       expect(app).toMatchObject({ schemaVersion: 1, mcp: { namespace: `app.${app.slug}` } });
       expect(app.id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);

@@ -163,7 +163,12 @@ describe("the bridge", () => {
     await handlers.get("patch_layers")!({ ops: [{ op: "rename", nodeId: "demo-hero", name: "By an agent" }] });
     expect(editor.state.doc.nodes["demo-hero"]!.name).toBe("By an agent");
     expect(pulses).toEqual([["demo-hero"]]);
-    await expect(handlers.get("patch_layers")!({ expectedRev: 1, ops: [{ op: "delete", nodeId: "demo-hero" }] })).rejects.toMatchObject({ code: "conflict", message: expect.stringContaining('"demo-hero":2') });
+    await expect(handlers.get("patch_layers")!({ expectedRev: 1, ops: [{ op: "delete", nodeId: "demo-hero" }] })).rejects.toMatchObject({
+      error: "conflict",
+      code: "conflict",
+      message: expect.stringContaining('"demo-hero":2'),
+      details: { currentRev: { "demo-hero": 2 } },
+    });
     expect(await self.__GOAT_APP_MCP__!.call("list_frames")).toBeDefined();
     close();
     expect(handlers.size).toBe(0);
@@ -179,7 +184,7 @@ describe("the bridge", () => {
     await plain.send({ postMessage: vi.fn() }, "https://canvas.example", request);
     expect(plain.parent.postMessage).not.toHaveBeenCalled();
     await plain.send(plain.self, "https://canvas.example", request);
-    expect(plain.self.postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 1, result: { tools: TOOLS.map((tool) => ({ ...tool, annotations: { readOnlyHint: tool.readOnly } })) } }), "https://canvas.example");
+    expect(plain.self.postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 1, result: { tools: TOOLS.map((tool) => ({ name: tool.name, description: tool.description, readOnly: tool.readOnly, annotations: { ...tool.annotations }, inputSchema: tool.inputSchema })) } }), "https://canvas.example");
     const goat = fakeWindow({});
     openBridge(engine, goat.self);
     await goat.send(goat.parent, "goat2://app", { jsonrpc: "2.0", id: "a", method: "tools/call", params: { name: "list_frames" } });

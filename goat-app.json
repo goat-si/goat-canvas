@@ -3,7 +3,7 @@
   "id": "goat-canvas",
   "slug": "goat_canvas",
   "name": "GOAT Canvas",
-  "description": "Clean-room MIT HTML/CSS visual UI design canvas — works standalone in browser or inside GOAT with live sync, composer chips, and Everywhere ACP/MCP tools.",
+  "description": "Clean-room MIT HTML/CSS visual UI design canvas — works standalone in browser or inside GOAT with live sync, composer chips, and Everywhere ACP/MCP tools. Call read_guide({ topic: \"canvas-instructions\" }) first for authoring instructions.",
   "version": "0.1.0",
   "minGoatVersion": "0.1.5",
   "level": 1,
@@ -33,9 +33,46 @@
     "namespace": "app.goat_canvas",
     "tools": [
       {
-        "name": "list_frames",
-        "description": "List artboard frames on the current or specified page.",
+        "name": "read_guide",
+        "description": "Read curated GOAT Canvas authoring guides on demand by topic (start with \"canvas-instructions\").",
         "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "topic": {
+              "type": "string",
+              "enum": [
+                "canvas-instructions",
+                "tokens-and-themes",
+                "components-and-overrides",
+                "tailwind-and-export",
+                "layout-and-typography"
+              ],
+              "description": "Guide topic name"
+            }
+          },
+          "required": [
+            "topic"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "list_frames",
+        "description": "List artboard frames on the current or specified page with document freshness metadata.",
+        "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -51,6 +88,12 @@
         "name": "read_layers",
         "description": "Read the layer tree or sanitized HTML of a frame or layer.",
         "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -82,18 +125,36 @@
       },
       {
         "name": "find_layers",
-        "description": "Search layers by text, tag, or name across frames.",
+        "description": "Search layers by text, tag, or resolved CSS styles across frames with per-frame counts.",
         "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
         "inputSchema": {
           "type": "object",
           "properties": {
             "query": {
               "type": "string",
+              "maxLength": 500,
               "description": "Words to find in the name or text, upper and lower case alike"
             },
             "tag": {
               "type": "string",
+              "maxLength": 64,
               "description": "Only this tag, such as button"
+            },
+            "styleFilters": {
+              "type": "object",
+              "description": "Resolved CSS property-value pairs to match (e.g. {\"background-color\": \"#ffffff\"})",
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              }
             },
             "frameId": {
               "type": "string",
@@ -111,20 +172,28 @@
       },
       {
         "name": "patch_layers",
-        "description": "Atomically apply immutable layer patch operations with optimistic expectedRev check.",
+        "description": "Atomically apply layer patches with expectedRev. Call read_guide(\"canvas-instructions\") first for schema/layout rules.",
         "readOnly": false,
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
         "inputSchema": {
           "type": "object",
           "properties": {
             "ops": {
               "type": "array",
               "minItems": 1,
+              "maxItems": 500,
               "description": "Applied in order as one undo step. If one is invalid, none is applied",
               "items": {
                 "type": "object",
                 "required": [
                   "op"
                 ],
+                "additionalProperties": false,
                 "properties": {
                   "op": {
                     "type": "string",
@@ -174,15 +243,40 @@
                   },
                   "node": {
                     "type": "object",
-                    "description": "insert: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}"
+                    "description": "insert: {html} with inline styles (or HTML+Tailwind when parseTailwind is true), or {id?, tag, name?, text?, styles?, attrs?, children?}"
+                  },
+                  "parseTailwind": {
+                    "type": "boolean",
+                    "description": "insert: parse Tailwind utility classes and CSS vars in plain HTML (JSX expressions are refused)"
+                  },
+                  "viewportWidth": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 20000,
+                    "description": "insert with parseTailwind: viewport width in px for responsive breakpoint classes"
                   },
                   "styles": {
                     "type": "object",
-                    "description": "update_style: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size"
+                    "description": "update_style: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size",
+                    "additionalProperties": {
+                      "type": [
+                        "string",
+                        "number",
+                        "null"
+                      ]
+                    }
                   },
                   "attrs": {
                     "type": "object",
-                    "description": "update_attrs: attributes. null removes one"
+                    "description": "update_attrs: attributes. null removes one",
+                    "additionalProperties": {
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                      ]
+                    }
                   },
                   "text": {
                     "type": "string",
@@ -208,6 +302,7 @@
             },
             "label": {
               "type": "string",
+              "maxLength": 120,
               "description": "Name of the undo step"
             }
           },
@@ -221,6 +316,12 @@
         "name": "read_selection",
         "description": "Read the currently selected frame/layer IDs (also attached as composer chips).",
         "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
         "inputSchema": {
           "type": "object",
           "properties": {},
@@ -231,6 +332,12 @@
         "name": "screenshot",
         "description": "Render a PNG data URL snapshot of a frame or layer at 1x, 2x, or 3x scale.",
         "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -256,27 +363,38 @@
       },
       {
         "name": "read_code",
-        "description": "Export clean React+Tailwind or inline-CSS HTML for a frame or layer.",
+        "description": "Export React+Tailwind, React inline-style, HTML fragment, standalone HTML, or Tailwind @theme CSS.",
         "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
         "inputSchema": {
           "type": "object",
           "properties": {
             "id": {
               "type": "string",
-              "description": "Artboard or layer ID"
+              "description": "Artboard or layer ID (optional when format is \"theme-css\")"
             },
             "format": {
               "type": "string",
               "enum": [
                 "react",
-                "html"
+                "react-inline",
+                "html",
+                "html-standalone",
+                "theme-css"
               ],
               "default": "react"
+            },
+            "includeNodeIds": {
+              "type": "boolean",
+              "default": false,
+              "description": "When true, include data-node-id attributes; when false (default), strip internal IDs"
             }
           },
-          "required": [
-            "id"
-          ],
           "additionalProperties": false
         }
       },
@@ -284,6 +402,12 @@
         "name": "comments",
         "description": "List, add, reply to, or resolve canvas comment pins.",
         "readOnly": false,
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -328,8 +452,14 @@
       },
       {
         "name": "create_component",
-        "description": "Make a layer or artboard a reusable component. Its ID becomes the master ID.",
+        "description": "Promote a layer or artboard to a master component. See read_guide(\"components-and-overrides\") for rules.",
         "readOnly": false,
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -349,8 +479,14 @@
       },
       {
         "name": "instantiate_component",
-        "description": "Insert a linked instance of a master. Edit its layers to override text, fill or visibility. Returns the new ID in createdIds.",
+        "description": "Insert a linked component instance; edit layers to override. See read_guide(\"components-and-overrides\").",
         "readOnly": false,
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -373,6 +509,370 @@
           "required": [
             "nodeId",
             "parentId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "list_tokens",
+        "description": "List document design tokens (Color, Spacing, Radius, Font) as JSON, :root CSS, or Tailwind @theme CSS.",
+        "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "prefix": {
+              "type": "string",
+              "maxLength": 64,
+              "description": "Optional token name prefix filter (e.g. \"color-\")"
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "json",
+                "css",
+                "tailwind"
+              ],
+              "default": "json"
+            },
+            "includeUsage": {
+              "type": "boolean",
+              "default": false,
+              "description": "Include usage counts and referencing layer/token IDs"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "patch_tokens",
+        "description": "Atomically upsert, rename, or delete design tokens (Color/Spacing/Radius/Font). See read_guide(\"tokens-and-themes\").",
+        "readOnly": false,
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "ops": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 500,
+              "description": "Atomic token operations applied in order as one undo step",
+              "items": {
+                "type": "object",
+                "required": [
+                  "op"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "enum": [
+                      "upsert",
+                      "rename",
+                      "delete"
+                    ]
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 68,
+                    "description": "upsert, delete: canonical token name (optional $ or -- prefix)"
+                  },
+                  "value": {
+                    "type": [
+                      "string",
+                      "number"
+                    ],
+                    "description": "upsert: CSS value or $token / var(--token) reference"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "Color",
+                      "Spacing",
+                      "Radius",
+                      "Font"
+                    ],
+                    "description": "upsert, rename: optional token kind (Color, Spacing, Radius, Font) to ensure canonical prefix"
+                  },
+                  "from": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 68,
+                    "description": "rename: existing canonical token name"
+                  },
+                  "to": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 68,
+                    "description": "rename: new canonical token name"
+                  },
+                  "replaceWith": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 68,
+                    "description": "delete: optional replacement token name to rebind references before deleting an in-use token"
+                  }
+                }
+              }
+            },
+            "expectedTokenHash": {
+              "type": "string",
+              "description": "Optional contentHash.tokens from list_tokens or list_frames for optimistic concurrency control"
+            },
+            "label": {
+              "type": "string",
+              "maxLength": 120,
+              "description": "Name of the undo step"
+            }
+          },
+          "required": [
+            "ops"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "import_html",
+        "description": "Import sanitized HTML+Tailwind (<=512 KiB, no JSX expressions). See read_guide(\"tailwind-and-export\").",
+        "readOnly": false,
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "parentId": {
+              "type": "string",
+              "description": "Destination container layer ID or page ID"
+            },
+            "html": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 524288,
+              "description": "Plain HTML+Tailwind snippet (<=512 KiB; JSX expressions/fragments are rejected)"
+            },
+            "index": {
+              "type": "integer",
+              "description": "Place among the parent's children, counted without the moved layer"
+            },
+            "viewportWidth": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 20000,
+              "description": "Viewport width in px for responsive Tailwind prefixes (defaults to target artboard width)"
+            },
+            "expectedRev": {
+              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+            },
+            "label": {
+              "type": "string",
+              "maxLength": 120,
+              "description": "Name of the undo step"
+            }
+          },
+          "required": [
+            "parentId",
+            "html"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "read_styles",
+        "description": "Read effective cascaded styles for 1 to 100 layers with all $token references expanded.",
+        "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "ids": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Artboard or layer ID"
+              },
+              "description": "1 to 100 artboard or layer IDs to inspect"
+            },
+            "properties": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 200,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "description": "Optional list of CSS property names to include"
+            }
+          },
+          "required": [
+            "ids"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "measure_layers",
+        "description": "Measure live or estimated layout bounds, textContent, component metadata, and rev for 1 to 100 layers.",
+        "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "ids": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Artboard or layer ID"
+              },
+              "description": "1 to 100 artboard or layer IDs to inspect"
+            }
+          },
+          "required": [
+            "ids"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "list_fonts",
+        "description": "List loaded browser fonts, built-in stacks, and document-used font families, reporting missing families non-fatally.",
+        "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "familyNames": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "description": "Optional font family names to check availability for"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "patch_pages",
+        "description": "Atomically create, rename, reorder, or delete canvas pages. See read_guide(\"layout-and-typography\") for guards.",
+        "readOnly": false,
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "ops": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "description": "Atomic page operations applied in order as one undo step",
+              "items": {
+                "type": "object",
+                "required": [
+                  "op"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "enum": [
+                      "create",
+                      "rename",
+                      "reorder",
+                      "delete"
+                    ]
+                  },
+                  "pageId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "rename, delete: existing page ID"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "create, rename: page display name"
+                  },
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "create: optional 0-based page position"
+                  },
+                  "pageIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "description": "reorder: complete permutation of all existing page IDs"
+                  },
+                  "force": {
+                    "type": "boolean",
+                    "description": "delete: required (true) to delete a page that still holds artboards"
+                  }
+                }
+              }
+            },
+            "expectedRev": {
+              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+            },
+            "label": {
+              "type": "string",
+              "maxLength": 120,
+              "description": "Name of the undo step"
+            }
+          },
+          "required": [
+            "ops"
           ],
           "additionalProperties": false
         }

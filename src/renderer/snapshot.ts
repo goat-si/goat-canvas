@@ -79,7 +79,7 @@ code,kbd,pre{font-family:${MONO};}
  * Computes deterministic layer bounding rects in artboard-local coordinates purely from `CanvasDoc`.
  * Used as fallback when DOM layout metrics are unavailable (e.g. Node/SSR/happy-dom).
  */
-function estimateDocLayout(doc: CanvasDoc, frameId: string): Map<string, Rect> {
+export function estimateDocLayout(doc: CanvasDoc, frameId: string): Map<string, Rect> {
   const rects = new Map<string, Rect>();
   const frame = doc.frames[frameId];
   if (!frame) return rects;
@@ -318,6 +318,76 @@ export async function copySnapshotToClipboard(source: Snapshot | Promise<Snapsho
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : "clipboard-write-failed" };
   }
+}
+
+export interface FrameLayoutMeasurement {
+  readonly rects: ReadonlyMap<string, Rect>;
+  readonly measured: boolean;
+}
+
+/**
+ * Read-only DOM layout measurement for a frame in artboard-local coordinates.
+ * Prefers a live mounted artboard host (unscaled by zoom), then an ephemeral off-screen `FrameRenderer`,
+ * and falls back cleanly to deterministic `estimateDocLayout` with `measured: false` in headless/Node environments.
+ */
+export function measureFrameLayout(doc: CanvasDoc, frameId: string): FrameLayoutMeasurement {
+  const frame = doc.frames[frameId];
+  if (!frame) return { rects: new Map(), measured: false };
+
+  const visible = new Set<string>();
+  const collectVisible = (nodeId: string) => {
+    const node = doc.nodes[nodeId];
+    if (!node || node.hidden) return;
+    visible.add(nodeId);
+    for (const childId of node.children) collectVisible(childId);
+  };
+  collectVisible(frameId);
+
+  const readShadow = (host: Element, shadow: ShadowRoot, scaleX: number, scaleY: number): Map<string, Rect> | null => {
+    const boardRect = host.getBoundingClientRect();
+    if (boardRect.width <= 0 || boardRect.height <= 0) return null;
+    const rects = new Map<string, Rect>();
+    if (visible.has(frameId)) rects.set(frameId, { x: 0, y: 0, width: frame.width, height: frame.height });
+    for (const el of shadow.querySelectorAll("[data-layer-id]")) {
+      const layerId = el.getAttribute("data-layer-id");
+      if (!layerId || layerId === frameId || !visible.has(layerId)) continue;
+      const r = el.getBoundingClientRect();
+      rects.set(layerId, {
+        x: Math.round(((r.left - boardRect.left) / scaleX) * 100) / 100,
+        y: Math.round(((r.top - boardRect.top) / scaleY) * 100) / 100,
+        width: Math.round((r.width / scaleX) * 100) / 100,
+        height: Math.round((r.height / scaleY) * 100) / 100,
+      });
+    }
+    return rects;
+  };
+
+  if (typeof document !== "undefined") {
+    const hosts = document.querySelectorAll(".artboard-host[data-frame-id]");
+    for (const host of hosts) {
+      if (host.getAttribute("data-frame-id") !== frameId || !host.shadowRoot) continue;
+      const boardRect = host.getBoundingClientRect();
+      if (boardRect.width > 0 && boardRect.height > 0 && frame.width > 0 && frame.height > 0) {
+        const rects = readShadow(host, host.shadowRoot, boardRect.width / frame.width, boardRect.height / frame.height);
+        if (rects) return { rects, measured: true };
+      }
+    }
+
+    if (typeof XMLSerializer !== "undefined" && document.body) {
+      const renderer = new FrameRenderer(frameId);
+      renderer.host.style.cssText = `position:fixed;left:-30000px;top:0;width:${frame.width}px;height:${frame.height}px;pointer-events:none`;
+      document.body.append(renderer.host);
+      try {
+        renderer.render(doc);
+        const rects = readShadow(renderer.host, renderer.shadow, 1, 1);
+        if (rects) return { rects, measured: true };
+      } finally {
+        renderer.host.remove();
+      }
+    }
+  }
+
+  return { rects: estimateDocLayout(doc, frameId), measured: false };
 }
 
 /**

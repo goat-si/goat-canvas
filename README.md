@@ -43,20 +43,28 @@ GOAT Apps v1 (`goat-app.json`) installs directly from GitHub pinned to an exact 
 
 ## MCP Tools (`app.goat_canvas.*`)
 
-All ten tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mcp/schemas.ts`, synced 1:1 with `goat-app.json`):
+All 18 tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mcp/schemas.ts`, synced 1:1 with `goat-app.json` and standard MCP annotations):
 
 | Tool | `readOnly` | Purpose | Key Arguments |
 |---|---|---|---|
-| `list_frames` | `true` | List pages and artboard frames with geometry and `rev` | `pageId?` (`"all"` for every page) |
+| `read_guide` | `true` | Read curated Markdown authoring guides on demand | `topic` (`"canvas-instructions"\|"tokens-and-themes"\|"components-and-overrides"\|"tailwind-and-export"\|"layout-and-typography"`) |
+| `list_frames` | `true` | List pages and artboard frames with geometry, `rev`, and freshness hash | `pageId?` (`"all"` for every page) |
 | `read_layers` | `true` | Read a layer subtree (`tree`) or sanitized inline `html` | `id`, `format?` (`"tree"\|"html"`), `depth?` (`0–48`) |
-| `find_layers` | `true` | Search layers by text/name, tag, or frame | `query?`, `tag?`, `frameId?`, `limit?` (`1–200`) |
-| `patch_layers` | `false` | Atomically apply patch ops as one undo step with optimistic `expectedRev` | `ops[]` ([13 operations](docs/M0-CONTRACTS.md#contract-3-layer-model--atomic-patch-ops-goat-canvas)), `expectedRev?`, `label?` |
-| `create_component` | `false` | Mark a layer or artboard as a master in place | `nodeId`, `expectedRev?` |
-| `instantiate_component` | `false` | Create a linked instance in a container or on a page | `nodeId` (master), `parentId`, `index?`, `expectedRev?` |
+| `find_layers` | `true` | Search layers by text/name, tag, or resolved CSS styles with `byFrame` breakdown | `query?`, `tag?`, `styleFilters?`, `frameId?`, `limit?` (`1–200`) |
+| `patch_layers` | `false` | Atomically apply patch ops as one undo step with optimistic `expectedRev` | `ops[]` ([13 operations](docs/M0-CONTRACTS.md#contract-3-layer-model--atomic-patch-ops-goat-canvas), optional `parseTailwind` on `insert`), `expectedRev?`, `label?` |
 | `read_selection` | `true` | Read currently selected frame/layer IDs (composer chips) | *(none)* |
 | `screenshot` | `true` | Render PNG data URL of a frame or layer at `1x`, `2x`, or `3x` | `id`, `scale?` (`1\|2\|3`, default `1`) |
-| `read_code` | `true` | Export clean React + Tailwind or inline-CSS HTML | `id`, `format?` (`"react"\|"html"`, default `"react"`) |
+| `read_code` | `true` | Export React+Tailwind, React inline-style, HTML fragment, standalone HTML, or `@theme` CSS | `id?`, `format?` (`"react"\|"react-inline"\|"html"\|"html-standalone"\|"theme-css"`), `includeNodeIds?` |
 | `comments` | `false` | List, add, reply to, resolve, or reopen canvas comment pins | `action?` (`"list"\|"add"\|"reply"\|"resolve"\|"reopen"`), `id?`, `commentId?`, `body?`, `author?`, `pageId?`, `includeResolved?` |
+| `create_component` | `false` | Mark a layer or artboard as a master in place | `nodeId`, `expectedRev?` |
+| `instantiate_component` | `false` | Create a linked instance in a container or on a page | `nodeId` (master), `parentId`, `index?`, `expectedRev?` |
+| `list_tokens` | `true` | List design tokens (`Color`, `Spacing`, `Radius`, `Font`) as JSON, `:root` CSS, or Tailwind `@theme` CSS | `prefix?`, `format?` (`"json"\|"css"\|"tailwind"`), `includeUsage?` |
+| `patch_tokens` | `false` | Atomically upsert, rename, or delete tokens (with optional `replaceWith`) using `expectedTokenHash` | `ops[]` (`upsert\|rename\|delete`), `expectedTokenHash?`, `label?` |
+| `import_html` | `false` | Convert sanitized plain HTML+Tailwind (`<= 512 KiB`, no JSX expressions) into canvas layers | `parentId`, `html`, `index?`, `viewportWidth?`, `expectedRev?`, `label?` |
+| `read_styles` | `true` | Read effective cascaded styles for 1–100 layers with `$token` expansion and `notFound[]` | `ids[]`, `properties?` |
+| `measure_layers` | `true` | Measure live DOM or estimated bounds, `textContent`, component metadata, and `rev` for 1–100 layers | `ids[]` |
+| `list_fonts` | `true` | Inspect loaded browser fonts, built-in stacks, and document-used families, reporting `missing[]` non-fatally | `familyNames?` |
+| `patch_pages` | `false` | Atomically create, rename, reorder (full permutation), or delete pages (`force: true` for non-empty) | `ops[]` (`create\|rename\|reorder\|delete`), `expectedRev?`, `label?` |
 
 `patch_layers` is all-or-nothing: any invalid op or stale `expectedRev` applies zero mutations and returns a structured `ToolError` (`invalid_args`, `not_found`, `conflict`, etc.). Successful calls return `{ applied, created, createdIds, changed, dropped, frames, rev, summary }`, where `dropped[]` lists any unsafe HTML/CSS stripped by the sanitizer.
 
