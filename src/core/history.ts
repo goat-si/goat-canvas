@@ -1,6 +1,6 @@
 import { settle } from "./patch.ts";
 import { detachInstance, insideMaster, instanceRoot, localEdit, reconcileComponents } from "./components.ts";
-import { applyOverrides, changedFields, editCount, read, withOverrides, write } from "./versions.ts";
+import { applyOverrides, changedFields, editCount, read, splitTexts, withOverrides, write } from "./versions.ts";
 import { orderBack, sameList, sameNode, shallowEqual, subtreeIds } from "./tree.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 import type { TokenMap } from "./tokens.ts";
@@ -192,6 +192,8 @@ export function replay(doc: CanvasDoc, entry: HistoryEntry, direction: "back" | 
     }
   }
   const repaired = repairTree({ ...doc, nodes, frames, pages, tokens });
+  // The box that a layer goes back to can hold text by now. Everyone else shows that as a layer next to it.
+  splitTexts(repaired.nodes as Record<string, LayerNode>);
   const removed = new Set([...entry.nodes].filter(([, pair]) => order(pair)[0] === undefined).map(([id]) => id));
   for (const id in doc.nodes) {
     if (!repaired.nodes[id] && !removed.has(id)) return { doc: null, reason: "the layer it belongs to was changed by someone else since" };

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
-import { finish, layersIn, openPage, shownIn, slow, stored, typeInto } from "../page.ts";
+import { busyDoc } from "../facts.ts";
+import { treeProblems } from "../helpers.ts";
+import { finish, layersIn, openPage, realId, shownIn, slow, stored, typeInto } from "../page.ts";
 
 const FRAME = "canvas/frame/";
 const INDEX = "canvas/index";
@@ -352,5 +354,37 @@ describe("an agent's change that others come in between", () => {
     // Both looked for a free place at the same moment. The later one moves on, and the answer names the revision of that.
     expect(doc.frames[ours]!.x).toBeGreaterThanOrEqual(doc.frames.theirs!.x + doc.frames.theirs!.width);
     expect([doc.frames[ours]!.rev, a!.editor.state.doc.frames[ours]!.rev]).toEqual([answer.value.rev[ours], answer.value.rev[ours]]);
+  });
+
+  it("shows the same everywhere when undo puts a layer back into a box that holds text by now", async () => {
+    const cells = new MemoryCells();
+    const [a, b] = [await openPage(cells, "a"), await openPage(cells, "b")];
+    expect((await finish(a.patch([{ op: "insert", parentId: "hero", node: { id: "box", tag: "div", children: [{ id: "only", tag: "p", text: "Only" }] } }]))).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(3000);
+    const box = realId(Object.keys(a.editor.state.doc.nodes), "box");
+    const only = realId(Object.keys(a.editor.state.doc.nodes), "only");
+    a.editor.edit([{ op: "delete", nodeId: only }], "Delete");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect((await finish(b.patch([{ op: "update_text", nodeId: "box", text: "Words of an agent" }]))).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(3000);
+    a.editor.undo();
+    await vi.advanceTimersByTimeAsync(5000);
+    const shown = [a, b, await openPage(cells, "fresh")].map(({ editor }) => editor.state.doc);
+    for (const doc of shown) {
+      expect(doc.nodes[box]!.text).toBeUndefined();
+      expect(doc.nodes[box]!.children.map((id) => doc.nodes[id]!.text)).toEqual(["Words of an agent", "Only"]);
+      expect(treeProblems(doc)).toEqual([]);
+    }
+  });
+
+  it("leaves every window with the revision from the answer when a component and its instances were stored one by one", async () => {
+    const cells = new MemoryCells();
+    const [a, b] = [await openPage(cells, "a", slow(40, 160), busyDoc), await openPage(cells, "b", slow(40, 160), busyDoc)];
+    await vi.advanceTimersByTimeAsync(3000);
+    const answer = await finish(a.patch([del("label")]));
+    expect(answer.ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(3000);
+    for (const { editor } of [a, b]) for (const [id, rev] of Object.entries(answer.value.rev)) expect([id, editor.state.doc.frames[id]!.rev]).toEqual([id, rev]);
+    expect((await finish(a.patch([style("title", "#123456")], answer.value.rev))).ok).toBe(true);
   });
 });

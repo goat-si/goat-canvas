@@ -218,6 +218,56 @@ describe("a conflict copy", () => {
     expect(homes).toContain("third");
   });
 
+  it("is no reason to wait for ever when the person deletes the artboard that was too large for one", async () => {
+    const limit = (storage: CanvasStorage): CanvasStorage => ({ ...storage, maxValueBytes: 30_000, set: async (key, value, options) => {
+      if (value.length > 30_000) throw new Error("value_too_large");
+      return storage.set(key, value, options);
+    } });
+    const cells = new MemoryCells();
+    const [mine, theirs] = [await openPage(cells, "mine", limit), await openPage(cells, "theirs", limit)];
+    const src = `data:image/png;base64,${"A".repeat(40_000)}`;
+    mine.editor.edit([{ op: "insert", parentId: "hero", node: { id: "big", tag: "img", attrs: { src } } }, text("Mine")], "Mine");
+    theirs.editor.edit([rename("Theirs")], "Theirs");
+    await finish(theirs.sync.flush());
+    await vi.advanceTimersByTimeAsync(3000);
+    mine.editor.edit([{ op: "move", nodeId: "title", parentId: "side" }], "Move");
+    await finish(mine.sync.flush());
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(mine.editor.state.status.state).toBe("error");
+    mine.editor.edit([{ op: "delete", nodeId: "hero" }], "Delete");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(mine.editor.state.status.state).toBe("saved");
+    const texts = [(await openPage(cells, "fresh", limit)).editor.state.doc.nodes.title?.text, ...copiesIn(cells).flatMap((key) => stored(cells, key).nodes.map((node: any) => node.text))];
+    expect(texts).toContain("Mine");
+  });
+
+  it("has what someone else has set and stored, if the newer edit here comes before it and the layer was moved meanwhile", async () => {
+    const cells = new MemoryCells();
+    let isOffline = false;
+    const mine = await openPage(cells, "mine", (storage) => ({ ...storage, async set(key, value, options) {
+      if (isOffline) throw new Error("storage_timeout");
+      return storage.set(key, value, options);
+    } }));
+    const theirs = await openPage(cells, "theirs");
+    const title = (value: string): LayerPatchOp => ({ op: "update_attrs", nodeId: "title", attrs: { title: value } });
+    isOffline = true;
+    mine.editor.edit([title("Mine, first")], "Edit");
+    mine.editor.edit([title("Mine, second")], "Edit");
+    theirs.editor.edit([title("Theirs")], "Edit");
+    await finish(theirs.sync.flush());
+    theirs.editor.edit([{ op: "move", nodeId: "title", parentId: "side" }], "Move");
+    await finish(theirs.sync.flush());
+    await vi.advanceTimersByTimeAsync(5000);
+    isOffline = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(mine.editor.state.status.state).toBe("saved");
+    const kept = [(await openPage(cells, "fresh")).editor.state.doc.nodes.title?.attrs.title, ...copiesIn(cells).map((key) => stored(cells, key).nodes.find((node: any) => node.id === "title")?.attrs.title)];
+    expect(kept).toContain("Theirs");
+    expect(kept).toContain("Mine, second");
+    expect(copiesIn(cells).length, "one copy is enough").toBe(1);
+    expect(mine.editor.state.conflicts.map(({ copyKey }) => copyKey)).toEqual(copiesIn(cells));
+  });
+
   it("is never deleted only because there are many", async () => {
     const cells = new MemoryCells();
     const [mine, other] = [await openPage(cells, "mine"), await openPage(cells, "other")];

@@ -473,7 +473,11 @@ export class DocSync {
     const isEdited = (key: string) => this.slots.get(key)?.ref !== this.recordOf(survey.doc, key);
     if (refused.length > 0) this.host.onStatus({ state: "error", detail: [...new Set(refused)].join(". ") });
     else if ([...this.held].some(isEdited)) this.host.onStatus({ state: "unsaved", detail: "Saving when you finish typing" });
-    else this.host.onStatus([...(this.running?.sent.keys() ?? [])].some((key) => this.isBusy(key) && isEdited(key)) ? { state: "unsaved" } : { state: "saved" });
+    else {
+      // Whatever it waits for, an artboard that differs from the stored one is not saved.
+      const keys = new Set([...Object.keys(survey.doc.frames).map((id) => FRAME_PREFIX + id), ...[...this.slots.keys()].filter((key) => key.startsWith(FRAME_PREFIX)), ...(this.running?.sent.keys() ?? [])]);
+      this.host.onStatus([...keys].some(isEdited) ? { state: "unsaved" } : { state: "saved" });
+    }
   }
 
   private indexFor(doc: CanvasDoc, { guests } = surveyOf(doc, this.slots)): IndexRecord {
@@ -543,7 +547,7 @@ export class DocSync {
       nodeTokens(doc.nodes[layer]!, doc.tokens).some((name) => additions.has(name)));
     // If an artboard that is too large to be saved has a newer version as well, that is also open for the layers that the person has taken
     // out of it. Saved somewhere else, their edits would pass for ones that were made with knowledge of the other version.
-    const waiting = [...this.slots].filter(([key, { refused, record, ref }]) => refused && record && this.news.has(key) && ref !== doc.frames[record.frame.id]);
+    const waiting = [...this.slots].filter(([key, { refused, record, ref }]) => refused && record && this.news.has(key) && doc.frames[record.frame.id] && ref !== doc.frames[record.frame.id]);
     const clashing = new Set(waiting.flatMap(([, { record }]) => Object.keys(record!.nodes)));
     const settled = (id: string) => clashing.size === 0 || waiting.some(([key]) => key === FRAME_PREFIX + id) || !subtreeIds(doc.nodes, id).some((layer) => clashing.has(layer));
     const frames = [...first, ...[...edited].filter((id) => !first.has(id))].filter((id) => ready(id) && settled(id)).map((id) => FRAME_PREFIX + id);
@@ -921,6 +925,7 @@ export class DocSync {
       if (large.length > 0) return large;
       const hidden = theirFrame !== null && Object.values(theirFrame.nodes).some((node) => built.doc.nodes[node.id] !== undefined && lostEdits(node, built.doc.nodes[node.id]!).length > 0);
       if (hidden) wanted.set(entries[0]!.key + THEIRS, theirs);
+      for (const { key, value } of entries) if (value !== null && this.hidesStored(key, value, built.doc)) wanted.set(key + THEIRS, value);
       const behind = [...wanted].filter(([id, value]) => value !== null && !this.copies.isUpToDate(id, value));
       if (behind.length === 0) {
         // The person can have begun to type while the copies were written.
@@ -933,7 +938,12 @@ export class DocSync {
           this.authors.add(this.author);
         }
         this.apply({ ...built, doc: { ...built.doc, author: this.author } }, replaced);
-        const notices = [...wanted].filter(([id, value]) => value !== null && !id.endsWith(THEIRS)).map(([key]): ConflictNotice => ({ frameId: key.slice(FRAME_PREFIX.length), name: this.nameOf(doc, key), copyKey: this.copies.keyOf(key), copyRev: this.copies.revOf(key) }));
+        // One notice for each artboard. The copy of their version has one if there is none of the person's.
+        const told = [...wanted].filter(([id, value]) => value !== null && !(id.endsWith(THEIRS) && wanted.get(id.slice(0, -THEIRS.length))));
+        const notices = told.map(([id]): ConflictNotice => {
+          const key = id.replace(THEIRS, "");
+          return { frameId: key.slice(FRAME_PREFIX.length), name: this.nameOf(doc.frames[key.slice(FRAME_PREFIX.length)] ? doc : built.doc, key), copyKey: this.copies.keyOf(id), copyRev: this.copies.revOf(id) };
+        });
         this.copies.finish(wanted.keys());
         for (const notice of notices) this.host.onConflict(notice);
         return [];
@@ -947,6 +957,22 @@ export class DocSync {
         }
       }
     }
+  }
+
+  /**
+   * Whether `next` shows an unsaved edit of the person where `value`, which is new under `key`, has another one in the same field. Of
+   * two edits that were made without each other only one can be shown.
+   */
+  private hidesStored(key: string, value: string, next: CanvasDoc): boolean {
+    const { doc, homes } = surveyOf(this.host.getDoc(), this.slots);
+    const known = this.slots.get(key)?.record?.nodes;
+    return Object.values(parseFrame(value)?.nodes ?? {}).some((node) => {
+      const [mine, now, home] = [doc.nodes[node.id], next.nodes[node.id], homes.get(node.id)];
+      if (!mine || !now || !home || !this.isOpenEdit(mine, home, doc)) return false;
+      const before = known?.[node.id];
+      const lost = lostEdits(node, now).filter((field) => !same(read(node, field), read(now, field)));
+      return lost.some((field) => !before || lostEdits(node, before).includes(field));
+    });
   }
 
   /** Page names, order and comment threads merge without loss, so they need no conflict copy. */

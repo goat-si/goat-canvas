@@ -1,6 +1,7 @@
 import { createDoc } from "../core/pages.ts";
 import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex } from "../core/records.ts";
-import { subtreeIds } from "../core/tree.ts";
+import { isProjectedRevision } from "../core/frameRevision.ts";
+import { sameNode, shallowEqual, subtreeIds } from "../core/tree.ts";
 import { resolveTokenValue, tokenAttribute, type TokenMap, usedTokens } from "../core/tokens.ts";
 import type { CanvasComment, CanvasDoc, LayerNode } from "../core/types.ts";
 import { knowsEdit, knowsMore, lostEdits } from "../core/versions.ts";
@@ -17,6 +18,8 @@ export interface Slot {
   refused?: Refusal;
   /** Values whose write had no clear answer. If one turns up in the storage, it is ours. */
   unclear?: readonly string[];
+  /** The highest revision that this window has shown for a picture that was not stored under it. Up to there the number says nothing here. */
+  spent?: number;
 }
 
 export interface Entry {
@@ -130,7 +133,7 @@ export async function readDocument(storage: CanvasStorage) {
     comments[comment.id] = comment;
     slots.set(key, { rev: stored.rev, value: stored.value, ref: comment });
   }
-  doc = inIndexOrder({ ...doc, comments }, index, true);
+  doc = countStored(inIndexOrder({ ...doc, comments }, index, true), slots, records);
   for (const id in doc.frames) slots.get(FRAME_PREFIX + id)!.ref = doc.frames[id];
   // A damaged page list is written anew. One that is only missing is left to the client that is about to write it.
   if (storedIndex) slots.set(INDEX_KEY, { rev: storedIndex.rev, value: index ? storedIndex.value : null, ref: null });
@@ -211,6 +214,25 @@ export function followFrames(slots: ReadonlyMap<string, Slot>, before: CanvasDoc
   }
 }
 
+/**
+ * Once an artboard shows exactly what is stored, the stored revision counts, and no longer the passing one of a picture in between.
+ * Whoever has stored it was told that number. Not if it has stood for another picture here, such as an unsaved edit, because an agent
+ * can have read that.
+ */
+function countStored(doc: CanvasDoc, slots: ReadonlyMap<string, Slot>, records: readonly FrameRecord[]): CanvasDoc {
+  const frames = { ...doc.frames };
+  for (const { frame, nodes } of records) {
+    const slot = slots.get(FRAME_PREFIX + frame.id);
+    const shown = frames[frame.id];
+    if (!slot || !shown) continue;
+    const layers = subtreeIds(doc.nodes, frame.id);
+    const isStored = layers.length === Object.keys(nodes).length && layers.every((id) => nodes[id] && sameNode(nodes[id], doc.nodes[id]!)) && shallowEqual({ ...shown, rev: 0 }, { ...frame, rev: 0 });
+    if (!isStored && shown.rev === frame.rev) slot.spent = frame.rev;
+    if (isStored && (slot.spent ?? 0) < frame.rev && isProjectedRevision(shown.rev)) frames[frame.id] = { ...shown, rev: frame.rev };
+  }
+  return { ...doc, frames };
+}
+
 /** The document with these stored artboards in it, and every other artboard without local edits built anew from what is stored. */
 export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Slot>, index: IndexRecord | null, entries: readonly Entry[], isStored = false): Built {
   const slots = new Map<string, Slot>([...current].map(([key, slot]) => [key, { ...slot }]));
@@ -231,7 +253,9 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
       if (slot) slot.refused = { why: problem, because: [[key, before.frames[id], (surveyOf(before, current).guests.get(key) ?? []).map((node) => node.id).join()]] };
       continue;
     }
-    slots.set(key, { rev, value, ref: doc.frames[id] ?? null, record });
+    const shown = before.frames[id];
+    const spent = Math.max(slot?.spent ?? 0, shown && slot?.ref !== shown && !isProjectedRevision(shown.rev) ? shown.rev : 0);
+    slots.set(key, { rev, value, ref: doc.frames[id] ?? null, record, ...(spent > 0 ? { spent } : {}) });
     taken.add(id);
   }
   const records = [...slots.values()].filter(({ ref, record }) => record && (taken.has(record.frame.id) || (doc.frames[record.frame.id] && ref === doc.frames[record.frame.id]))).map(({ record }) => record!);
@@ -255,10 +279,11 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
   // here and that is not stored yet, the text must not go with it.
   const leftovers = [...slots.values()].flatMap(({ record }) => (record && !doc.frames[record.frame.id] ? Object.values(record.nodes).filter((node) => before.nodes[node.id]) : []));
   const { doc: next, mixed } = composeFrames(doc, records, skip, spares, leftovers);
-  const followed = followRemote(before, inIndexOrder(next, index, isStored));
+  const { doc: followed, changed } = followRemote(before, inIndexOrder(next, index, isStored));
+  const settled = countStored(followed, slots, records);
   for (const { frame } of records) {
     // Something that was edited here can be carried here with its parent. Nobody has stored that yet, so this artboard has to be saved.
-    slots.get(FRAME_PREFIX + frame.id)!.ref = mixed.has(frame.id) ? null : followed.doc.frames[frame.id];
+    slots.get(FRAME_PREFIX + frame.id)!.ref = mixed.has(frame.id) ? null : settled.frames[frame.id];
   }
-  return { slots, doc: followed.doc, changed: followed.changed, problem };
+  return { slots, doc: settled, changed, problem };
 }

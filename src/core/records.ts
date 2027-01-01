@@ -9,7 +9,7 @@ import { MAX_FRAME, MAX_LAYERS, MIN_FRAME } from "./patch.ts";
 import { cleanName, cleanText, isAllowedTag, isContainerTag, isSvgTag, isVoidTag, sanitizeAttrs } from "./sanitizer.ts";
 import { checkTokenLimit, replaceReferences, sanitizeTokens, type TokenMap } from "./tokens.ts";
 import { orderBack, sameList, sameNode, shallowEqual, subtreeIds } from "./tree.ts";
-import { mergeVersions, parseEdits, sameEdits, splitText } from "./versions.ts";
+import { mergeVersions, parseEdits, sameEdits, splitTexts } from "./versions.ts";
 import type { ArtboardFrame, CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 
 export const INDEX_KEY = "canvas/index";
@@ -221,14 +221,9 @@ export function composeFrames(
   const sorted = Object.fromEntries(Object.keys(nodes).sort().map((id) => [id, nodes[id]!]));
   const repaired = repairTree({ ...doc, nodes: sorted, frames });
   const whole = { ...repaired, nodes: { ...repaired.nodes } };
-  for (const id of Object.keys(whole.nodes)) {
-    if (whole.nodes[id]!.text === undefined || whole.nodes[id]!.children.length === 0) continue;
-    const { node, child } = splitText(whole.nodes[id]!, (wanted) => whole.nodes[wanted]);
-    whole.nodes[id] = node;
-    if (!child) continue;
-    whole.nodes[child.id] = child;
-    origin.set(child.id, origin.get(id)!);
-    if (shown.has(id)) shown.add(child.id);
+  for (const [layer, box] of splitTexts(whole.nodes)) {
+    origin.set(layer, origin.get(box)!);
+    if (shown.has(box)) shown.add(layer);
   }
   // A layer that followed its parent into another artboard has moved too, although no record says so yet.
   const carried: Record<string, LayerNode> = {};

@@ -167,7 +167,7 @@ export const editCount = (node: LayerNode, field: string): number => version(nod
  * A layer holds text or layers. If one person typed into an empty box while another put a layer in it, the text becomes the
  * first layer inside. Its ID follows from the box, so that it is the same everywhere.
  */
-export function splitText(node: LayerNode, taken: (id: string) => LayerNode | undefined): { node: LayerNode; child: LayerNode | null } {
+function splitText(node: LayerNode, taken: (id: string) => LayerNode | undefined): { node: LayerNode; child: LayerNode | null } {
   const { text: typed, ...rest } = node;
   const bare: LayerNode = { ...rest, edits: { ...node.edits, text: editedBy(version(node, "text"), "split") } };
   if (!typed?.trim()) return { node: bare, child: null };
@@ -179,6 +179,20 @@ export function splitText(node: LayerNode, taken: (id: string) => LayerNode | un
   }
   const child: LayerNode = { id, tag: "span", name: typed.trim().replace(/\s+/g, " ").slice(0, 32), parentId: node.id, children: [], styles: {}, attrs: {}, text: typed };
   return { node: { ...bare, children: [id, ...node.children] }, child };
+}
+
+/** Does that for every layer in `nodes` that holds both. Answers the new layers, each with the box that its text came from. */
+export function splitTexts(nodes: Record<string, LayerNode>): ReadonlyMap<string, string> {
+  const made = new Map<string, string>();
+  for (const id of Object.keys(nodes)) {
+    if (nodes[id]!.text === undefined || nodes[id]!.children.length === 0) continue;
+    const { node, child } = splitText(nodes[id]!, (wanted) => nodes[wanted]);
+    nodes[id] = node;
+    if (!child) continue;
+    nodes[child.id] = child;
+    made.set(child.id, id);
+  }
+  return made;
 }
 
 export function parseEdits(raw: unknown): { edits?: Record<string, string> } {
