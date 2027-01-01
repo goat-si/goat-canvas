@@ -268,6 +268,53 @@ describe("a conflict copy", () => {
     expect(mine.editor.state.conflicts.map(({ copyKey }) => copyKey)).toEqual(copiesIn(cells));
   });
 
+  // The person's own move makes the save begin with the artboard to which the other layer has gone as well.
+  it("has what someone else has set in a layer before moving it where the person has moved another one, if the answer to that got lost", async () => {
+    const cells = new MemoryCells();
+    let isOffline = false;
+    let wasOffline = false;
+    const cut = async <T,>(answer: Promise<T>): Promise<T> => {
+      const value = await answer;
+      if (isOffline) throw new Error("storage_timeout");
+      return value;
+    };
+    const mine = await openPage(cells, "mine", (storage) => ({
+      ...storage,
+      getWithRev: (key) => cut(storage.getWithRev(key)),
+      async set(key, value, options) {
+        if (isOffline) throw new Error("storage_timeout");
+        const answer = await storage.set(key, value, options);
+        if (key === "canvas/frame/side" && value.includes('"id":"a"') && !wasOffline) isOffline = wasOffline = true;
+        return cut(Promise.resolve(answer));
+      },
+      onChange: (listener) => storage.onChange((event) => void (isOffline || listener(event))),
+    }));
+    const theirs = await openPage(cells, "theirs");
+    const title = (value: string): LayerPatchOp => ({ op: "update_attrs", nodeId: "title", attrs: { title: value } });
+    mine.editor.edit([{ op: "move", nodeId: "a", parentId: "side" }], "Move");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(isOffline && layersIn(cells, "side").has("a"), "the save has landed without an answer").toBe(true);
+    // Edited twice, so that it is this one that is shown in the end.
+    for (const value of ["Mine, first", "Mine"]) mine.editor.edit([title(value)], "Edit");
+    theirs.editor.edit([title("Theirs")], "Edit");
+    await finish(theirs.sync.flush());
+    theirs.editor.edit([{ op: "move", nodeId: "title", parentId: "side" }], "Move");
+    await finish(theirs.sync.flush());
+    // Their window is closed, so it cannot set its words aside by itself.
+    theirs.sync.stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    isOffline = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mine.editor.state.status.state).toBe("saved");
+    const fresh = (await openPage(cells, "fresh")).editor.state.doc.nodes;
+    const kept = [fresh.title, ...copiesIn(cells).map((key) => stored(cells, key).nodes.find((node: any) => node.id === "title"))].map((node) => node?.attrs.title);
+    expect(kept).toContain("Theirs");
+    expect(kept).toContain("Mine");
+    expect(fresh.a!.parentId).toBe("side");
+    expect(copiesIn(cells).length, "one copy is enough").toBe(1);
+    expect(mine.editor.state.conflicts.map(({ copyKey }) => copyKey)).toEqual(copiesIn(cells));
+  });
+
   it("has the place to which someone else has moved a layer, if its group was moved here at the same moment", async () => {
     const cells = new MemoryCells();
     let isOffline = false;

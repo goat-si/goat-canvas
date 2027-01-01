@@ -760,7 +760,9 @@ export class DocSync {
     const base = record && baseOf(this.slots.get(key), record);
     const unclear = (this.slots.get(key)?.unclear ?? []).flatMap((value) => parseFrame(value) ?? []);
     const joined = base && doc.frames[frameId] ? joinEdits(doc, this.shownFrom(key, base), built.doc, (layer) => this.storedAt(layer, key), (layer) => unclear.some((sent) => sent.nodes[layer])) : null;
-    if (joined && base && this.atRisk(joined.doc, base).length === 0) {
+    // A layer that someone has edited and moved here since can have unsaved edits on top of theirs. Then theirs needs a copy first.
+    const hides = theirs !== null && joined !== null && this.hidesStored(key, theirs, joined.doc);
+    if (joined && base && !hides && this.atRisk(joined.doc, base).length === 0) {
       if (this.holds(key, joined.doc)) return;
       this.copies.finish([key]);
       this.apply({ ...built, doc: joined.doc }, [...replaced, ...joined.replaced]);
