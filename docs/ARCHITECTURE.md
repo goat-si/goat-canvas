@@ -105,7 +105,6 @@ One key per record, so two people on two artboards never collide:
 |---|---|
 | `canvas/index` | page names, artboard order, pending deletions and optional design tokens |
 | `canvas/frame/<id>` | one artboard with its layers |
-| `lock/agents`, `lock/agents/<id>/<n>` | only while an agent's change of several keys is written |
 | `canvas/comment/<id>` | one comment thread |
 | `conflict/<key>/<ts>` | an artboard version set aside during conflict resolution |
 | `conflict-restore/<key>/<ts>` | original v1 frame, with a destination line added on successful recovery |
@@ -197,26 +196,39 @@ their anchors. The overlay reads selection, pulse and comment positions before w
 One engine (`src/mcp/engine.ts`) serves four doors: `window.goat.tools.handle`, `window.__GOAT_APP_MCP__`, JSON-RPC over
 `postMessage`, and the stdio server in `mcp-server/`.
 
-Several agents and people edit one document, each in a window of their own. In the open app a tool that changes something
-runs as a transaction (`DocSync.transact`, `src/app/agentHost.ts`):
+Several agents and people edit one document, each in a window of their own. In the open app a tool that changes something is
+stored record by record (`DocSync.transact`, `src/storage/agentWrite.ts`, `src/app/agentHost.ts`).
 
-1. The news and the person's unsaved edits are dealt with first. The tool then works on a draft of the newest document.
-   Nobody sees the draft.
-2. Its keys are written with `expectedRev`: new content, then deletions, then the page list. If someone else was faster, the
-   newer version is loaded and the same operations run again. After 8 such losses the call is a conflict.
-3. Then everything is looked at once more (`findNewer`). What the tool only relied on must not have changed. What it has written in
-   several artboards must still be there as a whole. And no other artboard may have got something that the change did not know of: one
-   of its layers, a link to what it has deleted, or a newer master of an instance that it has written.
-4. Only then the draft becomes the document, as one undo step, and the caller hears that it was applied. If the person has gone on
-   editing, the operations run once more on what they see. So their unsaved edits stay what they are.
+1. The person's unsaved edits are saved first, if the storage takes them. The tool then works on a draft of the newest stored
+   document. Nobody sees the draft.
+2. If the draft touches more than one record, all of them are read once more before the first write. So two agents who want the
+   same artboards meet before anything is stored.
+3. Each record is one write with the revision it is based on. It is stored as a whole or not at all. What is stored stays, whatever
+   becomes of the rest. Nothing is taken back automatically.
+4. If someone else was faster, the newer version is loaded and the same operations run again, up to 20 times, with the same IDs for
+   new layers. If a part is stored already and would be something else now, the call stops there and says so.
+5. The window takes over what is stored like a change from another window. It becomes one undo step that leads back from exactly
+   those records. If the person has gone on editing, the operations run once more on what they see, so their unsaved edits stay.
+
+The caller hears after 10 seconds at the latest, because GOAT gives an app tool 15. After the answer the call writes nothing more.
+The calls of one window run one after another. They do not hold up the person's saves.
+
+| Outcome of an artboard | Meaning |
+|---|---|
+| `stored` | It is in the shared storage and stays |
+| `conflict` | Someone else has changed it, and nothing of this change is in it. Or it was deleted or changed while the change relied on it |
+| `unknown` | It was sent, and the storage has not confirmed it. Read the artboard once more. If the change is there, it was saved |
+| `refused` | The storage does not take it. It is full, the writes of this minute are used up, or the artboard is too large |
+| `not_tried` | It was never sent. The agent can send exactly these operations again |
 
 | Answer | Meaning |
 |---|---|
-| result | Everything is in the shared storage |
+| result | Every artboard is stored. `artboards` and `rev` name them |
 | `conflict` | Nothing was applied. `currentRev` names the present revisions, `null` for an artboard that is gone |
-| `not_saved` | Nothing was applied. The storage is busy, full or does not answer |
-| `unconfirmed` | The change was sent, and 10 seconds have passed or the answer was lost. It may still arrive. Read before sending it again |
-| `partly_saved` | The change touched several artboards, and someone built on the first before the last was stored. `saved` names them |
+| `split_needed` | Nothing was applied. The artboards need each other, and the answer says how to split the change |
+| `not_saved` | Nothing was applied. `reason` says why the storage did not take it |
+| `partly_saved` | Some artboards are stored. `artboards` holds the outcome of each, `pageList` that of the page list |
+| `unconfirmed` | At least one outcome is `unknown`. `artboards` holds the others. Read before sending it again |
 
 A conflict is more than a stale `expectedRev`. Operations that fitted what the window showed when the call came, but not
 the newest document, are one. So are operations without `expectedRev` that would replace or delete something someone else
@@ -225,37 +237,37 @@ takes the layer away in which they type.
 Typing in another window is not known here. If an agent stores a new text for the same layer meanwhile, that is applied, and
 the person's words replace it when they finish. The agent sees the newer revision at its next call.
 
-Two keys cannot be written at once. So a change of several keys takes a turn first (`storage/turn.ts`): the key `lock/agents`,
-created with `expectedRev: 0` and deleted afterwards. Other agents wait for that, because what they see meanwhile may be taken
-back. A change of one key only looks whether the turn is free. People never wait, and an agent that waits does not hold up the
-person's saves in its window.
+**The order of the writes.** Two keys cannot be written at once, and a window can vanish after each write. So
+`src/storage/order.ts` puts the records in an order in which the stored document is valid after each of them. What others refer
+to comes first, for example a master before its instances and a new artboard before the links to it. Deletions come last, and the
+page list after them. For some changes there is no such order. They are refused with `split_needed` before anything is written.
 
-- The record of the turn names every key that the change can write, and its undo step. A step that is too long for one record is
-  stored in several before it, as `lock/agents/<id>/<n>`.
-- The change counts from the moment in which that record is deleted. Only then the caller hears that it was applied.
-- Every window watches the record, also one without an agent. If it does not change for 5 seconds, the holder has vanished, and the
-  window takes the turn over (`DocSync.repair`). If all of the change is there, it stays. If only a part is there, that part is
-  undone, and everything that people have done in between stays (`storage/repair.ts`). Each artboard names the last turn in which an
-  agent has written it (`turn`), so nothing is undone that the holder never wrote.
-- A holder that was only slow can wake up later. Before each write it makes sure that it still has the turn, and renews it after 2
-  seconds. Whoever takes over gives each named key a new revision first, so a write that is still on its way does not fit any more.
-  A key that does not exist has no revision. If the late write makes a new artboard, the window that sent it removes it again.
-- No time is stored, and no clock is compared with another one. Who waits measures how long the record has stayed the same.
+| Change | How to split it |
+|---|---|
+| Layers that change places between two artboards | One direction with each call |
+| New artboards that link to each other | Insert the artboards, then set the links |
+| Deleting artboards that link to each other | One artboard with each call |
+| New components with instances of each other | Create the components, then insert the instances |
+| A component that gains and loses layers, with an instance in another artboard | Add the layers, then take the others out |
 
-The turn only keeps agents from building on half a change. The revisions still protect every key, because people write at any
-time. An older version of Canvas in another window does not know the turn. It can change an artboard in between like a person, and
-it can build on half a change. Its own agent still hears "applied" before anything is stored.
+Everything within one artboard works in one call, and so do several new artboards that do not need each other.
 
-If a second artboard has changed after the first was stored, the operations run again on the newer version, with the same IDs for new layers. What is stored already is only written again if they come to something
-else. If they do not fit any more, the first artboard is written back, unless someone has linked to it, commented on it or used its
-new component by then. A layer that has moved into it stays there, but with its
-old count of moves. Another window may have let go of it in its old artboard by then, and would show it nowhere. To tell that from a
-deletion, each artboard names the last 50 layers that were deleted in it (`gone`).
+A layer that moves to another artboard is stored there first. Until the old artboard is stored as well, both hold it. It is shown
+once, in the new artboard, where its count of moves is higher. If the window vanishes in between, it stays like that, and the next
+save of the old artboard takes the layer out.
 
-`tests/mcp/agents.random.test.ts` lets three agents and two people work on a storage with late, lost and refused answers, and
-checks that every answer was true. `AGENT_SEEDS=2000` looks wider. `tests/mcp/order.random.test.ts` lets three agents and a person
-change the same few layers at the same moment. The document must be what comes out when the applied calls run one after another in
-some order (`ORDER_SEEDS`).
+**IDs.** Two agents can choose the same ID at the same moment, each for a layer in another artboard. The document would take them
+for one layer. So an ID that an agent chooses gets a random ending, and the chosen part stays readable in front. `ids` in the answer
+leads from the chosen IDs to the real ones. Later operations of the same call can use the chosen ID. IDs of layers that exist do not
+change, and the stdio server keeps every chosen ID, because nobody else writes to its file.
+
+An older version of Canvas in another window writes with revisions as well, so neither overwrites the other. But its own agent
+still hears "applied" before anything is stored. Open windows have to be loaded again after an update.
+
+`tests/mcp/records.random.test.ts` lets three agents and a person change the same few artboards at the same moment, with refused and
+lost writes, and now and then a window vanishes. After each round the storage is compared with the answers, artboard by artboard
+(`RECORD_SEEDS`). `tests/mcp/agents.random.test.ts` lets three agents and two people work on a storage with late, lost and refused
+answers (`AGENT_SEEDS`).
 
 ## Bundle
 

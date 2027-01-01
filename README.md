@@ -50,7 +50,7 @@ All ten tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/m
 | `list_frames` | `true` | List pages and artboard frames with geometry and `rev` | `pageId?` (`"all"` for every page) |
 | `read_layers` | `true` | Read a layer subtree (`tree`) or sanitized inline `html` | `id`, `format?` (`"tree"\|"html"`), `depth?` (`0–48`) |
 | `find_layers` | `true` | Search layers by text/name, tag, or frame | `query?`, `tag?`, `frameId?`, `limit?` (`1–200`) |
-| `patch_layers` | `false` | Atomically apply patch ops as one undo step with optimistic `expectedRev` | `ops[]` ([13 operations](docs/M0-CONTRACTS.md#contract-3-layer-model--atomic-patch-ops-goat-canvas)), `expectedRev?`, `label?` |
+| `patch_layers` | `false` | Apply patch ops as one undo step with optimistic `expectedRev`. Each artboard is saved as a whole or not at all | `ops[]` ([13 operations](docs/M0-CONTRACTS.md#contract-3-layer-model--atomic-patch-ops-goat-canvas)), `expectedRev?`, `label?` |
 | `create_component` | `false` | Mark a layer or artboard as a master in place | `nodeId`, `expectedRev?` |
 | `instantiate_component` | `false` | Create a linked instance in a container or on a page | `nodeId` (master), `parentId`, `index?`, `expectedRev?` |
 | `read_selection` | `true` | Read currently selected frame/layer IDs (composer chips) | *(none)* |
@@ -58,13 +58,23 @@ All ten tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/m
 | `read_code` | `true` | Export clean React + Tailwind or inline-CSS HTML | `id`, `format?` (`"react"\|"html"`, default `"react"`) |
 | `comments` | `false` | List, add, reply to, resolve, or reopen canvas comment pins | `action?` (`"list"\|"add"\|"reply"\|"resolve"\|"reopen"`), `id?`, `commentId?`, `body?`, `author?`, `pageId?`, `includeResolved?` |
 
-`patch_layers` is all-or-nothing: any invalid op or stale `expectedRev` applies zero mutations and returns a structured `ToolError` (`invalid_args`, `not_found`, `conflict`, etc.). Successful calls return `{ applied, created, createdIds, changed, dropped, frames, rev, summary }`, where `dropped[]` lists any unsafe HTML/CSS stripped by the sanitizer.
+If an op of `patch_layers` is invalid or an `expectedRev` is stale, nothing is applied and the answer is a structured `ToolError` (`invalid_args`, `not_found`, `conflict`, etc.). Successful calls return `{ applied, created, createdIds, ids?, changed, dropped, frames, rev, artboards?, summary }`, where `dropped[]` lists any unsafe HTML/CSS stripped by the sanitizer.
 
 Several agents can work on one document at once. A tool that changes something answers after the change is in the shared
-storage. If someone else stored first, the same operations run again on the newer version. `conflict` carries `currentRev`
-and means that nothing was applied: a named revision no longer holds, the layer is gone, or someone else has just changed
-the same thing. `unconfirmed` comes after 10 seconds without an answer from the storage. Read the artboard before you send
-the change again. See [Agents](docs/ARCHITECTURE.md#agents) for all answers.
+storage. If someone else stored first, the same operations run again on the newer version.
+
+- **Use the IDs from the answer.** An ID that an agent chooses for a new layer gets a random ending, so that two agents never
+  choose the same one. `ids` leads from the chosen IDs to the real ones. Within the same call the chosen ID works.
+- **Each artboard is saved on its own.** What is saved stays. If not all of a change could be saved, the answer is `partly_saved`, and
+  `artboards` names each one as `stored`, `conflict`, `unknown`, `refused` or `not_tried`. The operations for `not_tried` can be sent again.
+- **`conflict`** carries `currentRev` and means that nothing was applied. A named revision no longer holds, the layer is gone, or
+  someone else has just changed the same thing.
+- **`unconfirmed`** comes when the storage has not confirmed a write within 10 seconds. Read the artboard once more before you send
+  the change again.
+- **`split_needed`** means that artboards need each other, for example two new ones with links to each other. Nothing was applied, and
+  the answer says how to split the change.
+
+See [Agents](docs/ARCHITECTURE.md#agents) for all answers.
 
 Both component tools return the same patch result. Send the master ID as `nodeId` and read the
 instance ID from `createdIds[0]`. For a guarded cross-artboard edit, pass an `expectedRev` map
@@ -174,8 +184,8 @@ offer the HTML as selectable text to save yourself.
 - **Inside GOAT:** Uses `window.goat.storage` with `getWithRev`, `onChange`, and optimistic `set(key, value, { expectedRev, keepConflict: false })` (including `expectedRev: 0` on first create). On HTTP 409 conflicts, text, styles, attributes and new layers go on top of the newer version. For any other edit of a person Canvas writes `conflict/<key>/<ms>`.
 - **Standalone browser:** Uses IndexedDB with identical revision rules and cross-tab `BroadcastChannel` sync (falling back to in-memory storage inside restricted sandboxes).
 - **Text edits.** Changes of others do not close or change an open text editor. Your words replace what others have set meanwhile. If the layer was deleted, committing stores your draft as a conflict copy.
-  Restore it beside the current artboard or discard it. Saved copies are available after reloading. Storage retains
-  the latest 20 copies. If a draft cannot be saved, copy its text or retry before closing the tab.
+  Restore it beside the current artboard or discard it. Saved copies are available after reloading. They stay
+  until you restore or discard them. If a draft cannot be saved, copy its text or retry before closing the tab.
 - **Conflict & offline helpers (`src/storage/conflicts.ts`):** Provides `listConflictCopies`, `restoreConflictCopy` (non-destructive side-by-side or replace mode), `dismissConflictCopy`, and a bounded key-coalescing `OfflineWriteQueue` for replaying queued offline writes safely.
 
 ---

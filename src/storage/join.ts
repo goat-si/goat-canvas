@@ -79,6 +79,12 @@ function editsOf(doc: CanvasDoc, base: FrameRecord, storedAt: StoredAt): Edits |
   return { fields, added };
 }
 
+/** Whether the person has changed nothing in this artboard. What its instances have taken over from a component elsewhere does not count. */
+export function isUnedited(shown: CanvasDoc, base: FrameRecord, storedAt: StoredAt): boolean {
+  const edits = shown.frames[base.frame.id] ? editsOf(shown, base, storedAt) : null;
+  return edits !== null && edits.fields.length + edits.added.length === 0;
+}
+
 /** Whether something above the layer, or the layer itself, is a master or an instance. New layers mean something else there. */
 const linksAbove = (doc: CanvasDoc, id: string) => [doc.nodes[id]!, ...ancestorsOf(doc, id)].map((node) => (isLinked(node) ? "instance" : node.component ? "master" : "")).join();
 

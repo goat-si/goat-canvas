@@ -111,7 +111,7 @@
       },
       {
         "name": "patch_layers",
-        "description": "Atomically apply immutable layer patch operations with optimistic expectedRev check.",
+        "description": "Apply layer patch operations as one undo step. Each artboard is saved on its own, as a whole or not at all, and the answer names the outcome of each.",
         "readOnly": false,
         "inputSchema": {
           "type": "object",
@@ -174,7 +174,7 @@
                   },
                   "node": {
                     "type": "object",
-                    "description": "insert: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}"
+                    "description": "insert: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}. An id that you choose gets a random ending in the open app. Go on with the IDs from the answer (ids, createdIds)"
                   },
                   "styles": {
                     "type": "object",

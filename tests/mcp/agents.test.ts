@@ -3,7 +3,8 @@ import { addComment } from "../../src/core/comments.ts";
 import { MemoryCells } from "../../src/storage/memory.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
 import { sampleDoc, treeProblems } from "../helpers.ts";
-import { type Answer, copiesIn, finish, layersIn, openPage, type Page, slow, stored } from "../page.ts";
+import { ATTEMPTS } from "../../src/storage/agentWrite.ts";
+import { type Answer, copiesIn, finish, layersIn, openPage, type Page, shownIn, slow, stored } from "../page.ts";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
@@ -133,9 +134,9 @@ describe("an agent's answer", () => {
     ready = true;
     const answer = await finish(unlucky.patch([box("never")]));
     expect(answer).toMatchObject({ ok: false, code: "conflict", details: { currentRev: { hero: expect.any(Number) } } });
-    expect(writes).toBe(8);
+    expect(writes).toBe(ATTEMPTS);
     expect(layersIn(cells).has("never")).toBe(false);
-    expect(unlucky.editor.state.doc.nodes.never).toBeUndefined();
+    expect(shownIn(unlucky).has("never")).toBe(false);
   });
 
   it("says after 10 seconds that a slow save is not confirmed, and the change then arrives once and as one undo step", async () => {
@@ -148,7 +149,8 @@ describe("an agent's answer", () => {
     const start = Date.now();
     const answer = await finish(page.patch([box("late"), text("title", "Late")]));
     expect(Date.now() - start).toBeLessThan(11_000);
-    expect(answer).toMatchObject({ ok: false, code: "unconfirmed", details: { artboards: ["hero"], newIds: ["late"] } });
+    expect(answer).toMatchObject({ ok: false, code: "unconfirmed", details: { artboards: { hero: "unknown" }, ids: { late: expect.stringMatching(/^late-/) } } });
+    expect(answer.message).toContain("reading it once more");
     expect(answer.message).not.toContain("Nothing was applied");
     // A call that only waited behind it was never sent, and says so.
     const waiting = page.patch([box("behind")]);
@@ -157,10 +159,11 @@ describe("an agent's answer", () => {
     expect(page.editor.state.doc.nodes.title!.text).toBe("Late");
     expect(page.editor.state.history.past).toHaveLength(1);
     page.editor.undo();
-    expect([page.editor.state.doc.nodes.late, page.editor.state.doc.nodes.title!.text]).toEqual([undefined, "Hello"]);
+    expect([shownIn(page).has("late"), page.editor.state.doc.nodes.title!.text]).toEqual([false, "Hello"]);
     const second = await finish(waiting);
     await rest(60_000);
-    expect(second.ok ? "stored" : second.code).toBe(layersIn(cells).has("behind") ? (second.ok ? "stored" : "unconfirmed") : "not_saved");
+    expect(second).toMatchObject({ code: "unconfirmed", details: { artboards: { hero: "unknown" } } });
+    expect(layersIn(cells).has("behind")).toBe(true);
   });
 
   it("is not_saved when the call only waited, and nothing is applied later", async () => {
@@ -175,7 +178,7 @@ describe("an agent's answer", () => {
     await rest(120_000);
     expect(layersIn(cells).has("never")).toBe(false);
     expect(page.editor.state.doc.nodes.title!.text).toBe("News");
-    expect(page.editor.state.doc.nodes.never).toBeUndefined();
+    expect(shownIn(page).has("never")).toBe(false);
   });
 
   it("finds out what became of a write whose answer was lost, and never makes the change twice", async () => {
@@ -196,11 +199,10 @@ describe("an agent's answer", () => {
     const insert = { op: "insert", parentId: "hero", node: { tag: "p", text: "Once" } };
     expect(await finish(page.patch([insert]))).toMatchObject({ ok: true });
     await rest();
-    // Someone builds on the write before it can be looked up. Nobody can tell then, and the answer says so.
+    // Someone builds on the write before it can be looked up. What they have stored names the agent's edit, so it has arrived.
     lose = 1;
     onTop = () => other.byHand([style("b", { color: "#123456" })]);
-    const unclear = await finish(page.patch([{ ...insert, node: { tag: "p", text: "Twice?" } }]));
-    expect(unclear).toMatchObject({ ok: false, code: "unconfirmed" });
+    expect(await finish(page.patch([{ ...insert, node: { tag: "p", text: "Twice?" } }]))).toMatchObject({ ok: true, value: { artboards: { hero: "stored" } } });
     await rest(30_000);
     const texts = [...layersIn(cells).values()].map((node) => node.text);
     expect(texts.filter((item) => item === "Once")).toHaveLength(1);
@@ -210,31 +212,45 @@ describe("an agent's answer", () => {
 
   it("does not bring back a new artboard that someone deleted after an unclear write", async () => {
     const cells = new MemoryCells();
+    let made = "";
     const page = await openPage(cells, "one", (storage) => ({ ...storage, set: async (key, value, options) => {
       const result = await storage.set(key, value, options);
-      if (key !== `${FRAME}new`) return result;
+      if (!key.startsWith(`${FRAME}new-`)) return result;
+      made = key;
       await storage.delete(key);
       throw new Error("storage_failed");
     } }));
-    expect(await finish(page.patch([box("new", "page-1")]))).toMatchObject({ ok: false, code: "unconfirmed" });
+    const answer = await finish(page.patch([box("new", "page-1")]));
+    expect(answer).toMatchObject({ ok: false, code: "unconfirmed", details: { artboards: { [made.slice(FRAME.length)]: "unknown" }, pageList: "not_tried" } });
     await rest(30_000);
-    expect(cells.cells.get(`${FRAME}new`)!.value).toBeNull();
-    expect(page.editor.state.doc.frames.new).toBeUndefined();
+    expect(cells.cells.get(made)!.value).toBeNull();
+    expect(shownIn(page).has("new")).toBe(false);
   });
 
-  it("leaves nothing behind when the storage refuses the second of two artboards", async () => {
+  it("keeps the first artboard when the storage refuses the second, and says what is left to do", async () => {
     const cells = new MemoryCells();
     const page = await openPage(cells, "one", (storage) => ({ ...storage, set: (key, value, options) => (ready && key === `${FRAME}side` ? Promise.reject(new Error("quota_exceeded")) : storage.set(key, value, options)) }));
+    ready = true;
+    const answer = await finish(page.patch([box("first"), box("second", "side")]));
+    expect(answer).toMatchObject({ ok: false, code: "partly_saved", message: expect.stringContaining("The storage is full"), details: { artboards: { hero: "stored", side: "refused" }, createdIds: [expect.stringMatching(/^first-/)] } });
+    await rest(30_000);
+    expect([layersIn(cells).has("first"), layersIn(cells, "side").has("second"), shownIn(page).has("first"), shownIn(page).has("second")]).toEqual([true, false, true, false]);
+    expect(page.editor.state.status).toEqual({ state: "saved" });
+    page.editor.undo();
+    expect(shownIn(page).has("first")).toBe(false);
+    ready = false;
+    expect(await finish(page.patch([box("second", "side")]))).toMatchObject({ ok: true });
+  });
+
+  it("is not_saved when the storage refuses the first artboard, and nothing is applied", async () => {
+    const cells = new MemoryCells();
+    const page = await openPage(cells, "one", (storage) => ({ ...storage, set: (key, value, options) => (ready ? Promise.reject(new Error("quota_exceeded")) : storage.set(key, value, options)) }));
     const before = page.editor.state.doc;
     ready = true;
     const answer = await finish(page.patch([box("first"), box("second", "side")]));
-    expect(answer).toMatchObject({ ok: false, code: "not_saved", details: { reason: "quota_exceeded" } });
-    expect([layersIn(cells).has("first"), layersIn(cells, "side").has("second")]).toEqual([false, false]);
+    expect(answer).toMatchObject({ ok: false, code: "not_saved", message: expect.stringContaining("Nothing was applied"), details: { reason: "quota_exceeded", artboards: { hero: "refused", side: "not_tried" } } });
     await rest(30_000);
     expect(page.editor.state.doc.nodes).toEqual(before.nodes);
-    expect(page.editor.state.status).toEqual({ state: "saved" });
-    ready = false;
-    expect(await finish(page.patch([box("first"), box("second", "side")]))).toMatchObject({ ok: true });
   });
 
   it("puts the rest on top when the second artboard changes between the two writes", async () => {
@@ -245,7 +261,7 @@ describe("an agent's answer", () => {
     const answer = await finish(page.patch([box("first"), box("second", "side")]));
     expect(answer).toMatchObject({ ok: true });
     await rest();
-    expect([...layersIn(cells).keys()].filter((id) => id === "first")).toHaveLength(1);
+    expect([...layersIn(cells).keys()].filter((id) => id.startsWith("first"))).toHaveLength(1);
     expect(layersIn(cells, "side").get("side").styles).toMatchObject({ color: "#00aa00" });
     expect(layersIn(cells, "side").has("second")).toBe(true);
     expect(page.editor.state.history.past).toHaveLength(1);
@@ -258,24 +274,25 @@ describe("an agent's answer", () => {
     const { hero, side } = page.editor.state.doc.frames;
     ready = true;
     const answer = await finish(page.patch([box("first"), box("second", "side")], { hero: hero!.rev, side: side!.rev }));
-    expect(answer).toMatchObject({ ok: false, code: "conflict", details: { currentRev: { side: expect.any(Number) } } });
-    expect([layersIn(cells).has("first"), layersIn(cells, "side").has("second")]).toEqual([false, false]);
     await rest();
-    expect(page.editor.state.doc.nodes.first).toBeUndefined();
+    const now = page.editor.state.doc.frames;
+    expect(answer).toMatchObject({ ok: false, code: "partly_saved", details: { artboards: { hero: "stored", side: "conflict" }, currentRev: { hero: now.hero!.rev, side: now.side!.rev } } });
+    expect([layersIn(cells).has("first"), layersIn(cells, "side").has("second")]).toEqual([true, false]);
+    expect(await finish(page.patch([box("second", "side")], answer.details.currentRev.side))).toMatchObject({ ok: true });
   });
 
-  it("takes the first artboard back when both changed the same thing in the second", async () => {
+  it("keeps the first artboard when both changed the same thing in the second", async () => {
     const cells = new MemoryCells();
     const other = await openPage(cells, "two");
     const page = await openPage(cells, "one", ahead(`${FRAME}side`, () => other.byHand([style("side", { color: "#00aa00" })])));
     ready = true;
-    expect(await finish(page.patch([box("first"), style("side", { color: "#0000aa" })]))).toMatchObject({ ok: false, code: "conflict", details: { currentRev: { side: expect.any(Number) } } });
+    expect(await finish(page.patch([box("first"), style("side", { color: "#0000aa" })]))).toMatchObject({ ok: false, code: "partly_saved", details: { artboards: { hero: "stored", side: "conflict" } } });
     await rest();
-    expect([layersIn(cells).has("first"), layersIn(cells, "side").get("side").styles.color]).toEqual([false, "#00aa00"]);
-    expect(page.editor.state.doc.nodes.first).toBeUndefined();
+    expect([layersIn(cells).has("first"), layersIn(cells, "side").get("side").styles.color]).toEqual([true, "#00aa00"]);
+    expect(shownIn(page).has("first")).toBe(true);
   });
 
-  it("never takes a layer out of its new artboard again, because the old one may have let go of it", async () => {
+  it("shows a layer once, in its new artboard, when the old one could not be saved", async () => {
     const cells = new MemoryCells();
     const other = await openPage(cells, "two");
     let refuse = true;
@@ -289,7 +306,7 @@ describe("an agent's answer", () => {
     } }));
     ready = true;
     const answer = await finish(page.patch([{ op: "move", nodeId: "title", parentId: "side" }]));
-    expect(answer).toMatchObject({ ok: false, code: "partly_saved", details: { saved: ["side"] } });
+    expect(answer).toMatchObject({ ok: false, code: "partly_saved", details: { artboards: { side: "stored", hero: "refused" } } });
     await rest();
     const fresh = await openPage(cells, "fresh");
     for (const { editor } of [page, other, fresh]) expect(editor.state.doc.nodes.title).toMatchObject({ parentId: "side", text: "Hello" });
@@ -305,13 +322,13 @@ describe("an agent's answer", () => {
     }));
     ready = true;
     const answer = await finish(page.patch([box("first"), style("side", { color: "#0000aa" })]));
-    expect(answer).toMatchObject({ ok: false, code: "partly_saved", details: { saved: ["hero"] } });
+    expect(answer).toMatchObject({ ok: false, code: "partly_saved", details: { artboards: { hero: "stored", side: "conflict" } } });
     await rest();
     expect([layersIn(cells).has("first"), layersIn(cells).has("on-top"), layersIn(cells, "side").get("side").styles.color]).toEqual([true, true, "#00aa00"]);
     expect(page.editor.state.doc.nodes["on-top"]).toBeDefined();
   });
 
-  it("notices that an artboard it only read has changed, and that an ID was taken in another artboard", async () => {
+  it("notices that an artboard it only read has changed, and gives layers an ID that nobody else can have", async () => {
     const cells = new MemoryCells();
     const other = await openPage(cells, "two");
     // This page never hears of a change by itself.
@@ -323,9 +340,9 @@ describe("an agent's answer", () => {
     expect(await finish(page.call("instantiate_component", { nodeId: "row", parentId: "side", expectedRev: { hero: hero!.rev, side: side!.rev } }))).toMatchObject({ ok: false, code: "conflict" });
     expect(layersIn(cells, "side").size).toBe(1);
     await finish(other.patch([box("card")]));
-    const taken = await finish(page.patch([box("card", "side")]));
-    expect(taken).toMatchObject({ ok: false, code: "conflict", message: expect.stringContaining("already in use") });
-    expect([layersIn(cells).has("card"), layersIn(cells, "side").has("card")]).toEqual([true, false]);
+    expect(await finish(page.patch([box("card", "side"), text("card", "Mine")]))).toMatchObject({ ok: true, value: { ids: { card: expect.stringMatching(/^card-[0-9a-z]{12}$/) } } });
+    expect(layersIn(cells).get("card").id).not.toBe(layersIn(cells, "side").get("card").id);
+    expect(layersIn(cells, "side").get("card").text).toBe("Mine");
   });
 
   it("stays not_found for a layer that never was there, and warns where nothing is shared", async () => {
@@ -358,10 +375,17 @@ describe("an agent and a person", () => {
     const answer = page.patch([text("title", "Agent")]);
     await vi.advanceTimersByTimeAsync(100);
     person(page, [text("title", "Typed again")]);
-    expect(await finish(answer)).toMatchObject({ ok: false, code: "conflict" });
+    // The agent's words were stored a moment before. The person has written last, and undo leads back to the agent's.
+    expect(await finish(answer)).toMatchObject({ ok: true, value: { artboards: { hero: "stored" } } });
     await rest();
     expect(page.editor.state.doc.nodes.title!.text).toBe("Typed again");
     expect(layersIn(cells).get("title").text).toBe("Typed again");
+    page.editor.undo();
+    page.editor.undo();
+    expect(page.editor.state.doc.nodes.title!.text).toBe("Typed");
+    page.editor.redo();
+    page.editor.redo();
+    await rest();
     expect(page.editor.state.conflicts).toEqual([]);
     expect(copiesIn(cells)).toEqual([]);
     // Whoever has read the person's words may replace them.
@@ -379,13 +403,14 @@ describe("an agent and a person", () => {
     await rest();
     const { doc } = page.editor.state;
     expect(doc.nodes.row!.children).toEqual(["b", "a", "mine"]);
-    expect([...layersIn(cells).keys()]).toEqual(expect.arrayContaining(["agent-box", "mine"]));
-    expect(page.editor.state.history.past.map(({ label }) => label)).toEqual(["Before", "During", "Agent edit"]);
-    page.editor.undo();
-    expect(page.editor.state.doc.nodes.row!.children).toEqual(["a", "b", "mine"]);
-    expect(page.editor.state.doc.nodes["agent-box"]).toBeUndefined();
+    expect([layersIn(cells).has("agent-box"), layersIn(cells).has("mine")]).toEqual([true, true]);
+    expect(page.editor.state.history.past.map(({ label }) => label)).toEqual(["Before", "Agent edit", "During"]);
     page.editor.undo();
     expect(page.editor.state.doc.nodes.mine).toBeUndefined();
+    expect(page.editor.state.doc.nodes.row!.children).toEqual(["b", "a"]);
+    page.editor.undo();
+    expect(page.editor.state.doc.nodes.row!.children).toEqual(["a", "b"]);
+    expect(shownIn(page).has("agent-box")).toBe(false);
     page.editor.undo();
     expect(page.editor.state.doc.nodes.title!.name).toBe("Title");
     for (let i = 0; i < 3; i += 1) page.editor.redo();
@@ -403,7 +428,7 @@ describe("an agent and a person", () => {
     await finish(two.patch([text("note", "Second")]));
     await rest();
     one.editor.undo();
-    expect(one.editor.state.doc.nodes.note!.text).toBe("Second");
+    expect(shownIn(one).get("note").text).toBe("Second");
   });
 
   it("merges comments on both pages, keeps a reopened thread open and never cuts a full one", async () => {

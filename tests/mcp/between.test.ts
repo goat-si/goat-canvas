@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
-import { finish, layersIn, openPage, slow, stored, typeInto } from "../page.ts";
+import { finish, layersIn, openPage, shownIn, slow, stored, typeInto } from "../page.ts";
 
 const FRAME = "canvas/frame/";
 const INDEX = "canvas/index";
@@ -25,7 +25,7 @@ describe("an agent's change that others come in between", () => {
     vi.restoreAllMocks();
   });
 
-  it("is not called applied if its first part is gone when the second is written", async () => {
+  it("says what was stored, also if someone else has deleted the first part before the second was written", async () => {
     const { cells, open: [a, b] } = await pages("a", "b");
     const send = a!.storage.set;
     vi.spyOn(a!.storage, "set").mockImplementation(async (key, value, options) => {
@@ -33,7 +33,10 @@ describe("an agent's change that others come in between", () => {
       return send(key, value, options);
     });
     const answer = await finish(a!.patch([box("first"), box("second", "side")]));
-    expect(answer.ok && !layersIn(cells).has("first"), JSON.stringify(answer)).toBe(false);
+    // Both artboards were stored. What others do with them after that is a change of their own, and nobody brings the layer back.
+    expect(answer).toMatchObject({ ok: true, value: { artboards: { hero: "stored", side: "stored" } } });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect([layersIn(cells).has("first"), layersIn(cells, "side").has("second"), shownIn(a!).has("first")]).toEqual([false, true, false]);
   });
 
   it.each([false, true])("is a conflict if someone else deletes the artboard first (the storage throws: %s)", async (throws) => {
@@ -64,17 +67,19 @@ describe("an agent's change that others come in between", () => {
     expect(stored(cells, FRAME + "side")).toBeNull();
   });
 
-  it("says that the page order has stayed if it cannot be taken back", async () => {
+  it("leaves the page order alone if the artboard cannot be deleted", async () => {
     const { cells, open: [a] } = await pages("a");
     const send = a!.storage.set;
-    vi.spyOn(a!.storage, "set").mockImplementationOnce(send).mockRejectedValue(new Error("rate_limited"));
+    const write = vi.spyOn(a!.storage, "set").mockImplementation(send);
     vi.spyOn(a!.storage, "delete").mockRejectedValue(new Error("rate_limited"));
     const answer = await finish(a!.patch([del("hero")]));
+    expect(answer).toMatchObject({ code: "not_saved", details: { artboards: { hero: "refused" }, pageList: "not_tried" } });
+    expect(write).not.toHaveBeenCalled();
     const fresh = await openPage(cells, "fresh");
-    if (fresh.editor.state.doc.pages[0]!.frameIds[0] !== "hero") expect(answer).toMatchObject({ code: "partly_saved", details: { saved: ["index"] } });
+    expect(fresh.editor.state.doc.pages[0]!.frameIds).toEqual(["hero", "side"]);
   });
 
-  it("can be undone if it was stored but the answer got lost and the artboard has gone on", async () => {
+  it("counts as stored if the answer got lost and someone has built on it, and can be undone", async () => {
     const { cells, open: [a, b] } = await pages("a", "b");
     const send = a!.storage.set;
     vi.spyOn(a!.storage, "set").mockImplementationOnce(async (key, value, options) => {
@@ -82,7 +87,7 @@ describe("an agent's change that others come in between", () => {
       expect(await b!.byHand([style("title", "red")])).toMatchObject({ ok: true });
       throw new Error("storage_timeout");
     });
-    expect(await finish(a!.patch([text("From A")]))).toMatchObject({ code: "unconfirmed" });
+    expect(await finish(a!.patch([text("From A")]))).toMatchObject({ ok: true, value: { artboards: { hero: "stored" } } });
     await finish(a!.sync.flush());
     expect(layersIn(cells).get("title")).toMatchObject({ text: "From A", styles: { color: "red" } });
     a!.editor.undo();
@@ -123,7 +128,7 @@ describe("an agent's change that others come in between", () => {
     expect([answer.ok, a!.editor.state.doc.nodes.title!.text]).toEqual([false, "My unsaved words"]);
   });
 
-  it("does not restore an artboard that someone else has deleted when it is taken back", async () => {
+  it("does not restore an artboard that someone else has deleted", async () => {
     const { cells, open: [a, b] } = await pages("a", "b");
     const send = a!.storage.delete;
     vi.spyOn(a!.storage, "delete").mockImplementation(async (key, options) => {
@@ -135,7 +140,7 @@ describe("an agent's change that others come in between", () => {
     expect(stored(cells, FRAME + "hero")).toBeNull();
   });
 
-  it("does not call a part saved that someone else has removed already", async () => {
+  it("says that the first artboard was stored, also if someone has removed the layer again", async () => {
     const { cells, open: [a, b] } = await pages("a", "b");
     const send = a!.storage.set;
     vi.spyOn(a!.storage, "set").mockImplementation(async (key, value, options) => {
@@ -147,19 +152,22 @@ describe("an agent's change that others come in between", () => {
     });
     const answer = await finish(a!.patch([box("first"), box("second", "side")]));
     expect([layersIn(cells).has("first"), layersIn(cells, "side").has("second")]).toEqual([false, false]);
-    expect(answer).toMatchObject({ code: "not_saved" });
+    expect(answer).toMatchObject({ code: "partly_saved", details: { artboards: { hero: "stored", side: "refused" } } });
   });
 
-  it("does not hold up the person's saves after it has answered", async () => {
+  it("does not hold up the person's saves, neither before nor after it has answered", async () => {
     const { cells, open: [a] } = await pages("a");
     const send = a!.storage.set;
     vi.spyOn(a!.storage, "set").mockImplementation((key, value, options) => (key === FRAME + "hero" ? new Promise(() => {}) : send(key, value, options)));
     const answer = a!.patch([text("Agent")]);
     await vi.advanceTimersByTimeAsync(1);
     a!.editor.edit([style("side", "red")], "Person");
-    expect(await finish(answer)).toMatchObject({ code: "unconfirmed" });
-    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.advanceTimersByTimeAsync(2000);
     expect(layersIn(cells, "side").get("side").styles.color).toBe("red");
+    expect(await finish(answer)).toMatchObject({ code: "unconfirmed", details: { artboards: { hero: "unknown" } } });
+    a!.editor.edit([style("side", "blue")], "Person");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(layersIn(cells, "side").get("side").styles.color).toBe("blue");
   });
 
   it("leaves a new artboard in place that someone else has linked to since", async () => {
@@ -171,8 +179,10 @@ describe("an agent's change that others come in between", () => {
       throw new Error("quota_exceeded");
     });
     const answer = await finish(a!.patch([box("new-frame", "page-1")]));
-    expect(layersIn(cells).get("title").linkToArtboardId).toBe("new-frame");
-    expect({ code: answer.code, there: Boolean(stored(cells, FRAME + "new-frame")) }).toEqual({ code: "partly_saved", there: true });
+    const id = answer.details.ids["new-frame"];
+    expect(layersIn(cells).get("title").linkToArtboardId).toBe(id);
+    expect(stored(cells, FRAME + id)).not.toBeNull();
+    expect(answer).toMatchObject({ code: "partly_saved", message: expect.stringContaining("Do not insert them again"), details: { artboards: { [id]: "stored" }, pageList: "refused" } });
   });
 
   it("keeps the IDs it has made when it runs again", async () => {
@@ -202,10 +212,10 @@ describe("an agent's change that others come in between", () => {
       return send(key, value, options);
     });
     const answer = await finish(a!.patch([move("a", "row", 2)]));
-    expect({ code: answer.code, children: layersIn(cells).get("row").children }).toEqual({ code: "conflict", children: ["b", "a", "c"] });
+    expect({ code: answer.code, children: layersIn(cells).get("row").children }).toEqual({ code: "conflict", children: ["b", "a", layersIn(cells).get("c").id] });
   });
 
-  it("is not called applied if it went to the old artboard of a layer that has moved on", async () => {
+  it("keeps the newest words of a layer that is on its way to another artboard", async () => {
     const { cells, open: [a, b, c] } = await pages("a", "b", "c");
     const sendA = a!.storage.set;
     const sendB = b!.storage.set;
@@ -232,10 +242,12 @@ describe("an agent's change that others come in between", () => {
     await finish(moving!);
     expect(arranged).toMatchObject({ ok: true });
     expect(fresh.editor.state.doc.nodes.title).toMatchObject({ parentId: "side", text: "Newer in side" });
-    expect(answer, JSON.stringify(answer)).toMatchObject({ ok: false });
+    expect(answer).toMatchObject({ ok: true, value: { artboards: { hero: "stored" } } });
+    const last = await openPage(cells, "last");
+    expect(last.editor.state.doc.nodes.title).toMatchObject({ parentId: "side", text: "Newer in side" });
   });
 
-  it("gives way when a person deletes the layer that is on its way to another artboard", async () => {
+  it("shows a layer once, in its new artboard, if a person deletes it in the old one at the same moment", async () => {
     const { cells, open: [a, b] } = await pages("a", "b");
     const send = a!.storage.set;
     vi.spyOn(a!.storage, "set").mockImplementationOnce(async (key, value, options) => {
@@ -243,11 +255,11 @@ describe("an agent's change that others come in between", () => {
       expect(await b!.byHand([del("title")])).toMatchObject({ ok: true });
       return send(key, value, options);
     });
-    expect(await finish(a!.patch([move("title", "side")]))).toMatchObject({ code: "conflict" });
+    expect(await finish(a!.patch([move("title", "side")]))).toMatchObject({ code: "partly_saved", details: { artboards: { side: "stored", hero: "conflict" } } });
     await finish(a!.sync.flush());
     await vi.advanceTimersByTimeAsync(2000);
-    expect([layersIn(cells).has("title"), layersIn(cells, "side").has("title")]).toEqual([false, false]);
-    for (const { editor } of [a!, b!, await openPage(cells, "fresh")]) expect(editor.state.doc.nodes.title).toBeUndefined();
+    expect([layersIn(cells).has("title"), layersIn(cells, "side").has("title")]).toEqual([false, true]);
+    for (const { editor } of [a!, b!, await openPage(cells, "fresh")]) expect(editor.state.doc.nodes.title).toMatchObject({ parentId: "side", text: "Hello" });
   });
 
   it("reaches the instances of a component although half of someone else's change was in one of them", async () => {
@@ -285,16 +297,16 @@ describe("an agent's change that others come in between", () => {
       // Everything is stored, and the screen does not show it yet.
       if (!moved && layersIn(cells).has("group") && !layersIn(cells, "side").has("group")) {
         moved = true;
-        a!.editor.edit([{ op: "move", nodeId: "one", parentId: "side" }], "Person");
+        a!.editor.edit([{ op: "move", nodeId: shownIn(a!).get("one").id, parentId: "side" }], "Person");
       }
       return read(key);
     });
     expect(await finish(a!.patch([move("group", "hero")]))).toMatchObject({ ok: true });
     expect(await finish(b!.patch([style("title", "red")]))).toMatchObject({ ok: true });
     await finish(a!.sync.flush());
-    const { nodes } = (await openPage(cells, "fresh")).editor.state.doc;
-    expect([moved, nodes.group!.parentId, nodes.one!.parentId, nodes.two!.parentId]).toEqual([true, "hero", "side", "group"]);
-    expect(a!.editor.state.doc.nodes.one!.parentId).toBe("side");
+    const nodes = shownIn(await openPage(cells, "fresh"));
+    expect([moved, nodes.get("group").parentId, nodes.get("one").parentId, nodes.get("two").parentId]).toEqual([true, "hero", "side", nodes.get("group").id]);
+    expect(shownIn(a!).get("one").parentId).toBe("side");
   });
 
   it("does not take a bare expectedRev for the artboard that the layer has moved to", async () => {
@@ -332,8 +344,13 @@ describe("an agent's change that others come in between", () => {
       }
       return send(key, value, options);
     });
-    expect(await finish(a!.patch([box("ours", "page-1")]))).toMatchObject({ ok: true });
-    const fresh = await openPage(cells, "fresh");
-    expect(fresh.editor.state.doc.pages[0]!.frameIds).toEqual(["theirs", "hero", "side", "ours"]);
+    const answer = await finish(a!.patch([box("ours", "page-1")]));
+    expect(answer).toMatchObject({ ok: true });
+    const { ours } = answer.value.ids;
+    const { doc } = (await openPage(cells, "fresh")).editor.state;
+    expect(doc.pages[0]!.frameIds).toEqual(["theirs", "hero", "side", ours]);
+    // Both looked for a free place at the same moment. The later one moves on, and the answer names the revision of that.
+    expect(doc.frames[ours]!.x).toBeGreaterThanOrEqual(doc.frames.theirs!.x + doc.frames.theirs!.width);
+    expect([doc.frames[ours]!.rev, a!.editor.state.doc.frames[ours]!.rev]).toEqual([answer.value.rev[ours], answer.value.rev[ours]]);
   });
 });

@@ -9,14 +9,6 @@ import { NAMESPACE, type Schema, TOOLS } from "./schemas.ts";
 
 export type ScreenshotScale = 1 | 2 | 3;
 
-/** What a change relies on besides what it writes. Someone else can change or claim it at the same time. */
-export interface Uses {
-  /** Artboards that the operations name, or whose revision the caller expects. */
-  readonly frames: readonly string[];
-  /** IDs that the caller chose for new layers. */
-  readonly ids: readonly string[];
-}
-
 /** What the tools need from the place they run in: the open app, or a document file. */
 export interface McpHost {
   /** True when a person has the canvas open, so that there is a selection. */
@@ -24,12 +16,21 @@ export interface McpHost {
   getDoc(): CanvasDoc;
   getPageId(): string;
   getSelection(): readonly string[];
-  /** IDs for new layers. A host that runs a call again gives the same ones again: `index` is the operation, `of` the layer that is copied. */
+  /**
+   * IDs for new layers, for a document that others change too. A host that runs a call again gives the same ones again: `index` is the
+   * operation, `of` the layer that is copied, or the ID that the caller has chosen.
+   */
   newId?(prefix: string, index: number, of?: string): string;
-  /** The artboard that an `expectedRev` without a name was first meant for. It stays the same when the call runs again. `passed` says that the revisions were checked before. */
-  readonly pin?: { frame?: string; passed?: boolean };
-  /** Publish the exact result that passed all revision checks, inside the same exclusive call. */
-  commit(result: PatchResult, label: string, uses: Uses): void | Promise<void>;
+  /**
+   * What stays the same when the call runs again: the artboard that an `expectedRev` without a name was first meant for, and the IDs of
+   * the layers that the caller has named.
+   */
+  readonly pin?: { frame?: string; ids?: Record<string, string> };
+  /**
+   * Publish the exact result that passed all revision checks, inside the same exclusive call. `uses` are the artboards that the
+   * operations name, or whose revision the caller expects, whether they change or not.
+   */
+  commit(result: PatchResult, label: string, uses: readonly string[]): void | Promise<void>;
   comment(anchor: CommentAnchor, author: string, body: string): CanvasComment | Promise<CanvasComment>;
   reply(id: string, author: string, body: string): void | Promise<void>;
   resolve(id: string, resolved: boolean): void | Promise<void>;
@@ -163,8 +164,46 @@ function validateOps(ops: readonly Record<string, unknown>[]): void {
 
 function rootOf(doc: CanvasDoc, id: string): string {
   const root = isId(id) && doc.nodes[id] ? rootIdOf(doc, id) : null;
-  if (!root) throw new ToolError("not_found", `No artboard or layer ${id}`, { id });
+  if (!root) throw new ToolError("not_found", `No artboard or layer ${id}${hintFor(doc, id)}`, { id });
   return root;
+}
+
+/** How many characters a host adds to an ID that an agent has chosen. */
+const ENDING = 12;
+const startOf = (id: string) => id.slice(0, 64 - ENDING - 1) + "-";
+/** An agent can go on using the ID that it has chosen, although the layer got one of its own. */
+function hintFor(doc: CanvasDoc, id: unknown): string {
+  const like = typeof id === "string" ? Object.keys(doc.nodes).filter((key) => key.length === startOf(id).length + ENDING && key.startsWith(startOf(id))).slice(0, 5) : [];
+  return like.length === 0 ? "" : `. Layers that were inserted under this name have the ID ${like.join(" or ")}`;
+}
+
+/**
+ * Two agents can choose the same ID at the same moment, each for a layer in another artboard. Then the document would take them for
+ * one layer. So each layer gets an ID that nobody else can choose, which begins with the chosen one. Later operations of the same
+ * call can use the chosen ID.
+ */
+function ownIds(host: McpHost, ops: readonly LayerPatchOp[]): { ops: readonly LayerPatchOp[]; ids: Record<string, string> } {
+  const ids: Record<string, string> = {};
+  if (!host.newId) return { ops, ids };
+  const { nodes } = host.getDoc();
+  const before = host.pin?.ids ?? {};
+  const own = (index: number, node: LayerNodeInput): LayerNodeInput => {
+    if ("html" in node || typeof node !== "object" || node === null) return node;
+    const { id } = node;
+    if (isId(id) && (!nodes[id] || Object.hasOwn(before, id))) {
+      if (Object.hasOwn(ids, id)) throw new ToolError("id_in_use", `ID ${id} is already in use. Nothing was applied`, { opIndex: index });
+      ids[id] = before[id] ?? host.newId!(startOf(id), index, id);
+    }
+    return { ...node, ...(isId(id) && ids[id] ? { id: ids[id] } : {}), ...(Array.isArray(node.children) ? { children: node.children.map((child) => own(index, child)) } : {}) };
+  };
+  const mapped = ops.map((op, index) => {
+    const next: Record<string, unknown> = { ...op };
+    for (const key of ["nodeId", "parentId", "linkToArtboardId"]) if (typeof next[key] === "string" && Object.hasOwn(ids, next[key])) next[key] = ids[next[key]];
+    if (op.op === "insert") next.node = own(index, op.node);
+    return next as unknown as LayerPatchOp;
+  });
+  if (host.pin) host.pin.ids = ids;
+  return { ops: mapped, ids };
 }
 
 function describeFrame(doc: CanvasDoc, id: string) {
@@ -193,7 +232,7 @@ const describeComment = (comment: CanvasComment) => ({
 });
 
 function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown, pin: McpHost["pin"] = {}): void {
-  if (expected === undefined || expected === null || pin.passed) return;
+  if (expected === undefined || expected === null) return;
   let wanted: Record<string, unknown>;
   if (typeof expected === "number") {
     if (!Number.isInteger(expected) || expected < 0) {
@@ -222,12 +261,10 @@ function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown,
   if (missing.length > 0) throw new ToolError("invalid_args", "expectedRev must name every artboard the ops touch", { missing });
 }
 
-const chosenIds = (node: LayerNodeInput): string[] =>
-  "html" in node ? [] : [...(typeof node.id === "string" ? [node.id] : []), ...(Array.isArray(node.children) ? node.children.flatMap(chosenIds) : [])];
-
-async function patch(host: McpHost, ops: readonly LayerPatchOp[], expectedRev: unknown, label: string) {
-  validateOps(ops);
+async function patch(host: McpHost, wanted: readonly LayerPatchOp[], expectedRev: unknown, label: string) {
+  validateOps(wanted);
   const before = host.getDoc();
+  const { ops, ids } = ownIds(host, wanted);
   const direct = framesTouchedBy(before, ops);
   checkRev(before, direct, expectedRev, host.pin);
   try {
@@ -238,14 +275,18 @@ async function patch(host: McpHost, ops: readonly LayerPatchOp[], expectedRev: u
     const indirect = frames.filter((id) => before.frames[id] && !direct.includes(id));
     if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev, host.pin);
     const links = ops.flatMap((op) => (op.op === "set_link" && op.linkToArtboardId ? [op.linkToArtboardId] : []));
-    await host.commit(result, label, { frames: [...new Set([...direct, ...links, ...(isPlainObject(expectedRev) ? Object.keys(expectedRev) : [])])], ids: ops.flatMap((op) => (op.op === "insert" ? chosenIds(op.node) : [])) });
+    await host.commit(result, label, [...new Set([...direct, ...links.filter((id) => before.frames[id]), ...(isPlainObject(expectedRev) ? Object.keys(expectedRev) : [])])]);
     return {
-      applied: ops.length, created, createdIds: created, changed, dropped, frames,
+      applied: ops.length, created, createdIds: created, ...(Object.keys(ids).length > 0 ? { ids } : {}), changed, dropped, frames,
       rev: Object.fromEntries(frames.map((id) => [id, doc.frames[id]!.rev])),
       summary: `Applied ${ops.length} op${ops.length === 1 ? "" : "s"} (${created.length} created, ${dropped.length} dropped)`,
     };
   } catch (error) {
-    if (error instanceof PatchError) throw new ToolError(error.code, `${error.message}. Nothing was applied`, { opIndex: error.index });
+    if (error instanceof PatchError) {
+      const op = ops[error.index] as Partial<Record<string, unknown>> | undefined;
+      const hint = error.code === "not_found" ? [op?.nodeId, op?.parentId].filter((id) => !isId(id) || !before.nodes[id]).map((id) => hintFor(before, id)).join("") : "";
+      throw new ToolError(error.code, `${error.message}${hint}. Nothing was applied`, { opIndex: error.index });
+    }
     throw error;
   }
 }

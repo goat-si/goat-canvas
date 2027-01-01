@@ -17,15 +17,9 @@ export const FRAME_PREFIX = "canvas/frame/";
 export const COMMENT_PREFIX = "canvas/comment/";
 export const CONFLICT_PREFIX = "conflict/";
 
-/** How many deleted layers an artboard names. They matter only for a change that is on its way at that moment. */
-export const GONE_LAYERS = 50;
 export interface FrameRecord {
   readonly frame: ArtboardFrame;
   readonly nodes: Readonly<Record<string, LayerNode>>;
-  /** Layers that were deleted here lately, with their count of moves. Else they would look like layers that went to another artboard. */
-  readonly gone?: Readonly<Record<string, number>>;
-  /** The last turn of an agent in which this artboard was written. Everyone who builds on that version keeps the note. */
-  readonly turn?: string;
 }
 export interface IndexRecord {
   readonly tokens?: TokenMap;
@@ -38,13 +32,13 @@ export interface IndexRecord {
 }
 
 /** `guests` are layers on their way to another artboard. They stay here until that one is stored. */
-export function serializeFrame(doc: CanvasDoc, frameId: string, guests: readonly LayerNode[] = [], { gone = {}, turn }: Pick<FrameRecord, "gone" | "turn"> = {}): string | null {
+export function serializeFrame(doc: CanvasDoc, frameId: string, guests: readonly LayerNode[] = []): string | null {
   const frame = doc.frames[frameId];
   if (!frame) return null;
   const own = subtreeIds(doc.nodes, frameId);
   const here = new Set([...own, ...guests.map((node) => node.id)]);
   const kept = guests.map((node) => (node.parentId && here.has(node.parentId) ? node : { ...node, parentId: frameId }));
-  return JSON.stringify({ v: 1, frame, nodes: [...own.map((id) => doc.nodes[id]), ...kept], ...(Object.keys(gone).length > 0 ? { gone } : {}), ...(turn ? { turn } : {}) });
+  return JSON.stringify({ v: 1, frame, nodes: [...own.map((id) => doc.nodes[id]), ...kept] });
 }
 function indexTokens(input: unknown) {
   const tokens = sanitizeTokens(input);
@@ -126,8 +120,7 @@ export function parseFrame(text: string, dropped: string[] = []): FrameRecord | 
   }
   const whole = repairTree({ ...createDoc(), pages: [{ id: frame.pageId, name: "", frameIds: [id] }], frames: { [id]: frame }, nodes });
   if (!whole.frames[id]) return null;
-  const gone = isObject(raw.gone) ? Object.entries(raw.gone).filter((item): item is [string, number] => isId(item[0]) && Number.isSafeInteger(item[1])).slice(-GONE_LAYERS) : [];
-  return { frame, nodes: checkedRoles(whole, id), ...(gone.length > 0 ? { gone: Object.fromEntries(gone) } : {}), ...(isId(raw.turn) ? { turn: raw.turn } : {}) };
+  return { frame, nodes: checkedRoles(whole, id) };
 }
 
 export function parseIndex(text: string): IndexRecord | null {
@@ -304,7 +297,8 @@ export function followRemote(before: CanvasDoc, after: CanvasDoc): { doc: Canvas
     // Do not consume the first authored revision after a projection merely
     // by observing it. A watcher and a fresh reader must see the same token.
     if (!old || (isProjectedRevision(now.rev) && now.rev !== old.rev)) frames[id] = now;
-    else if (moved || touched.has(id)) frames[id] = { ...now, rev: nextFrameRevision(Math.max(old.rev, now.rev)) };
+    // A higher revision than the one shown so far is new here as well. Whoever has written it can go on with the number it was told.
+    else if (moved || touched.has(id)) frames[id] = now.rev > old.rev ? now : { ...now, rev: nextFrameRevision(old.rev) };
     else frames[id] = old.rev >= now.rev ? old : now;
   }
   // An artboard from which something only disappeared is pointed out as a whole.

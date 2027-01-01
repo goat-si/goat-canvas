@@ -33,10 +33,10 @@ export const viewOfReplaced = (theirs: LayerNode, fields: readonly string[]): Vi
   return { frames: {}, nodes: { [theirs.id]: { id: theirs.id, tag: theirs.tag, name: "", parentId: null, children: [], styles: only("styles"), attrs: only("attrs"), ...(fields.includes("text") ? { text: theirs.text } : {}) } as LayerNode } };
 };
 
-/** The pairs that stand the other way round than before: each was put before the other by this step. */
+/** All pairs that stand the other way round than before: each was put before the other by this step. */
 function turned(was: readonly string[], now: readonly string[]): (readonly [string, string])[] {
   const common = now.filter((id) => was.includes(id));
-  return common.slice(1).flatMap((id, i) => (was.indexOf(common[i]!) > was.indexOf(id) ? [[common[i]!, id] as const] : []));
+  return common.flatMap((first, i) => common.slice(i + 1).flatMap((second) => (was.indexOf(first) > was.indexOf(second) ? [[first, second] as const] : [])));
 }
 const inOrder = (list: readonly string[], [first, second]: readonly [string, string]) => !list.includes(first) || !list.includes(second) || list.indexOf(first) < list.indexOf(second);
 
@@ -65,6 +65,7 @@ export function factsOf(before: CanvasDoc, after: CanvasDoc, homes: ReadonlyMap<
     const alike = (node: LayerNode) => node.parentId === now.parentId && node.tag === now.tag && node.name === now.name && node.text === now.text;
     if (was.parentId !== now.parentId && !now.sourceId) add(id, `move ${id} to ${now.parentId}`, ({ nodes, pages }) => nodes[id]?.parentId === now.parentId || (!pages && Object.values(nodes).some(alike)));
     if (!now.sourceId && !now.instanceOf) for (const pair of turned(was.children, now.children)) add(id, `order ${pair.join()} in ${id}`, ({ nodes }) => Boolean(nodes[id]) && inOrder(nodes[id]!.children, pair), { pair });
+    if (was.instanceOf && !now.instanceOf) add(id, `detach ${id}`, ({ nodes }) => Boolean(nodes[id]) && !nodes[id]!.instanceOf);
     for (const field of changedFields(was, now)) {
       if (field === "children") continue;
       // What an instance takes over is an edit of its master.

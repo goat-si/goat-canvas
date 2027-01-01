@@ -3,6 +3,7 @@ import { addComment } from "../../src/core/comments.ts";
 import { MemoryCells } from "../../src/storage/memory.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
 import { sampleDoc } from "../helpers.ts";
+import { ATTEMPTS } from "../../src/storage/agentWrite.ts";
 import { type Answer, copiesIn, finish, layersIn, openPage, stored } from "../page.ts";
 
 beforeEach(() => void vi.useFakeTimers());
@@ -29,7 +30,7 @@ describe("a change in two artboards, when someone else stores the second one in 
         armed = false;
         expect((await b.byHand([other])).ok).toBe(true);
       }
-      if (key === `${FRAME}third`) throw new Error("quota_exceeded");
+      if (key.startsWith(`${FRAME}third-`)) throw new Error("quota_exceeded");
       return storage.set(key, value, options);
     } }));
     const answer = await finish(a.patch([box("first"), second, ...(refuseThird ? [box("third", "page-1")] : [])]));
@@ -37,19 +38,21 @@ describe("a change in two artboards, when someone else stores the second one in 
     return { a, b, cells, answer, side: layersIn(cells, "side") };
   }
 
-  it("keeps the other agent's stored insert when a later write is refused and the change is taken back", async () => {
+  it("keeps the other agent's stored insert when a later write is refused", async () => {
     const { answer, side, cells } = await race(box("second", "side"), box("theirs", "side"), true);
-    expect([answer.code, side.has("theirs"), side.has("second"), layersIn(cells).has("first")]).toEqual(["not_saved", true, false, false]);
+    expect([answer.code, side.has("theirs"), side.has("second"), layersIn(cells).has("first")]).toEqual(["partly_saved", true, true, true]);
+    expect(answer.details.artboards).toMatchObject({ hero: "stored", side: "stored" });
   });
 
   it("is a conflict when it would delete a layer that was edited in between", async () => {
     const { answer, cells, side } = await race(remove("child"), text("keep", "child"));
-    expect([answer.code, layersIn(cells).has("first"), side.get("child")?.text]).toEqual(["conflict", false, "keep"]);
+    expect([answer.code, layersIn(cells).has("first"), side.get("child")?.text]).toEqual(["partly_saved", true, "keep"]);
+    expect(answer.details.artboards).toEqual({ hero: "stored", side: "conflict" });
   });
 
-  it("is a conflict when its ID was taken in between", async () => {
+  it("has an ID of its own, also when its name was taken in between", async () => {
     const { answer, side } = await race(box("x", "side", "A"), box("x", "side", "B"));
-    expect([answer.code, side.get("x")?.name]).toEqual(["conflict", "B"]);
+    expect([answer.ok, side.get("x").name, side.get(answer.value.ids.x).name]).toEqual([true, "B", "A"]);
   });
 
   it("answers with the revision that is stored and shown", async () => {
@@ -114,12 +117,12 @@ describe("an answer never claims more than the storage holds", () => {
     vi.spyOn(a.storage, "delete").mockRejectedValue(new Error("quota_exceeded"));
     const answer = await finish(a.patch([{ op: "move", nodeId: "side", parentId: "page-1", index: 0 }, remove("third")]));
     const fresh = await openPage(cells, "fresh");
-    expect([answer.code, fresh.editor.state.doc.pages[0]?.frameIds]).toEqual(["not_saved", ["hero", "side", "third"]]);
+    expect([answer.code, fresh.editor.state.doc.pages[0]?.frameIds]).toEqual(["not_saved", ["hero", "side", expect.stringMatching(/^third-/)]]);
   });
 });
 
 describe("an agent and others at the same moment", () => {
-  it("keeps the person's words when the agent's write cannot be taken back any more", async () => {
+  it("keeps the person's words when someone builds on the agent's write at once", async () => {
     const cells = new MemoryCells();
     const b = await openPage(cells, "b");
     let armed = true;
@@ -134,7 +137,7 @@ describe("an agent and others at the same moment", () => {
     } }));
     const answer = await finish(a.patch([text("Agent")]));
     await rest();
-    expect(answer.ok).toBe(false);
+    expect(answer).toMatchObject({ ok: true, value: { artboards: { hero: "stored" } } });
     expect([layersIn(cells).get("title").text, layersIn(cells).has("more"), copiesIn(cells).length]).toEqual(["Mine", true, 0]);
   });
 
@@ -169,16 +172,16 @@ describe("an agent and others at the same moment", () => {
     expect([bodies.length, bodies.includes("Mine"), bodies.includes("Agent")]).toEqual([501, true, true]);
   });
 
-  it.each(["hero", "side"])("gives up after eight tries, and names the revision on screen: %s", async (id) => {
+  it.each([["hero", "conflict", false], ["side", "partly_saved", true]] as const)("gives up after a fixed number of tries, and names the revision on screen: %s", async (id, code, first) => {
     const cells = new MemoryCells();
     const b = await openPage(cells, "b");
     let writes = 0;
     const a = await openPage(cells, "a", (storage: CanvasStorage) => ({ ...storage, set: async (key, value, options) => {
-      if (key === FRAME + id && (writes += 1) <= 12) await b.byHand([box(`other${writes}`, id)]);
+      if (key === FRAME + id && (writes += 1) <= ATTEMPTS + 2) await b.byHand([box(`other${writes}`, id)]);
       return storage.set(key, value, options);
     } }));
     const answer = await finish(a.patch([box("first"), ...(id === "side" ? [box("second", "side")] : [])]));
-    expect([answer.code, writes, answer.details?.currentRev[id]]).toEqual(["conflict", 8, a.editor.state.doc.frames[id]!.rev]);
-    expect([layersIn(cells).has("first"), layersIn(cells, "side").has("second")]).toEqual([false, false]);
+    expect([answer.code, writes, answer.details?.currentRev[id]]).toEqual([code, ATTEMPTS, a.editor.state.doc.frames[id]!.rev]);
+    expect([layersIn(cells).has("first"), layersIn(cells, "side").has("second")]).toEqual([first, false]);
   });
 });

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { BrowserContext, FrameLocator, Page } from "@playwright/test";
-import { expect } from "./support.ts";
+import { expect, RealIds } from "./support.ts";
 
 /** What a tool call came to, as GOAT hands it to the agent. */
 export interface Answer {
@@ -16,6 +16,8 @@ export interface Delay {
 /** Two open pages of Canvas on one storage, each with an agent of its own. */
 export interface Pair {
   readonly views: readonly (Page | FrameLocator)[];
+  /** The real IDs of the layers that the agents have inserted. Calls use them by themselves. */
+  readonly ids: RealIds;
   /** `at` is the moment to start, so that two calls start together. */
   call(side: number, name: string, args?: unknown, at?: number): Promise<Answer>;
   /** What the shared storage holds right now. */
@@ -117,6 +119,19 @@ const ready = (views: Pair["views"]) => Promise.all(views.map(async (view) => {
   await expect(view.getByTestId("save-status")).toHaveText("Saved");
 }));
 
+/** Lets the agents go on with the IDs that they were answered with. */
+function withIds(pair: Omit<Pair, "ids">): Pair {
+  const ids = new RealIds();
+  return {
+    ...pair, ids,
+    async call(side, name, args, at) {
+      const answer = await pair.call(side, name, ids.in(args), at);
+      ids.learn(answer.value);
+      return answer;
+    },
+  };
+}
+
 /** Both windows open at the same moment on a storage that is still empty. */
 export async function embeddedPair(page: Page): Promise<Pair> {
   const html = await readFile("dist/index.html", "utf8");
@@ -126,7 +141,7 @@ export async function embeddedPair(page: Page): Promise<Pair> {
   await page.goto("/__shell");
   const views = [page.frameLocator("#app0"), page.frameLocator("#app1")];
   await ready(views);
-  return {
+  return withIds({
     views,
     call: (side, name, args = {}, at = 0) => page.evaluate(async ([n, tool, input, start]) => {
       if (start) await new Promise((resolve) => setTimeout(resolve, start - Date.now()));
@@ -136,7 +151,7 @@ export async function embeddedPair(page: Page): Promise<Pair> {
     keys: (prefix) => page.evaluate((at) => [...(window as any).host.cells].filter(([key, cell]) => key.startsWith(at) && cell.value !== null).map(([key]) => key), prefix),
     slow: (delay) => page.evaluate((next) => void ((window as any).host.delay = next), delay),
     close: (side) => page.evaluate((at) => document.querySelector("#app" + at)!.remove(), side),
-  };
+  });
 }
 
 /** Two tabs of a plain browser, opened at the same moment on an empty IndexedDB. */
@@ -171,7 +186,7 @@ export async function standalonePair(context: BrowserContext): Promise<Pair> {
       };
     };
   }));
-  return {
+  return withIds({
     views: pages,
     call: (side, name, args = {}, at = 0) => pages[side]!.evaluate(async ([tool, input, start]) => {
       if (start) await new Promise((resolve) => setTimeout(resolve, start - Date.now()));
@@ -182,5 +197,5 @@ export async function standalonePair(context: BrowserContext): Promise<Pair> {
     keys: async (prefix) => (await rows()).filter((row) => row.key.startsWith(prefix) && row.value !== null).map((row) => row.key),
     close: (side) => pages[side]!.close(),
     slow: async (delay) => void await Promise.all(open().map((page) => page.evaluate((next) => void ((window as any).saveDelay = next), delay))),
-  };
+  });
 }

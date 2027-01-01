@@ -1,4 +1,4 @@
-import { expect, layer, open, saved, test, tool } from "./support.ts";
+import { expect, layer, open, realId, row, saved, test, tool } from "./support.ts";
 
 test("creates a linked group, overrides text, fill and visibility, follows the master and detaches", async ({ page }) => {
   await open(page);
@@ -13,15 +13,15 @@ test("creates a linked group, overrides text, fill and visibility, follows the m
     { op: "insert", parentId: "page-1", node: { id: "destination", name: "Events", tag: "section", styles: { width: 400, height: 320, background: "white" } } },
   ] });
   await page.getByRole("searchbox", { name: "Search layers" }).fill("Invitation");
-  const row = page.locator('[data-row="invite"]');
-  await row.click();
+  const invite = row(page, "invite");
+  await invite.click();
   await page.keyboard.press("Control+Alt+k");
-  await page.getByLabel("Place in", { exact: true }).selectOption("destination");
+  await page.getByLabel("Place in", { exact: true }).selectOption(realId(page, "destination"));
   await page.getByRole("button", { name: "Create instance", exact: true }).click();
   const read = async (id: string) => (await tool(page, "read_layers", { id })).layer;
   const [instance] = (await read("destination")).children;
   const [event, date] = instance.children;
-  expect(instance.instanceOf).toBe("invite");
+  expect(instance.instanceOf).toBe(realId(page, "invite"));
   const choose = page.getByRole("combobox", { name: "Layer", exact: true });
   await choose.selectOption(event.id);
   const content = page.getByRole("textbox", { name: "Text content", exact: true });
@@ -34,7 +34,7 @@ test("creates a linked group, overrides text, fill and visibility, follows the m
   await page.getByRole("checkbox", { name: "Visible", exact: true }).uncheck();
   await expect(layer(page, date.id)).toBeHidden();
   await page.getByRole("button", { name: "Go to master component" }).click();
-  await expect(row).toHaveAttribute("aria-selected", "true");
+  await expect(invite).toHaveAttribute("aria-selected", "true");
   await tool(page, "patch_layers", { ops: [
     { op: "update_text", nodeId: "event", text: "Buy ticket" },
     { op: "update_style", nodeId: "event", styles: { background: "#112233", padding: 12 } },

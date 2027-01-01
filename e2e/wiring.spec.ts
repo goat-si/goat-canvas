@@ -1,4 +1,4 @@
-import { box, expect, find, layer, open, saved, test, tool } from "./support.ts";
+import { box, expect, find, layer, open, realId, saved, test, tool } from "./support.ts";
 
 for (const input of ["inline", "inspector"]) {
   for (const change of ["edit", "delete"]) {
@@ -134,7 +134,7 @@ test("deep selection and free placement keep SVG paths inside the drawing", asyn
   } }] });
   const shape = layer(page, "shape");
   await shape.click({ modifiers: ["ControlOrMeta"] });
-  expect((await tool(page, "read_selection")).selection[0]?.id).toBe("drawing");
+  expect((await tool(page, "read_selection")).selection[0]?.id).toBe(realId(page, "drawing"));
   const place = page.getByRole("group", { name: "Place" });
   await place.getByRole("button", { name: "In line" }).click();
   await place.getByRole("button", { name: "Free" }).click();

@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { box, drag, expect, frame, layer, open, saved, stylesOf, test, tool } from "./support.ts";
+import { box, drag, expect, frame, layer, open, row, saved, stylesOf, test, tool } from "./support.ts";
 
 const id = "spacing-stack";
 const stack = (page: Page) => layer(page, id);
@@ -28,7 +28,7 @@ async function selectStack(page: Page, wrap = false) {
     })),
   } }] });
   await page.getByRole("searchbox", { name: "Search layers" }).fill("Spacing stack");
-  await page.locator(`[data-row="${id}"]`).click();
+  await row(page, id).click();
   await page.keyboard.press("Shift+2");
   await expect.poll(async () => (await box(stack(page))).width).toBeCloseTo(600, 0);
   await saved(page);

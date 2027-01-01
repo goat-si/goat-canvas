@@ -1,13 +1,14 @@
 import { type Clash, findClash } from "../core/clash.ts";
 import { addComment, MAX_MESSAGES, replyToComment, resolveComment } from "../core/comments.ts";
 import { createId } from "../core/ids.ts";
-import { COMMENT_PREFIX, FRAME_PREFIX } from "../core/records.ts";
-import { frameOf, losesPlace } from "../core/tree.ts";
+import { COMMENT_PREFIX, FRAME_PREFIX, INDEX_KEY } from "../core/records.ts";
+import { frameOf, losesPlace, rootIdOf } from "../core/tree.ts";
 import type { CanvasDoc } from "../core/types.ts";
 import { type McpHost, ToolError } from "../mcp/engine.ts";
 import type { Editor } from "../state/editor.ts";
+import type { AgentWrite, Outcome } from "../storage/agentWrite.ts";
+import { Tangled } from "../storage/order.ts";
 import type { DocSync } from "../storage/sync.ts";
-import { StoreError } from "../storage/transaction.ts";
 
 /** Answers that can mean that someone else was faster: the layer is gone, cannot hold layers any more, or the ID is taken. */
 const OVERTAKEN = new Set(["not_found", "invalid_target", "id_in_use"]);
@@ -17,8 +18,6 @@ const REASONS: Readonly<Record<string, string>> = {
   quota_exceeded: "The storage is full",
   disk_space_low: "The disk is almost full",
   rate_limited: "There were too many saves in the last minute",
-  not_complete: "Unsaved work of the person has to be saved first",
-  typing: "A person is typing in this artboard, and someone else has just rearranged it",
 };
 
 /** What a tool has made of a document. Nobody else sees it before it is stored. */
@@ -27,8 +26,7 @@ interface Draft {
   doc: CanvasDoc;
   label: string;
   changed: readonly string[];
-  keys: readonly string[];
-  ids: readonly string[];
+  uses: readonly string[];
 }
 
 /** The revisions, as they are in `now`, of the artboards in which `after` differs from `before`. null for one that is gone. */
@@ -39,8 +37,8 @@ function revisions(now: CanvasDoc, before: CanvasDoc, after: CanvasDoc): Record<
 }
 
 /**
- * The open app as the tools see it. A tool that changes something works on a draft of the newest document. The draft becomes
- * the document once the shared storage holds it, and only then the caller hears that it was applied.
+ * The open app as the tools see it. A tool that changes something works on a draft of the newest stored document. The draft is stored
+ * artboard by artboard, and the caller hears what has become of each.
  */
 export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["screenshot"]): McpHost {
   const outside = (): never => {
@@ -55,7 +53,7 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
   const open = (doc: CanvasDoc, made: Map<string, string>, pin: NonNullable<McpHost["pin"]>): Draft => {
     const counts = new Map<number, number>();
     const draft: Draft = {
-      doc, label: "Agent edit", changed: [], keys: [], ids: [],
+      doc, label: "Agent edit", changed: [], uses: [],
       host: {
         ...live,
         getDoc: () => draft.doc,
@@ -69,24 +67,59 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
           return id;
         },
         commit(result, label, uses) {
-          Object.assign(draft, { doc: result.doc, label, changed: result.changed.length > 0 ? result.changed : result.frames, keys: uses.frames.map((id) => FRAME_PREFIX + id), ids: uses.ids });
+          Object.assign(draft, { doc: result.doc, label, changed: result.changed.length > 0 ? result.changed : result.frames, uses: uses.map((id) => FRAME_PREFIX + id) });
         },
         comment(anchor, author, body) {
           const { doc: next, comment } = addComment(draft.doc, anchor, author, body);
-          Object.assign(draft, { doc: next, keys: comment.frameId ? [FRAME_PREFIX + comment.frameId] : [] });
+          Object.assign(draft, { doc: next, uses: comment.frameId ? [FRAME_PREFIX + comment.frameId] : [] });
           return comment;
         },
         reply(id, author, body) {
           if (draft.doc.comments[id]!.messages.length >= MAX_MESSAGES) throw new ToolError("thread_full", `The thread has ${MAX_MESSAGES} messages. Start a new one. Nothing was applied`, { commentId: id });
-          Object.assign(draft, { doc: replyToComment(draft.doc, id, author, body), keys: [COMMENT_PREFIX + id] });
+          Object.assign(draft, { doc: replyToComment(draft.doc, id, author, body), uses: [COMMENT_PREFIX + id] });
         },
         resolve(id, resolved) {
-          Object.assign(draft, { doc: resolveComment(draft.doc, id, resolved), keys: [COMMENT_PREFIX + id] });
+          Object.assign(draft, { doc: resolveComment(draft.doc, id, resolved), uses: [COMMENT_PREFIX + id] });
         },
       },
     };
     return draft;
   };
+
+  const nameOf = (docs: readonly CanvasDoc[], id: string) => `"${docs.find((doc) => doc.nodes[id])?.nodes[id]!.name ?? id}"`;
+
+  /** Says what has become of a change that is not stored as a whole. */
+  function explainOutcome(run: AgentWrite<unknown>, [before, after]: readonly [CanvasDoc, CanvasDoc]): ToolError {
+    const now = editor.state.doc;
+    const keys = (outcome: Outcome) => [...run.outcomes].filter(([, item]) => item === outcome).map(([key]) => key);
+    const frames = [...run.outcomes].filter(([key]) => key.startsWith(FRAME_PREFIX)).map(([key, outcome]) => [key.slice(FRAME_PREFIX.length), outcome] as const);
+    const list = (outcome: Outcome) => keys(outcome).map((key) => (key === INDEX_KEY ? "the page list" : key.startsWith(COMMENT_PREFIX) ? "the comment" : nameOf([after, before, now], key.slice(FRAME_PREFIX.length)))).join(", ");
+    const made = Object.keys(after.nodes).filter((id) => !before.nodes[id]);
+    const arrived = new Set(keys("stored").map((key) => key.slice(FRAME_PREFIX.length)));
+    const { ids } = (run.change?.value ?? {}) as { ids?: unknown };
+    const pageList = run.outcomes.get(INDEX_KEY);
+    const details = {
+      ...(frames.length > 0 ? { artboards: Object.fromEntries(frames) } : {}), ...(pageList ? { pageList } : {}),
+      currentRev: { ...revisions(now, before, after), ...Object.fromEntries(frames.map(([id]) => [id, now.frames[id]?.rev ?? null])) },
+      createdIds: made.filter((id) => arrived.has(rootIdOf(after, id) ?? "") && !made.includes(after.nodes[id]!.parentId ?? "")).slice(0, 50), ...(ids ? { ids } : {}),
+    };
+    const reason = run.code ?? "busy";
+    const why = `${REASONS[reason] ?? (reason === "busy" ? "The storage is busy with earlier changes" : "The storage does not answer")}`;
+    const [stored, conflict, unknown, refused, rest] = (["stored", "conflict", "unknown", "refused", "not_tried"] as const).map(list) as [string, string, string, string, string];
+    const placeOnly = pageList !== undefined && pageList !== "stored" && frames.length > 0 && frames.every(([, outcome]) => outcome === "stored");
+    const parts = [
+      ...(stored ? [`Saved: ${stored}`] : []),
+      ...(conflict ? [`Someone else has changed ${conflict} at the same time, and nothing of your change is in there. Read that again, then patch it`] : []),
+      ...(unknown ? [`The storage has not confirmed ${unknown} yet, and it may still be saved. Find out by reading it once more with ${frames.length > 0 ? "read_layers or list_frames" : "comments"}: if your change is there, it was saved. Do not send it again before that`] : []),
+      ...(refused ? [`Not saved: ${refused}. ${why}`] : []),
+      ...(placeOnly ? ["The artboards are saved, only their place in the page is not. Do not insert them again. Move them if the place matters"]
+        : rest ? [`Not tried: ${rest}. You can send exactly the operations for these again`] : []),
+    ];
+    if (unknown) return new ToolError("unconfirmed", parts.join(". "), details);
+    if (stored) return new ToolError("partly_saved", `Only a part of the change was saved, and it stays. ${parts.join(". ")}`, details);
+    if (conflict) return new ToolError("conflict", "Others kept changing the same artboard while this was being saved. Read it again, then patch. Nothing was applied", details);
+    return new ToolError("not_saved", `${why}. Nothing was applied. Try again in a moment`, { ...details, reason });
+  }
 
   async function store<T>(work: (on?: McpHost) => Promise<T>, guarded: boolean): Promise<T> {
     // What the caller can have read before this call, with and without the person's unsaved edits.
@@ -95,6 +128,8 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
     let made: readonly [before: CanvasDoc, after: CanvasDoc] = [shown, shown];
     const newIds = new Map<string, string>();
     const pin: NonNullable<McpHost["pin"]> = {};
+    // What the person does from here on comes on top of the agent's change, and is undone before it.
+    let steps = -1;
 
     const conflict = (now: CanvasDoc, { id, name, fields }: Clash) => new ToolError("conflict", fields[0] === "deleted"
       ? `"${name}" was changed or deleted by someone else at the same time. Read it again, then patch. Nothing was applied`
@@ -124,44 +159,32 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
     };
 
     try {
-      return await sync.transact(async (doc, isStored) => {
-        // The revisions were right when the change was stored. What the person has done since does not count.
-        pin.passed = isStored;
+      const run = await sync.transact(async (doc) => {
+        if (steps < 0) steps = editor.state.history.past.length;
         const draft = open(doc, newIds, pin);
         const value = await work(draft.host).catch(async (error) => Promise.reject(await explain(error, doc)));
         made = [doc, draft.doc];
-        // A caller who has named the right revision has seen everything that is stored, but the storage can have refused an edit of the person.
-        const clash = findClash([guarded ? sync.storedDoc() : stored, doc], made);
+        // A caller who has named the right revision has seen everything that is stored. Nobody has seen what the person has not stored yet.
+        const clash = (guarded ? null : findClash([stored, doc], made)) ?? findClash([sync.storedDoc(), editor.state.doc], made);
         const problem = clash ? conflict(doc, clash) : typed(doc);
         if (problem) throw problem;
-        return {
-          value, label: draft.label, doc: draft.doc, keys: draft.keys, ids: draft.ids, fixed: guarded ? draft.keys.map((key) => key.slice(FRAME_PREFIX.length)) : [],
-          objection(span) {
-            const late = findClash(span, [doc, draft.doc]);
-            return late ? conflict(span[1], late) : typed(span[1]);
-          },
-          publish: (next, step) => editor.land(next, step, draft.changed),
-        };
+        return { value, label: draft.label, doc: draft.doc, uses: draft.uses, changed: draft.changed, publish: (step, changed) => editor.land(step, steps, changed) };
       });
+      if (!run.isWhole || !run.change) throw explainOutcome(run, made);
+      const artboards = Object.fromEntries([...run.outcomes].filter(([key]) => key.startsWith(FRAME_PREFIX)).map(([key, outcome]) => [key.slice(FRAME_PREFIX.length), outcome]));
+      if (Object.keys(artboards).length === 0) return run.change.value;
+      const { frames } = run.change.doc;
+      const rev = Object.fromEntries(Object.keys(artboards).filter((id) => frames[id]).map((id) => [id, frames[id]!.rev]));
+      return { ...run.change.value, rev, artboards };
     } catch (error) {
-      if (!(error instanceof StoreError)) throw error;
-      const [before, after] = made;
-      const currentRev = revisions(editor.state.doc, before, after);
-      const reason = error.code ?? error.problem;
-      switch (error.problem) {
-        case "unconfirmed":
-          throw new ToolError("unconfirmed", "The storage has not confirmed the change yet. It may still be saved. Read the artboard before you send the change again", {
-            artboards: Object.keys(after.frames).filter((id) => after.frames[id] !== before.frames[id]), newIds: Object.keys({ ...after.nodes, ...after.comments }).filter((id) => !before.nodes[id] && !before.comments[id]).slice(0, 20),
-          });
-        case "contended":
-          throw new ToolError("conflict", "Others kept changing the same artboard while this was being saved. Read it again, then patch. Nothing was applied", { currentRev });
-        case "overtaken":
-          throw new ToolError("conflict", "Someone else has changed the same artboards while this was being saved. Read them again, then patch. Nothing was applied", { currentRev: { ...currentRev, ...error.revs } });
-        case "partly":
-          throw new ToolError("partly_saved", "Someone else changed the same artboards at the same moment, so only a part of the change was saved. Read them again before you go on", { saved: error.keys.map((key) => key.slice(key.lastIndexOf("/") + 1)), currentRev });
-        default:
-          throw new ToolError("not_saved", `${REASONS[reason] ?? (error.problem === "busy" ? "The storage is busy with earlier changes" : "The storage does not answer")}. Nothing was applied. Try again in a moment`, { reason });
+      if (error instanceof Tangled) {
+        const names = error.frames.map((id) => nameOf([editor.state.doc], id)).join(", ");
+        throw new ToolError("split_needed", `These artboards need each other: ${names}. Each artboard is saved on its own, and in between the document would not fit together. Nothing was applied. ${error.advice}`, { artboards: error.frames });
       }
+      if (!(error instanceof ToolError) || !error.details?.currentRev) throw error;
+      // The caller reads the screen next, so these are the revisions that count. Only where a person is typing the screen is behind.
+      const currentRev = Object.fromEntries(Object.entries(error.details.currentRev).map(([id, rev]) => [id, sync.isBehind(id) ? rev : editor.state.doc.frames[id]?.rev ?? null]));
+      throw new ToolError(error.code, error.message, { ...error.details, currentRev });
     }
   }
 

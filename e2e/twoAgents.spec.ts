@@ -8,11 +8,15 @@ const both = (pair: Pair, one: readonly unknown[], two: readonly unknown[]) => {
   const at = Date.now() + 40;
   return Promise.all([one, two].map((ops, side) => pair.call(side, "patch_layers", { ops }, at)));
 };
-const layers = async (pair: Pair, frameId = HERO): Promise<Map<string, any>> => new Map(((await pair.stored(`canvas/frame/${frameId}`))?.nodes ?? []).map((node: any) => [node.id, node]));
+/** What an ID was before Canvas gave it an ending. */
+const chosen = (id: string) => id.replace(/-[0-9a-z]{12}$/, "");
+/** The stored layers of an artboard by the IDs that the agents have chosen. */
+const layers = async (pair: Pair, frameId = HERO): Promise<Map<string, any>> => new Map(((await pair.stored(`canvas/frame/${frameId}`))?.nodes ?? []).map((node: any) => [chosen(node.id), node]));
+const layer = (pair: Pair, view: Pair["views"][number], id: string) => view.locator(`[data-layer-id="${pair.ids.of(id)}"]`);
 const said = (answers: readonly Answer[]) => JSON.stringify(answers.map(({ ok, code, message }) => ({ ok, code, message })));
 /** Every window shows the same layers in the artboard as the storage has. */
 const agree = (pair: Pair, frameId = HERO) => expect(async () => {
-  const stored = [...(await layers(pair, frameId)).keys()].sort();
+  const stored = [...(await layers(pair, frameId)).values()].map(({ id }) => id).sort();
   for (const view of pair.views) expect(await view.locator(`[data-frame-id="${frameId}"] [data-layer-id]`).evaluateAll((items) => items.map((item) => item.getAttribute("data-layer-id")).sort())).toEqual(stored);
 }).toPass();
 const noCopies = async (pair: Pair) => {
@@ -48,7 +52,7 @@ for (const place of ["embedded", "standalone"] as const) {
       test("edits of the same layer: different fields both stay, and the same field has one winner who is told so", async ({ page, context }) => {
         const pair = await open({ page, context });
         expect(await pair.call(0, "patch_layers", { ops: [{ op: "insert", parentId: HERO, node: { id: "shared", tag: "p", name: "Shared", text: "Start" } }] })).toMatchObject({ ok: true });
-        await expect(pair.views[1]!.locator('[data-layer-id="shared"]')).toHaveText("Start");
+        await expect(layer(pair, pair.views[1]!, "shared")).toHaveText("Start");
         let oneAfterTheOther = 0;
         for (let round = 0; round < ROUNDS; round += 1) {
           const color = `#0000${10 + round}`;
@@ -67,7 +71,7 @@ for (const place of ["embedded", "standalone"] as const) {
             else expect(answer).toMatchObject({ code: "conflict", message: expect.stringContaining("currentRev") });
           }
           expect(same.some((answer) => answer.ok), said(same)).toBe(true);
-          for (const view of pair.views) await expect(view.locator('[data-layer-id="shared"]')).toHaveText(text);
+          for (const view of pair.views) await expect(layer(pair, view, "shared")).toHaveText(text);
         }
         expect(oneAfterTheOther).toBeLessThan(ROUNDS / 2);
         await noCopies(pair);
@@ -93,11 +97,25 @@ for (const place of ["embedded", "standalone"] as const) {
           const answers = await both(pair, ops("one"), ops("two"));
           const [hero, pricing] = [await layers(pair), await layers(pair, "demo-pricing")];
           expect(answers.map((answer) => answer.ok), said(answers)).toEqual([true, true]);
+          for (const { value } of answers) expect(value.artboards).toEqual({ [HERO]: "stored", "demo-pricing": "stored" });
           for (const who of ["one", "two"]) expect([hero.has(`${who}-a-${round}`), pricing.has(`${who}-b-${round}`)], who).toEqual([true, true]);
         }
         for (const frameId of [HERO, "demo-pricing"]) await agree(pair, frameId);
         await noCopies(pair);
-        await expect.poll(() => pair.keys("lock/")).toEqual([]);
+      });
+
+      test("the same ID, chosen by both at the same moment for different artboards, gives two layers", async ({ page, context }) => {
+        const pair = await open({ page, context });
+        for (let round = 0; round < ROUNDS; round += 1) {
+          const answers = await both(pair, [box(`same-${round}`)], [box(`same-${round}`, "demo-pricing")]);
+          expect(answers.map((answer) => answer.ok), said(answers)).toEqual([true, true]);
+          const ids = answers.map(({ value }) => value.ids[`same-${round}`]);
+          expect(new Set(ids).size).toBe(2);
+          for (const id of ids) expect(chosen(id)).toBe(`same-${round}`);
+          expect([(await layers(pair)).get(`same-${round}`)?.id, (await layers(pair, "demo-pricing")).get(`same-${round}`)?.id]).toEqual(ids);
+        }
+        for (const frameId of [HERO, "demo-pricing"]) await agree(pair, frameId);
+        await noCopies(pair);
       });
 
       test("an insert against the delete of its parent: one of them happens, and the other agent hears of the conflict", async ({ page, context }) => {
@@ -106,7 +124,7 @@ for (const place of ["embedded", "standalone"] as const) {
         for (let round = 0; round < ROUNDS; round += 1) {
           const [parent, child] = [`parent-${round}`, `child-${round}`];
           expect(await pair.call(round % 2, "patch_layers", { ops: [box(parent)] })).toMatchObject({ ok: true });
-          for (const view of pair.views) await expect(view.locator(`[data-layer-id="${parent}"]`)).toHaveCount(1);
+          for (const view of pair.views) await expect(layer(pair, view, parent)).toHaveCount(1);
           const [insert, remove] = await both(pair, [box(child, parent)], [{ op: "delete", nodeId: parent }]) as [Answer, Answer];
           const stored = await layers(pair);
           // The delete started when its window already showed the new layer.
@@ -166,9 +184,9 @@ for (const place of ["embedded", "standalone"] as const) {
       await pair.slow(speed === "slow" ? { min: 100, max: 400 } : { min: 5, max: 30 });
       expect(await pair.call(1, "patch_layers", { ops: [{ op: "insert", parentId: HERO, index: 0, node: { id: "note-row", tag: "div", name: "Row", children: [{ id: "note", tag: "p", name: "Note", text: "Start", styles: { width: 400, height: 40 } }] } }] })).toMatchObject({ ok: true });
       const [mine, other] = pair.views as [Pair["views"][number], Pair["views"][number]];
-      await expect(mine.locator('[data-layer-id="note"]')).toHaveText("Start");
-      await expect(other.locator('[data-layer-id="note"]')).toHaveText("Start");
-      return { pair, mine, other, note: mine.locator('[data-layer-id="note"]') };
+      await expect(layer(pair, mine, "note")).toHaveText("Start");
+      await expect(layer(pair, other, "note")).toHaveText("Start");
+      return { pair, mine, other, note: layer(pair, mine, "note") };
     };
     const text = (value: string, nodeId = "note") => ({ op: "update_text", nodeId, text: value });
     const agent = async (pair: Pair, ...ops: unknown[]) => {
@@ -195,12 +213,12 @@ for (const place of ["embedded", "standalone"] as const) {
           await note.fill(`Person ${round}`);
           // Every second time the words are finished at the same moment as the agent's change is saved.
           const answer = round % 2 ? agent(pair, text(`Agent ${round}`)) : Promise.resolve(await agent(pair, text(`Agent ${round}`)));
-          if (round % 2 === 0) await expect(other.locator('[data-layer-id="note"]')).toHaveText(`Agent ${round}`);
+          if (round % 2 === 0) await expect(layer(pair, other, "note")).toHaveText(`Agent ${round}`);
           await expect(note).toHaveText(`Person ${round}`);
           await expect(note).toHaveAttribute("data-goat-editing", "");
           await note.press("Enter");
           const { value } = await answer;
-          for (const view of pair.views) await expect(view.locator('[data-layer-id="note"]')).toHaveText(`Person ${round}`);
+          for (const view of pair.views) await expect(layer(pair, view, "note")).toHaveText(`Person ${round}`);
           await expect.poll(async () => (await layers(pair)).get("note").text).toBe(`Person ${round}`);
           const late = await pair.call(1, "patch_layers", { ops: [text("Too late")], expectedRev: value.rev[HERO] });
           expect(late).toMatchObject({ ok: false, code: "conflict", message: expect.stringContaining("currentRev") });
@@ -234,9 +252,9 @@ for (const place of ["embedded", "standalone"] as const) {
         await agent(pair, text("Agent"), { op: "update_style", nodeId: "note", styles: { color: "#ff0000" } }, { op: "toggle", nodeId: "note", locked: true });
         await agent(pair, { op: "insert", parentId: "note-row", index: 0, node: { id: "before", tag: "p", text: "Before" } }, { op: "insert", parentId: "note-row", node: { id: "after", tag: "p", text: "After" } });
         await agent(pair, { op: "move", nodeId: "after", parentId: "note-row", index: 0 }, { op: "move", nodeId: "before", parentId: "note-row" }, { op: "move", nodeId: "note-row", parentId: HERO });
-        await expect(mine.locator('[data-layer-id="note-row"] > *').first()).toHaveAttribute("data-layer-id", "after");
-        await expect(mine.locator('[data-layer-id="note-row"] > *').last()).toHaveAttribute("data-layer-id", "before");
-        await expect(mine.locator(`[data-layer-id="${HERO}"] > *`).last()).toHaveAttribute("data-layer-id", "note-row");
+        await expect(mine.locator(`[data-layer-id="${pair.ids.of("note-row")}"] > *`).first()).toHaveAttribute("data-layer-id", pair.ids.of("after"));
+        await expect(mine.locator(`[data-layer-id="${pair.ids.of("note-row")}"] > *`).last()).toHaveAttribute("data-layer-id", pair.ids.of("before"));
+        await expect(mine.locator(`[data-layer-id="${HERO}"] > *`).last()).toHaveAttribute("data-layer-id", pair.ids.of("note-row"));
         await expect(note).toHaveCSS("color", "rgb(255, 0, 0)");
         // And what would take its place away waits.
         await agent(pair, { op: "move", nodeId: "note-row", parentId: "demo-pricing" });
@@ -248,7 +266,7 @@ for (const place of ["embedded", "standalone"] as const) {
         else await expect(field).toHaveValue("Some things of mine");
         await (input === "inline" ? field.press("Enter") : field.press("Tab"));
         await expect.poll(async () => (await layers(pair, "demo-pricing")).get("note")).toMatchObject({ text: "Some things of mine", locked: true });
-        for (const view of pair.views) await expect(view.locator('[data-frame-id="demo-pricing"] [data-layer-id="note"]')).toHaveText("Some things of mine");
+        for (const view of pair.views) await expect(view.locator('[data-frame-id="demo-pricing"]').locator(`[data-layer-id="${pair.ids.of("note")}"]`)).toHaveText("Some things of mine");
         await noCopies(pair);
       });
     }
@@ -265,7 +283,7 @@ for (const place of ["embedded", "standalone"] as const) {
       const input = await target.context().newCDPSession(target);
       await input.send("Input.imeSetComposition", { text: "한그", selectionStart: 2, selectionEnd: 2 });
       await agent(pair, text("Agent"), { op: "update_style", nodeId: "note", styles: { color: "#ff0000" } }, { op: "insert", parentId: "note-row", index: 0, node: { id: "before", tag: "p", text: "Before" } });
-      await expect(mine.locator('[data-layer-id="before"]')).toHaveText("Before");
+      await expect(layer(pair, mine, "before")).toHaveText("Before");
       await expect(note).toHaveCSS("color", "rgb(255, 0, 0)");
       await agent(pair, { op: "delete", nodeId: "before" }, { op: "move", nodeId: "note", parentId: HERO });
       await page.waitForTimeout(500);
@@ -284,7 +302,7 @@ for (const place of ["embedded", "standalone"] as const) {
         await note.dblclick();
         await note.fill("Half a wo");
         await agent(pair, { op: "delete", nodeId: what === "layer" ? "note" : HERO });
-        await expect(other.locator('[data-layer-id="note"]')).toHaveCount(0);
+        await expect(layer(pair, other, "note")).toHaveCount(0);
         await page.waitForTimeout(500);
         await expect(note).toHaveAttribute("data-goat-editing", "");
         await note.press("End");
@@ -295,7 +313,7 @@ for (const place of ["embedded", "standalone"] as const) {
         await expect(note).toHaveCount(0);
         const copies = await pair.keys("conflict/");
         expect(copies).toHaveLength(1);
-        expect((await pair.stored(copies[0]!)).nodes.find((node: any) => node.id === "note").text).toBe("Half a word");
+        expect((await pair.stored(copies[0]!)).nodes.find((node: any) => chosen(node.id) === "note").text).toBe("Half a word");
         await expect(other.getByTestId("conflict")).toHaveCount(0);
         await mine.getByRole("button", { name: "Put mine next to it" }).click();
         for (const view of pair.views) await expect(view.getByText("Half a word")).toHaveCount(1);
@@ -324,59 +342,93 @@ for (const place of ["embedded", "standalone"] as const) {
 }
 
 for (const place of ["embedded", "standalone"] as const) {
-  test(`an agent's window that closes in the middle of a change leaves all of it or nothing, and the person's edit stays, ${place}`, async ({ page, context }) => {
-    test.setTimeout(150_000);
-    const pair = place === "embedded" ? await embeddedPair(page) : await standalonePair(context);
-    const color = async (frameId: string, id: string) => (await layers(pair, frameId)).get(id)?.styles.color;
-    const words = (await pair.call(0, "find_layers", { frameId: "demo-pricing", query: "", tag: "button" })).value.layers[0] as { id: string };
-    await pair.slow({ min: 150, max: 150 });
-    const ops = [HERO, "demo-pricing"].map((nodeId) => ({ op: "update_style", nodeId, styles: { color: "#123456" } }));
-    const before = await Promise.all([color(HERO, HERO), color("demo-pricing", "demo-pricing")]);
-    void pair.call(0, "patch_layers", { ops: [...ops, box("left-over"), box("left-over-2", "demo-pricing")] }).catch(() => undefined);
-    const half = async () => [(await layers(pair)).has("left-over"), (await layers(pair, "demo-pricing")).has("left-over-2")];
-    await expect.poll(async () => (await half()).includes(true), { intervals: [10] }).toBe(true);
-    await pair.close(0);
-    await pair.slow({ min: 0, max: 4 });
-    // The other window belongs to a person. They edit the same artboard at once, and need not wait.
-    const view = pair.views[1]!;
-    const target = view.locator(`[data-layer-id="${words.id}"]`);
-    await target.dblclick();
-    await target.fill("Typed meanwhile");
-    await target.dispatchEvent("keydown", { key: "Enter" });
-    await expect.poll(async () => (await layers(pair, "demo-pricing")).get(words.id).text, { timeout: 4000 }).toBe("Typed meanwhile");
-    expect(await pair.keys("lock/")).toHaveLength(1);
-    await expect.poll(() => pair.keys("lock/"), { timeout: 20_000 }).toEqual([]);
-    const after = await Promise.all([color(HERO, HERO), color("demo-pricing", "demo-pricing")]);
-    expect([JSON.stringify([...before, false, false]), JSON.stringify(["#123456", "#123456", true, true])]).toContain(JSON.stringify([...after, ...(await half())]));
-    expect((await layers(pair, "demo-pricing")).get(words.id).text).toBe("Typed meanwhile");
-    await expect(target).toHaveText("Typed meanwhile");
-    expect(await pair.call(1, "patch_layers", { ops: [box("next"), box("next-2", "demo-pricing")] })).toMatchObject({ ok: true });
-    expect(await pair.keys("conflict/")).toEqual([]);
-    await expect(view.getByTestId("save-status")).toHaveText("Saved");
+  test.describe(`an agent's window that closes in the middle of a change, ${place}`, () => {
+    test.setTimeout(90_000);
+    const open = async ({ page, context }: { page: import("@playwright/test").Page; context: import("@playwright/test").BrowserContext }) => {
+      const pair = place === "embedded" ? await embeddedPair(page) : await standalonePair(context);
+      await pair.slow({ min: 150, max: 150 });
+      return pair;
+    };
+    /** In a plain browser a tab that closes right after its write has no time to tell the others. They hear of it when they load again. */
+    const retell = async (view: Pair["views"][number]) => void (place === "standalone" && await (view as import("@playwright/test").Page).reload());
+
+    test("leaves each artboard as a whole or not at all, and the person's edit stays", async ({ page, context }) => {
+      const pair = await open({ page, context });
+      const words = (await pair.call(0, "find_layers", { frameId: "demo-pricing", query: "", tag: "button" })).value.layers[0] as { id: string };
+      const ops = [HERO, "demo-pricing"].map((nodeId) => ({ op: "update_style", nodeId, styles: { color: "#123456" } }));
+      void pair.call(0, "patch_layers", { ops: [...ops, box("left-over"), box("left-over-2", "demo-pricing")] }).catch(() => undefined);
+      /** What is stored of the change in each artboard: the colour and the new layer. */
+      const parts = async () => {
+        const [hero, pricing] = [await layers(pair), await layers(pair, "demo-pricing")];
+        return [[hero.get(HERO).styles.color === "#123456", hero.has("left-over")], [pricing.get("demo-pricing").styles.color === "#123456", pricing.has("left-over-2")]];
+      };
+      await expect.poll(async () => (await parts()).flat().includes(true), { intervals: [10] }).toBe(true);
+      await pair.close(0);
+      await pair.slow({ min: 0, max: 4 });
+      // The other window belongs to a person. They edit the same artboard at once, and need not wait.
+      const view = pair.views[1]!;
+      const target = view.locator(`[data-layer-id="${words.id}"]`);
+      await target.dblclick();
+      await target.fill("Typed meanwhile");
+      await target.dispatchEvent("keydown", { key: "Enter" });
+      await expect.poll(async () => (await layers(pair, "demo-pricing")).get(words.id).text, { timeout: 4000 }).toBe("Typed meanwhile");
+      const after = await parts();
+      for (const [color, added] of after) expect(color, JSON.stringify(after)).toBe(added);
+      // Nothing is taken back later.
+      await page.waitForTimeout(7000);
+      expect(await parts()).toEqual(after);
+      await retell(view);
+      await expect(target).toHaveText("Typed meanwhile");
+      await agree(Object.assign({ ...pair }, { views: [view] }));
+      expect(await pair.call(1, "patch_layers", { ops: [box("next"), box("next-2", "demo-pricing")] })).toMatchObject({ ok: true });
+      expect(await pair.keys("conflict/")).toEqual([]);
+      expect(await pair.keys("lock/")).toEqual([]);
+      await expect(view.getByTestId("save-status")).toHaveText("Saved");
+    });
+
+    test("shows a layer once that was on its way to another artboard", async ({ page, context }) => {
+      const pair = await open({ page, context });
+      const { id } = (await pair.call(0, "find_layers", { frameId: "demo-pricing", query: "", tag: "button" })).value.layers[0] as { id: string };
+      const homes = async () => [(await layers(pair)).has(id), (await layers(pair, "demo-pricing")).has(id)];
+      void pair.call(0, "patch_layers", { ops: [{ op: "move", nodeId: id, parentId: HERO }] }).catch(() => undefined);
+      await expect.poll(async () => (await homes())[0], { intervals: [10] }).toBe(true);
+      await pair.close(0);
+      await pair.slow({ min: 0, max: 4 });
+      const view = pair.views[1]!;
+      // The second write may have left the window already. At no time is the layer in neither artboard.
+      expect((await homes())[0]).toBe(true);
+      await retell(view);
+      await expect(view.locator(`[data-frame-id="${HERO}"] [data-layer-id="${id}"]`)).toHaveCount(1);
+      await expect(view.locator(`[data-layer-id="${id}"]`)).toHaveCount(1);
+      // Whoever stores the old artboard next takes the layer out of it.
+      expect(await pair.call(1, "patch_layers", { ops: [box("next", "demo-pricing")] })).toMatchObject({ ok: true });
+      await expect.poll(homes).toEqual([true, false]);
+      expect(await pair.keys("conflict/")).toEqual([]);
+    });
   });
 }
 
 test("a save that takes too long is answered as not confirmed within GOAT's limit, and arrives once", async ({ page }) => {
   test.setTimeout(90_000);
   const pair = await embeddedPair(page);
-  const patch = async (id: string) => {
+  const patch = async (...ops: readonly unknown[]) => {
     const start = Date.now();
-    const answer = await pair.call(0, "patch_layers", { ops: [box(id)] });
+    const answer = await pair.call(0, "patch_layers", { ops });
     expect(Date.now() - start).toBeLessThan(12_000);
     return answer;
   };
-  // The first look at the storage takes 8 seconds. Then the change is sent.
-  await pair.slow({ min: 4000, max: 4000 });
-  expect(await patch("late")).toMatchObject({ ok: false, code: "unconfirmed" });
+  // The change is stored after 5.5 seconds, but the answer takes 11.
+  await pair.slow({ min: 5500, max: 5500 });
+  expect(await patch(box("late"))).toMatchObject({ ok: false, code: "unconfirmed" });
   await pair.slow({ min: 0, max: 4 });
-  for (const view of pair.views) await expect(view.locator('[data-layer-id="late"]')).toHaveCount(1, { timeout: 15_000 });
+  for (const view of pair.views) await expect(view.locator('[data-layer-id^="late-"]')).toHaveCount(1, { timeout: 15_000 });
   expect((await layers(pair)).has("late")).toBe(true);
-  // Here the time is over before anything was sent. So nothing may arrive later either.
+  // A change of two artboards looks at both first. Here the time is over before anything was sent, so nothing may arrive later either.
   await pair.slow({ min: 6000, max: 6000 });
-  expect(await patch("never")).toMatchObject({ ok: false, code: "not_saved" });
+  expect(await patch(box("never"), box("never-2", "demo-pricing"))).toMatchObject({ ok: false, code: "not_saved" });
   await pair.slow({ min: 0, max: 4 });
   await page.waitForTimeout(8000);
-  expect((await layers(pair)).has("never")).toBe(false);
+  expect([(await layers(pair)).has("never"), (await layers(pair, "demo-pricing")).has("never-2")]).toEqual([false, false]);
   expect(await pair.call(0, "patch_layers", { ops: [box("after")] })).toMatchObject({ ok: true });
   await noCopies(pair);
 });

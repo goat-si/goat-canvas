@@ -57,7 +57,7 @@ export function findClash(theirs: Span, ours: Span): Clash | null {
     if (!next) {
       if (now && (!old || edits(old, now).length > 0 || movedItems(old.children, now.children).length > 0)) return clash(id, ["deleted"]);
     } else if (!was) {
-      if (now) return clash(id, ["id"]);
+      if (now && !old) return clash(id, ["id"]);
     } else if (removed(theirs, id)) {
       if (edits(was, next).length > 0) return clash(id, ["deleted"]);
     } else if (old && now) {

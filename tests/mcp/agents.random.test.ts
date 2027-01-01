@@ -45,9 +45,6 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
   });
   const cells = new MemoryCells();
   const views: View[] = [];
-  cells.listeners.add(({ key, op }) => {
-    if (op === "set" && key.startsWith("conflict/")) views.push(viewOfCopy(cells.cells.get(key)!.value!));
-  });
   let rough = false;
   const unreliable = (storage: CanvasStorage): CanvasStorage => {
     const write = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -191,20 +188,21 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
   const { nodes } = fresh.editor.state.doc;
   // The instances of a component show a new layer of their master too, under an ID that is made of two.
   const shown = (mark: string) => Object.values(nodes).filter((node) => node.attrs.title === mark && !node.id.includes("-")).length;
-  const all = JSON.stringify([...cells.cells].map(([, cell]) => cell.value));
+  const copies = [...cells.cells].flatMap(([key, { value }]) => (key.startsWith("conflict/") && value !== null ? [value] : []));
+  const marked = new Set([...cells.cells].flatMap(([key, { value }]) => (/^(canvas\/frame|conflict)\//.test(key) && value !== null ? JSON.parse(value).nodes.map((node: LayerNode) => node.attrs.title) : [])));
   for (const { ops, answer } of answers) {
     expect(["conflict", "not_saved", "unconfirmed", "partly_saved", "not_found", "invalid_target", undefined], JSON.stringify(answer)).toContain(answer.code);
     const marks = ops.flatMap((op) => (op.op === "insert" && "attrs" in op.node ? [String(op.node.attrs!.title)] : []));
     for (const [n, mark] of marks.entries()) {
       expect(shown(mark), `${mark} is there twice: ${JSON.stringify(answer)}`).toBeLessThanOrEqual(1);
       if (answer.ok && !deleted.has(answer.value.created[n])) expect(shown(mark), `${mark} was applied`).toBe(1);
-      if (!answer.ok && answer.code !== "unconfirmed" && answer.code !== "partly_saved") expect(all.includes(`"${mark}"`), `${mark} was refused with ${answer.code}`).toBe(false);
+      if (!answer.ok && answer.code !== "unconfirmed" && answer.code !== "partly_saved") expect(marked.has(mark), `${mark} was refused with ${answer.code}`).toBe(false);
     }
   }
   expect(answers.filter(({ answer }) => answer.ok).length).toBeGreaterThan(5);
-  const visible = [...Object.values(nodes).map(({ text }) => text), ...[...cells.cells].filter(([key]) => key.startsWith("conflict/")).map(([, { value }]) => value)].join("\n");
+  const visible = [...Object.values(nodes).map(({ text }) => text), ...copies].join("\n");
   expect([...words].filter(([word]) => !visible.includes(word)), "lost words").toEqual([]);
-  const shownIn: View[] = [fresh.editor.state.doc, ...views];
+  const shownIn: View[] = [fresh.editor.state.doc, ...views, ...copies.map(viewOfCopy)];
   const cameBack = (fact: Fact) => fact.pair?.some((id) => gone.has(id) || deleted.has(id)) ?? false;
   expect(facts.filter((fact) => !cameBack(fact) && !shownIn.some((view) => fact.holds(view))).map(({ name }) => name), "lost without a word").toEqual([]);
   expect(pages[2]!.editor.state.conflicts, "copies in the window that only an agent uses").toEqual([]);

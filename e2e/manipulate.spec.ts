@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { box, drag, expect, find, frame, layer, open, saved, stylesOf, test, tool } from "./support.ts";
+import { box, drag, expect, find, frame, layer, open, realId, saved, stylesOf, test, tool } from "./support.ts";
 
 declare global {
   interface Window {
@@ -167,14 +167,14 @@ test("selects several layers with a marquee, then nudges, duplicates, copies, pa
       { id: "far", tag: "div", name: "Far", styles: { position: "absolute", left: 480, top: 200, width: 80, height: 80, background: "#999" } },
     ] } },
   ] });
-  expect(created).toEqual(["lab"]);
+  expect(created).toEqual([realId(page, "lab")]);
   await page.keyboard.press("Shift+1");
   await page.waitForTimeout(400);
   const one = await box(layer(page, "one"));
   const two = await box(layer(page, "two"));
   await drag(page, { x: one.x - 12, y: one.y - 12 }, { x: two.x + two.width + 8, y: two.y + two.height + 8 });
   const selected = async () => (await tool(page, "read_selection")).selection.map((item: { id: string }) => item.id);
-  expect(await selected()).toEqual(["one", "two"]);
+  expect(await selected()).toEqual([realId(page, "one"), realId(page, "two")]);
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Shift+ArrowDown");
   expect(await stylesOf(page, "one")).toMatchObject({ left: "61px", top: "70px" });
@@ -182,7 +182,7 @@ test("selects several layers with a marquee, then nudges, duplicates, copies, pa
   const count = async () => (await frame(page, "lab")).layers;
   await page.keyboard.press("ControlOrMeta+d");
   expect(await count()).toBe(5);
-  expect(await selected()).not.toContain("one");
+  expect(await selected()).not.toContain(realId(page, "one"));
   await page.keyboard.press("Backspace");
   expect(await count()).toBe(3);
   await page.keyboard.press("ControlOrMeta+z");

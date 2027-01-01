@@ -66,7 +66,7 @@ describe.each([["normal", 0, 4], ["slow", 200, 900]] as const)("a person types i
 
   it.each<[string, LayerPatchOp[]]>([
     ["layer", [{ op: "delete", nodeId: "a" }]], ["group", [{ op: "delete", nodeId: "row" }]], ["artboard", [{ op: "delete", nodeId: "hero" }]],
-  ])("leaves the editor open when the %s is deleted, and keeps the finished words in one copy", async (_what, ops) => {
+  ])("leaves the editor open when the %s is deleted, and keeps the finished words in one copy", async (what, ops) => {
     const { cells, mine, other } = await open();
     const typing = typeInto(mine, "a");
     typing.write("Half a wo");
@@ -77,7 +77,8 @@ describe.each([["normal", 0, 4], ["slow", 200, 900]] as const)("a person types i
     typing.write("Half a word");
     // Other artboards are not held up, neither for the agent in this window nor for the news.
     expect(await finish(mine.patch([{ op: "insert", parentId: "side", node: { id: "beside", tag: "div" } }]))).toMatchObject({ ok: true });
-    expect(await finish(mine.patch([{ op: "insert", parentId: "hero", node: { id: "here", tag: "div" } }]))).toMatchObject({ ok: false, code: "not_saved", message: expect.stringContaining("typing") });
+    // An agent in this window works on what is stored, also while the screen is behind.
+    expect(await finish(mine.patch([{ op: "insert", parentId: "hero", node: { id: "here", tag: "div" } }]))).toMatchObject(what === "artboard" ? { ok: false, code: "conflict" } : { ok: true });
     await finish(other.patch([text("side", "News")]));
     typing.finish();
     await rest();

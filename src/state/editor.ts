@@ -6,6 +6,7 @@ import { addPage, createDoc, deletePage, renamePage } from "../core/pages.ts";
 import { applyLayerPatches, PatchError, settle } from "../core/patch.ts";
 import { dismissConflictCopy, listConflictCopies, restoreConflictCopy } from "../storage/conflicts.ts";
 import { withTimeout } from "../storage/conflictCopies.ts";
+import { errorCode } from "../storage/types.ts";
 import { drawingRoot, losesPlace, rootIdOf, shallowEqual } from "../core/tree.ts";
 import { checkTokenLimit, sanitizeTokens, type TokenMap } from "../core/tokens.ts";
 import type { CanvasDoc, LayerNode, LayerPatchOp, PatchResult } from "../core/types.ts";
@@ -176,11 +177,11 @@ export class Editor {
     }
   }
 
-  /** Takes over an agent's change that is stored now, as one undo step. Without `doc` the document holds it already. */
-  land(doc: CanvasDoc | null, step: HistoryEntry | null, ids: readonly string[]): void {
-    const history = record(this.state.history, step);
-    if (doc) this.setDoc(doc, "agent", { history });
-    else this.set({ history });
+  /** Notes an agent's change that is stored and shown now as one undo step. It was made after the first `at` steps of the history. */
+  land(step: HistoryEntry, at: number, ids: readonly string[]): void {
+    const { past } = this.state.history;
+    const { past: noted } = record({ past: past.slice(0, at), future: [] }, step);
+    this.set({ history: { past: [...noted, ...past.slice(at)], future: [] } });
     if (ids.length === 0) return;
     this.onPulse(ids);
     this.set({ outside: { source: "agent", ids } });
@@ -410,7 +411,7 @@ export class Editor {
     }
   }
 
-  async resolveConflict({ copyKey }: ConflictNotice, action: "restore" | "discard"): Promise<void> {
+  async resolveConflict({ copyKey, copyRev }: ConflictNotice, action: "restore" | "discard"): Promise<void> {
     const sync = this.sync;
     if (!sync || this.recovering.has(copyKey) || !this.state.conflicts.some((item) => item.copyKey === copyKey)) return;
     this.recovering.add(copyKey);
@@ -423,8 +424,10 @@ export class Editor {
         this.changePages(doc, "Restore version", { pageId: doc.frames[frameId]!.pageId, selection: [frameId] });
         await sync.finishRestore(result);
       } else {
-        // What a copy holds never changes, so an old revision of it says nothing.
-        await withTimeout(dismissConflictCopy(sync.storage, copyKey));
+        // Another window can have taken the same copy for its own edits. Then it stays there, and only the notice goes away here.
+        await withTimeout(copyRev === undefined ? Promise.resolve(false) : dismissConflictCopy(sync.storage, copyKey, copyRev)).catch((error) => {
+          if (errorCode(error) !== "conflict") throw error;
+        });
       }
       this.set({ conflicts: this.state.conflicts.filter((item) => item.copyKey !== copyKey) });
     } catch (error) {

@@ -90,8 +90,10 @@ It never becomes an external URL or an event handler in exported code.
 The two new tools have `readOnly: false`. Arguments are `{nodeId, expectedRev?}` and
 `{nodeId, parentId, index?, expectedRev?}` respectively. They also work as operations in
 `patch_layers`, where `expectedRev` belongs to the whole request. All three tools return
-`{ applied, created, createdIds, changed, dropped, frames, rev, summary }`. Conversion keeps the
-original ID. Creation returns the new root in both `created` and `createdIds`.
+`{ applied, created, createdIds, ids?, changed, dropped, frames, rev, artboards?, summary }`. Conversion keeps the
+original ID. Creation returns the new root in both `created` and `createdIds`. `ids` leads from the IDs that the caller
+chose for new layers to the real ones, and `artboards` names what has become of each artboard
+([Agents](ARCHITECTURE.md#agents)).
 
 A numeric `expectedRev` covers one existing frame. A map must cover every directly referenced source
 and parent frame and all existing frames changed indirectly, including through link removal. New

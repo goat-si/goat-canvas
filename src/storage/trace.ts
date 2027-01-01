@@ -1,14 +1,14 @@
-import { diffDocs, type HistoryEntry } from "../core/history.ts";
-import { createDoc } from "../core/pages.ts";
-import { COMMENT_PREFIX, type FrameRecord, INDEX_KEY, parseComment, parseFrame, parseIndex } from "../core/records.ts";
+import { COMMENT_PREFIX, FRAME_PREFIX, type FrameRecord, INDEX_KEY, parseComment, parseFrame, parseIndex } from "../core/records.ts";
 import { sameList } from "../core/tree.ts";
-import type { CanvasDoc, LayerNode } from "../core/types.ts";
-import { changedFields, read, same } from "../core/versions.ts";
+import type { LayerNode } from "../core/types.ts";
+import { changedFields, includesEdits, read, same } from "../core/versions.ts";
 
 /** One record that a call has written, and what was there before. null stands for no record. */
 export interface Sent {
   readonly was: string | null;
   readonly value: string | null;
+  /** The revision that the write has led to, or was based on as long as nobody knows. */
+  readonly rev: number;
 }
 /** What is left of a change in a record that others can have changed since. */
 export interface Trace {
@@ -50,7 +50,7 @@ function shownOrder(list: string | null, all: readonly string[]): string[] {
 }
 
 /** Looks for the change from `was` to `value` in `now`, the record as it is stored at present. */
-export function traceOf(key: string, { was, value }: Sent, now: string | null): Trace {
+export function traceOf(key: string, { was, value }: Pick<Sent, "was" | "value">, now: string | null): Trace {
   if (now === value) return { some: true, all: true };
   if (now === was) return { some: false, all: false };
   if (was === null || value === null || now === null) return { some: (value === null) === (now === null), all: (value === null) === (now === null) };
@@ -83,13 +83,11 @@ export function traceOf(key: string, { was, value }: Sent, now: string | null): 
   return { some: found.includes(true), all: !found.includes(false) };
 }
 
-/** The undo step for the artboards among `sent`, for a change that arrives after nobody knew what had become of it. */
-export function stepOf(sent: ReadonlyMap<string, Sent>, label: string): HistoryEntry | null {
-  const docOf = (side: keyof Sent): CanvasDoc => {
-    const records = [...sent].flatMap(([key, item]) => (key === INDEX_KEY || key.startsWith(COMMENT_PREFIX) || item[side] === null ? [] : parseFrame(item[side]) ?? []));
-    return { ...EMPTY, frames: Object.fromEntries(records.map(({ frame }) => [frame.id, frame])), nodes: Object.assign({}, ...records.map(({ nodes }) => nodes)) };
-  };
-  return diffDocs(docOf("was"), docOf("value"), label);
+/** Whether `now` was made by someone who has seen what `by` has changed from `was` to `value`. */
+export function holdsAll(key: string, sent: Pick<Sent, "was" | "value">, now: string | null, by: string): boolean {
+  if (!traceOf(key, sent, now).all) return false;
+  if (!key.startsWith(FRAME_PREFIX) || sent.value === null || now === null) return true;
+  // Someone else can have done the same. Only what has the mark of `by` is theirs.
+  const nodes = parseFrame(now)?.nodes ?? {};
+  return Object.values(parseFrame(sent.value)?.nodes ?? {}).every((node) => !nodes[node.id] || includesEdits(node, nodes[node.id]!, by));
 }
-const EMPTY = createDoc();
-

@@ -103,7 +103,8 @@ export function repairTree(doc: CanvasDoc): CanvasDoc {
   const first = doc.pages[0]?.id;
   for (const id in frames) if (first && !doc.pages.some((page) => page.id === frames[id]!.pageId)) frames[id] = { ...frames[id]!, pageId: first };
   const pages = doc.pages.map((page) => {
-    const mine = Object.values(frames).filter((frame) => frame.pageId === page.id).map((frame) => frame.id);
+    // What the page does not name comes last, from left to right, so that everyone sees the same order.
+    const mine = Object.values(frames).filter((frame) => frame.pageId === page.id).sort((a, b) => a.x - b.x || (a.id < b.id ? -1 : 1)).map((frame) => frame.id);
     const kept = page.frameIds.filter((id, i) => mine.includes(id) && page.frameIds.indexOf(id) === i);
     const frameIds = [...kept, ...mine.filter((id) => !kept.includes(id))];
     return sameList(frameIds, page.frameIds) ? page : { ...page, frameIds };

@@ -47,14 +47,11 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   let calm = false;
   let writes = 0;
   const watcherWrites: string[] = [];
-  // Old conflict copies are pruned on purpose, so every copy ever written counts here.
-  const copies: string[] = [];
   // What another edit came before. One of the two windows is told, so that undo leads back to it.
   const replacedWords: string[] = [];
-  cells.listeners.add(({ key, op, source }) => {
+  cells.listeners.add(({ key, source }) => {
     writes += 1;
     if (source === "watcher") watcherWrites.push(key);
-    if (op === "set" && key.startsWith("conflict/")) copies.push(cells.cells.get(key)!.value!);
   });
   const limited = (storage: CanvasStorage): CanvasStorage => ({
     ...storage, maxValueBytes: limit,
@@ -127,6 +124,7 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   expect(settled, `writes for ${edits} edits`).toBeLessThan(edits * 6);
 
   const fresh = await open("fresh");
+  const copies = [...cells.cells].flatMap(([key, { value }]) => (key.startsWith("conflict/") && value !== null ? [value] : []));
   const everyone = [...people, watcher, fresh];
   // What does not fit into the storage must at least still be on the screen of the person who made it.
   const kept = [...copies, ...[...cells.cells.values()].map((cell) => cell.value ?? ""), ...people.map(({ doc }) => JSON.stringify(Object.values(doc.nodes)))].join("\n");

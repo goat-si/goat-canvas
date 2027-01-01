@@ -130,7 +130,7 @@ export async function readDocument(storage: CanvasStorage) {
     comments[comment.id] = comment;
     slots.set(key, { rev: stored.rev, value: stored.value, ref: comment });
   }
-  doc = inIndexOrder({ ...doc, comments }, index);
+  doc = inIndexOrder({ ...doc, comments }, index, true);
   for (const id in doc.frames) slots.get(FRAME_PREFIX + id)!.ref = doc.frames[id];
   // A damaged page list is written anew. One that is only missing is left to the client that is about to write it.
   if (storedIndex) slots.set(INDEX_KEY, { rev: storedIndex.rev, value: index ? storedIndex.value : null, ref: null });
@@ -138,13 +138,19 @@ export async function readDocument(storage: CanvasStorage) {
   return { slots, unreadable, index, indexRef, result: { doc, empty: false, problems } };
 }
 
-export function inIndexOrder(doc: CanvasDoc, index: IndexRecord | null): CanvasDoc {
+/**
+ * Brings the artboards in the order of a stored page list. Those that it does not name come last. If `isStored` says that none of
+ * them was put there by the person, they stand from left to right, as everyone else sees them.
+ */
+export function inIndexOrder(doc: CanvasDoc, index: IndexRecord | null, isStored = false): CanvasDoc {
   if (!index) return doc;
   let moved = false;
   const pages = doc.pages.map((page) => {
     const order = index.pages.find((item) => item.id === page.id)?.frameIds;
     if (!order) return page;
-    const frameIds = [...order.filter((id) => page.frameIds.includes(id)), ...page.frameIds.filter((id) => !order.includes(id))];
+    const rest = page.frameIds.filter((id) => !order.includes(id));
+    if (isStored) rest.sort((a, b) => doc.frames[a]!.x - doc.frames[b]!.x || (a < b ? -1 : 1));
+    const frameIds = [...order.filter((id) => page.frameIds.includes(id)), ...rest];
     if (frameIds.every((id, i) => id === page.frameIds[i])) return page;
     moved = true;
     return { ...page, frameIds };
@@ -174,12 +180,12 @@ export function surveyOf(doc: CanvasDoc, slots: ReadonlyMap<string, Slot>): Surv
 
 /**
  * The version that an unsaved artboard and `theirs` both come from. A save whose answer got lost can have arrived, and others can have
- * built on it already. Then it is that one.
+ * built on it already. Then it is that one. null if nobody can tell: another window can have made an artboard with the same ID.
  */
 export function baseOf(slot: Slot | undefined, theirs: FrameRecord): FrameRecord | null {
   const sent = (slot?.unclear ?? []).flatMap((value) => parseFrame(value) ?? []).reverse();
   const old = slot?.record;
-  if (!old) return sent[0] ?? null;
+  if (!old) return null;
   return sent.find(({ nodes }) => Object.values(nodes).some((node) => {
     const there = theirs.nodes[node.id];
     // The layers of an instance, and a text that became a layer, get the same ID in every window. So they prove nothing.
@@ -188,8 +194,16 @@ export function baseOf(slot: Slot | undefined, theirs: FrameRecord): FrameRecord
   })) ?? old;
 }
 
+/** An artboard that only follows the page list has not been edited by that. */
+export function followFrames(slots: ReadonlyMap<string, Slot>, before: CanvasDoc, after: CanvasDoc): void {
+  for (const id in before.frames) {
+    const slot = slots.get(FRAME_PREFIX + id);
+    if (slot && slot.ref === before.frames[id]) slot.ref = after.frames[id];
+  }
+}
+
 /** The document with these stored artboards in it, and every other artboard without local edits built anew from what is stored. */
-export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Slot>, index: IndexRecord | null, entries: readonly Entry[]): Built {
+export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Slot>, index: IndexRecord | null, entries: readonly Entry[], isStored = false): Built {
   const slots = new Map<string, Slot>([...current].map(([key, slot]) => [key, { ...slot }]));
   let doc = before;
   let problem: string | null = null;
@@ -226,7 +240,7 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
   // here and that is not stored yet, the text must not go with it.
   const leftovers = [...slots.values()].flatMap(({ record }) => (record && !doc.frames[record.frame.id] ? Object.values(record.nodes).filter((node) => before.nodes[node.id]) : []));
   const { doc: next, mixed } = composeFrames(doc, records, skip, spares, leftovers);
-  const followed = followRemote(before, inIndexOrder(next, index));
+  const followed = followRemote(before, inIndexOrder(next, index, isStored));
   for (const { frame } of records) {
     // Something that was edited here can be carried here with its parent. Nobody has stored that yet, so this artboard has to be saved.
     slots.get(FRAME_PREFIX + frame.id)!.ref = mixed.has(frame.id) ? null : followed.doc.frames[frame.id];

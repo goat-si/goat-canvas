@@ -4,7 +4,6 @@ import { type CanvasStorage, errorCode } from "./types.ts";
 
 /** Marks the copy of the other side's version, which belongs to the same artboard as ours. */
 export const THEIRS = "#theirs";
-const COPIES_KEPT = 20;
 const TIMEOUT_MS = 15_000;
 const MINUTE = 60_000;
 const TWIN_MS = 300;
@@ -20,7 +19,7 @@ interface Copy {
   readonly copyKey: string;
   readonly rev: number;
   readonly value: string;
-  /** Written for this replacement. A copy that was there before belongs to someone else too. */
+  /** Certainly written here and for this replacement. Any other copy may be needed in another window too. */
   readonly made: boolean;
 }
 
@@ -33,14 +32,15 @@ function stampOf(look: string): number {
 
 /**
  * The conflict copies of one replacement: `conflict/<key>/<time>`, written before anything on screen is replaced. A copy never
- * changes. If the person goes on editing meanwhile, a new one takes its place.
+ * changes. If the person goes on editing meanwhile, a new one takes its place. Nothing is deleted here unless it is certain that
+ * no other window refers to it: a copy too many is better than one too few.
  */
 export class ConflictCopies {
   private readonly storage: CanvasStorage;
   private readonly send: (key: string, value: string | null, expectedRev: number | undefined) => Promise<number>;
   private readonly open = new Map<string, Copy>();
-  /** Keys written for a replacement that is not finished, also if the answer got lost. */
-  private readonly sent = new Set<string>();
+  /** Keys of writes from here that got no clear answer. */
+  private readonly unclear = new Set<string>();
 
   constructor(storage: CanvasStorage, send: ConflictCopies["send"]) {
     this.storage = storage;
@@ -53,15 +53,14 @@ export class ConflictCopies {
   keyOf(id: string): string {
     return this.open.get(id)!.copyKey;
   }
-  revOf(id: string): number {
-    return this.open.get(id)?.rev ?? 0;
+  /** The revision of a copy that was made here. Another window may refer to any other one. */
+  revOf(id: string): number | undefined {
+    const copy = this.open.get(id);
+    return copy?.made ? copy.rev : undefined;
   }
   /** Ends this replacement. The next conflict of the same artboard gets a copy of its own. */
   finish(ids: Iterable<string>): void {
-    for (const id of ids) {
-      this.sent.delete(this.open.get(id)?.copyKey ?? "");
-      this.open.delete(id);
-    }
+    for (const id of ids) this.open.delete(id);
   }
 
   async write(id: string, value: string): Promise<void> {
@@ -78,17 +77,16 @@ export class ConflictCopies {
   private async create(source: string, value: string, look: string): Promise<Copy> {
     for (let stamp = stampOf(look); ; stamp += 1) {
       const copyKey = `${CONFLICT_PREFIX}${source}/${stamp}`;
-      const again = this.sent.has(copyKey);
-      this.sent.add(copyKey);
       try {
         return { copyKey, rev: await this.send(copyKey, value, 0), value, made: true };
       } catch (error) {
-        if (errorCode(error) !== "conflict") throw error;
-        // Someone else was first. Only a write from before, whose answer got lost, can have made it ours.
-        if (!again) this.sent.delete(copyKey);
+        if (errorCode(error) !== "conflict") {
+          this.unclear.add(copyKey);
+          throw error;
+        }
+        // Someone else was first, or a write from here whose answer got lost.
         const equal = await this.claim(copyKey, value, look);
         if (equal) return equal;
-        this.sent.delete(copyKey);
       }
     }
   }
@@ -111,7 +109,6 @@ export class ConflictCopies {
     }
     const other = twin === undefined ? null : await this.claim(twin, copy.value, look);
     if (!other) return copy;
-    this.sent.delete(copy.copyKey);
     await this.remove(copy);
     return other;
   }
@@ -137,19 +134,13 @@ export class ConflictCopies {
     for (;;) {
       const found = await withTimeout(this.storage.getWithRev(copyKey));
       if (!found || (found.value !== value && lookOf(found.value) !== look)) return null;
-      if (this.sent.has(copyKey) && found.value === value) return { copyKey, rev: found.rev, value, made: true };
+      // Written here without an answer. With its first revision nobody else has taken it since.
+      if (this.unclear.has(copyKey) && found.value === value && found.rev === 1) return { copyKey, rev: 1, value, made: true };
       try {
         return { copyKey, rev: await this.send(copyKey, found.value, found.rev), value, made: false };
       } catch (error) {
         if (errorCode(error) !== "conflict") throw error;
       }
     }
-  }
-
-  /** Keeps the newest copies. */
-  async prune(): Promise<void> {
-    const copies = await withTimeout(this.storage.keys(CONFLICT_PREFIX));
-    const stamp = (key: string) => Number(key.slice(key.lastIndexOf("/") + 1)) || 0;
-    for (const key of copies.sort((a, b) => stamp(b) - stamp(a)).slice(COPIES_KEPT)) await this.send(key, null, undefined);
   }
 }

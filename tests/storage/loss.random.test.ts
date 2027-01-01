@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { renamePage } from "../../src/core/pages.ts";
 import { applyLayerPatches } from "../../src/core/patch.ts";
+import { serializeFrame } from "../../src/core/records.ts";
 import { rootIdOf } from "../../src/core/tree.ts";
 import type { CanvasDoc, LayerPatchOp } from "../../src/core/types.ts";
 import { lookOf } from "../../src/storage/conflicts.ts";
@@ -41,17 +42,22 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
   const cells = new MemoryCells();
   let calm = false;
   let writes = 0;
-  // Old conflict copies are pruned on purpose, so every copy ever written counts here.
+  /** What undo leads back to. */
   const views: View[] = [];
-  cells.listeners.add(({ key, op }) => {
-    writes += 1;
-    if (op === "set" && key.startsWith("conflict/")) views.push(viewOfCopy(cells.cells.get(key)!.value!));
-  });
+  /** What a window showed when it named a copy. An equal copy can hold the same look under other IDs. */
+  const named: { readonly copyKey: string; readonly value: string }[] = [];
+  cells.listeners.add(() => void (writes += 1));
   const open = async (name: string): Promise<Client> => {
     const client: Client = { doc: busyDoc(), sync: null as unknown as DocSync, status: { state: "saved" } };
+    let shown = client.doc;
     client.sync = new DocSync(unreliable(memoryStorage(cells, name), random, () => calm), {
-      getDoc: () => client.doc, onStatus: (status) => void (client.status = status), onConflict: () => {},
+      getDoc: () => client.doc, onStatus: (status) => void (client.status = status),
+      onConflict({ copyKey, frameId }) {
+        const value = serializeFrame(shown, frameId);
+        if (value) named.push({ copyKey, value });
+      },
       adopt(doc, _changed, replaced) {
+        shown = client.doc;
         client.doc = doc;
         for (const { theirs, fields } of replaced ?? []) views.push(viewOfReplaced(theirs, fields));
       },
@@ -138,7 +144,11 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
   expect(writes - settled, "writes although nobody edits").toBe(0);
 
   const fresh = await open("fresh");
-  const all: View[] = [fresh.doc, ...views];
+  const isThere = ({ copyKey, value }: (typeof named)[number]) => {
+    const copy = cells.cells.get(copyKey)?.value;
+    return typeof copy === "string" && lookOf(copy) === lookOf(value);
+  };
+  const all: View[] = [fresh.doc, ...views, ...named.filter(isThere).map(({ value }) => viewOfCopy(value)), ...[...cells.cells].flatMap(([key, { value }]) => (key.startsWith("conflict/") && value !== null ? [viewOfCopy(value)] : []))];
   // If one person deletes a layer while another takes its group to another artboard, the layer comes back and stands at the end.
   const cameBack = (fact: Fact) => fact.pair?.some((id) => deleted.has(id)) ?? false;
   expect(facts.filter((fact) => !cameBack(fact) && !all.some((view) => fact.holds(view))).map(({ name }) => name), `lost without a word after\n${log.join("\n")}`).toEqual([]);

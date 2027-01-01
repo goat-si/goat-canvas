@@ -60,7 +60,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "patch_layers",
-    description: "Atomically apply immutable layer patch operations with optimistic expectedRev check.",
+    description: "Apply layer patch operations as one undo step. Each artboard is saved on its own, as a whole or not at all, and the answer names the outcome of each.",
     readOnly: false,
     inputSchema: object({
       ops: {
@@ -77,7 +77,7 @@ export const TOOLS: readonly ToolDefinition[] = [
             index,
             linkToArtboardId: { type: ["string", "null"], description: "set_link: destination artboard ID, or null to remove the link" },
             transition: { type: "string", enum: ["instant", "fade", "slide"], description: "set_link: navigation effect (default instant)" },
-            node: { type: "object", description: "insert: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}" },
+            node: { type: "object", description: "insert: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}. An id that you choose gets a random ending in the open app. Go on with the IDs from the answer (ids, createdIds)" },
             styles: { type: "object", description: "update_style: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size" },
             attrs: { type: "object", description: "update_attrs: attributes. null removes one" },
             text: text("update_text"),
