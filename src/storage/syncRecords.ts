@@ -254,7 +254,9 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
       continue;
     }
     const shown = before.frames[id];
-    const spent = Math.max(slot?.spent ?? 0, shown && slot?.ref !== shown && !isProjectedRevision(shown.rev) ? shown.rev : 0);
+    // Another program can change a record without raising the revision inside. The number has stood for the version before then.
+    const reused = slot?.record && slot.value !== value && slot.record.frame.rev >= record.frame.rev ? slot.record.frame.rev : 0;
+    const spent = Math.max(slot?.spent ?? 0, reused, shown && slot?.ref !== shown && !isProjectedRevision(shown.rev) ? shown.rev : 0);
     slots.set(key, { rev, value, ref: doc.frames[id] ?? null, record, ...(spent > 0 ? { spent } : {}) });
     taken.add(id);
   }

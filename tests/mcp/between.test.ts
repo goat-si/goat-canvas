@@ -377,6 +377,26 @@ describe("an agent's change that others come in between", () => {
     }
   });
 
+  it("does not let an old revision pass when another program has changed the record without counting it", async () => {
+    const cells = new MemoryCells();
+    const a = await openPage(cells, "a");
+    const raw = memoryStorage(cells, "raw");
+    const replace = async (from: string, to: string) => {
+      const { value, rev } = (await raw.getWithRev(FRAME + "hero"))!;
+      await finish(raw.set(FRAME + "hero", value.replace(from, to), { expectedRev: rev }));
+    };
+    const revs = [a.editor.state.doc.frames.hero!.rev];
+    await replace('"Hello"', '"One"');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(a.editor.state.doc.nodes.title!.text).toBe("One");
+    revs.push(a.editor.state.doc.frames.hero!.rev);
+    await replace('"One"', '"Two"');
+    expect(await finish(a.patch([text("Agent")], revs[1]))).toMatchObject({ ok: false, code: "conflict", details: { currentRev: { hero: expect.any(Number) } } });
+    revs.push(a.editor.state.doc.frames.hero!.rev);
+    expect(layersIn(cells, "hero").get("title").text).toBe("Two");
+    expect(new Set(revs).size, "each of the three contents has a number of its own").toBe(3);
+  });
+
   it("leaves every window with the revision from the answer when a component and its instances were stored one by one", async () => {
     const cells = new MemoryCells();
     const [a, b] = [await openPage(cells, "a", slow(40, 160), busyDoc), await openPage(cells, "b", slow(40, 160), busyDoc)];
