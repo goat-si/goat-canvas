@@ -127,13 +127,15 @@ Deleted artboards are listed in the index until their keys are gone, so an inter
 another. Its rules:
 
 - On `Error("conflict")` the newer artboard is taken over, and the unsaved edits of the person are put on top if that is certain to
-  be right (`storage/join.ts`). It is for text, styles and attributes of layers that still exist, and for new layers. Where both
-  sides have set the same field, the person's value stays, because the person wrote last. The step that made the edit now starts
-  from the other value (`rebaseHistory`), so undo leads back to it. The rule is the same whether an agent or another person has
-  stored it. If someone has taken the layer to another artboard, its text, styles and attributes follow it there.
+  be right (`storage/join.ts`). It is for text, styles and attributes of layers that still exist, and for new layers. Where an agent
+  has set the same field, the person's value stays, because the person wrote last. The step that made the edit now starts from the
+  agent's value (`rebaseHistory`), so undo leads back to it. Agents edit under names that begin with `0agent`, so that the notes in
+  `edits` tell them from people. If someone has taken the layer to another artboard, its text, styles and attributes follow it there.
+- If another person has set the same field, that is in doubt. Undo lives in one window only, so it is no place for the words of
+  someone else.
 - Everything else is in doubt: an order, a move, a name, a deletion, the place or size of an artboard, and an edit in an instance.
   Then the local artboard is stored under `conflict/<key>/<ts>` first. After that the remote one is taken over, and a notice offers
-  to restore the copy. Nothing that a person does is lost without a word: it is in the document, in a copy, or one undo away.
+  to restore the copy. Nothing that a person does is lost without a word. It is in the document or in a copy.
 - The page list and comment threads merge. A new order of the artboards stays if only one side has changed it. If two windows change
   the order of the same page, or the same page name or token, at the same moment, one of the two is lost.
 - No write asks the host for `keepConflict`, because the host would also keep a copy of what merges. A copy never changes. Its
@@ -169,7 +171,7 @@ another. Its rules:
   revision protects it.
 - A notice about a change stays queued until its revision was read, also while unsaved edits stand in the way.
 - Saves are coalesced and stay below the host's budget of 240 writes a minute for all windows. Deletes come first, because they
-  make room.
+  make room. Every window hears of every write, and agents stop at 200 of them, so that a person's save still finds room.
 
 `tests/storage/sync.random.test.ts` plays three people and a watcher with late and lost answers, with and without a
 size limit, against these rules. `SYNC_SEEDS=2000 pnpm exec vitest run tests/storage/sync.random.test.ts` looks wider.
@@ -204,7 +206,8 @@ stored record by record (`DocSync.transact`, `src/storage/agentWrite.ts`, `src/a
 2. If the draft touches more than one record, all of them are read once more before the first write. So two agents who want the
    same artboards meet before anything is stored.
 3. Each record is one write with the revision it is based on. It is stored as a whole or not at all. What is stored stays, whatever
-   becomes of the rest. Nothing is taken back automatically.
+   becomes of the rest. Nothing is taken back automatically. Only a new artboard is written once more if someone else has taken its
+   place on the page meanwhile, and only as long as nobody has worked in it.
 4. If someone else was faster, the newer version is loaded and the same operations run again, up to 20 times, with the same IDs for
    new layers. If a part is stored already and would be something else now, the call stops there and says so.
 5. The window takes over what is stored like a change from another window. It becomes one undo step that leads back from exactly

@@ -1,4 +1,4 @@
-import { isProjectedRevision, nextFrameRevision } from "./frameRevision.ts";
+import { isProjectedRevision, passingRevision } from "./frameRevision.ts";
 import { MAX_STORED_MESSAGES } from "./comments.ts";
 import { createDoc } from "./pages.ts";
 import { checkedRoles, parseLinks, reconcileComponents } from "./components.ts";
@@ -298,8 +298,9 @@ export function followRemote(before: CanvasDoc, after: CanvasDoc): { doc: Canvas
     // by observing it. A watcher and a fresh reader must see the same token.
     if (!old || (isProjectedRevision(now.rev) && now.rev !== old.rev)) frames[id] = now;
     // A higher revision than the one shown so far is new here as well. Whoever has written it can go on with the number it was told.
-    else if (moved || touched.has(id)) frames[id] = now.rev > old.rev ? now : { ...now, rev: nextFrameRevision(old.rev) };
-    else frames[id] = old.rev >= now.rev ? old : now;
+    else if (moved || touched.has(id)) frames[id] = now.rev > old.rev ? now : { ...now, rev: passingRevision() };
+    // Once the stored version shows the same, its revision counts again.
+    else frames[id] = old.rev >= now.rev && !(isProjectedRevision(old.rev) && !isProjectedRevision(now.rev)) ? old : now;
   }
   // An artboard from which something only disappeared is pointed out as a whole.
   const marked = new Set([...changed].map((layer) => is.get(layer)));

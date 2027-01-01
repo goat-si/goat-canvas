@@ -139,6 +139,23 @@ describe.each([["normal", 0, 4], ["slow", 200, 900]] as const)("a person types i
   });
 });
 
+it("keeps the words in a copy if another person has finished other words in the same layer meanwhile", async () => {
+  const cells = new MemoryCells();
+  const [one, two] = [await openPage(cells, "one"), await openPage(cells, "two")];
+  const [mine, theirs] = [typeInto(one, "title"), typeInto(two, "title")];
+  mine.write("From one");
+  theirs.write("From two");
+  theirs.finish();
+  await finish(two.sync.flush());
+  await vi.advanceTimersByTimeAsync(1000);
+  mine.finish();
+  await vi.advanceTimersByTimeAsync(5000);
+  for (const { editor } of [one, two, await openPage(cells, "fresh")]) expect(editor.state.doc.nodes.title!.text).toBe("From two");
+  expect(copiesIn(cells)).toHaveLength(1);
+  expect(stored(cells, copiesIn(cells)[0]!).nodes.find((node: any) => node.id === "title").text).toBe("From one");
+  expect([one, two].map(({ editor }) => editor.state.conflicts.length)).toEqual([1, 0]);
+});
+
 it("does not let an agent in the same window take the layer away in which the person types", async () => {
   const cells = new MemoryCells();
   const page = await openPage(cells, "one");

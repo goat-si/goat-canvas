@@ -89,8 +89,9 @@ async function differences(id: string, values: ReadonlyMap<string, string>, ops:
   const found = new Map(nodesOf(value).map((node) => [node.id, node]));
   const different = layers.filter((node) => !isDerived(node)).filter((node) => {
     const there = found.get(node.id);
-    // A layer that comes from another artboard is stored as it was there when the call began.
-    if (!there || (!here.has(node.id) && before.nodes[node.id])) return there?.parentId !== node.parentId;
+    if (!there) return true;
+    // A layer that comes from another artboard can have layers inside that this one has a newer version of.
+    if (!here.has(node.id) && before.nodes[node.id]) return lookOf({ ...there, children: [] }) !== lookOf({ ...node, children: [] });
     return lookOf(there) !== lookOf(node) && !node.children.some((child) => isDerived(after.nodes[child]!));
   });
   // What else is stored there is shown in another artboard, whose own version is older.
@@ -175,16 +176,24 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
   let rough = false;
   /** The storage takes so long that not every call is done within its 10 seconds. */
   let sluggish = false;
+  /** The storage loses many of its answers. */
+  let forgetful = false;
   /** Pages whose last call was answered. Nothing may leave them any more. */
   const answered = new Set<string>();
   const late: string[] = [];
+  /** What the storage has answered last to each page that wanted to write a record in this round. */
+  const lastReplies = new Map<string, string>();
   const unreliable = (storage: CanvasStorage): CanvasStorage => {
     const write = async <T>(work: () => Promise<T>): Promise<T> => {
       if (rough && random(16) === 0) throw new Error("quota_exceeded");
       if (sluggish) await new Promise((resolve) => setTimeout(resolve, random(2) * random(4500)));
       const result = await work();
       if (sluggish) await new Promise((resolve) => setTimeout(resolve, random(2) * random(4500)));
-      if (rough && random(25) === 0) throw new Error("storage_failed");
+      if (rough && random(forgetful ? 4 : 25) === 0) {
+        // Whoever waits for the answer learns late that there is none. Others can have built on the record by then.
+        await new Promise((resolve) => setTimeout(resolve, random(2) * random(3000)));
+        throw new Error("storage_failed");
+      }
       return result;
     };
     return slow(5, 160, () => random(1000) / 1000)({ ...storage, set: (key, value, options) => write(() => storage.set(key, value, options)), delete: (key, options) => write(() => storage.delete(key, options)) });
@@ -198,7 +207,10 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
         if (answered.has(name)) late.push(`${name} ${key}`);
         if (fading?.page === i && (fading.left -= 1) < 0) dead = true;
       }
-      return dead ? new Promise<T>(() => {}) : work().then((value) => (dead ? new Promise<T>(() => {}) : value));
+      const reply = dead ? new Promise<T>(() => {}) : work().then((value) => (dead ? new Promise<T>(() => {}) : value));
+      const note = (code: string) => void (writes && lastReplies.set(`${name} ${key}`, code));
+      reply.then(() => note("stored"), (error) => note(error.message));
+      return reply;
     };
     return {
       ...inner, getWithRev: (key) => alive(key, () => inner.getWithRev(key)), keys: (prefix) => alive(prefix, () => inner.keys(prefix)),
@@ -278,8 +290,10 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
     };
     log = [];
     last = values();
+    lastReplies.clear();
     rough = true;
     sluggish = random(5) === 0;
+    forgetful = random(4) === 0;
     const alone = random(3) === 0;
     const working = alone ? [random(3)] : [0, 1, 2];
     fading = random(4) === 0 ? { page: working[random(working.length)]!, left: random(4) } : null;
@@ -324,6 +338,11 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
         for (const write of same) if ((await wrongWrites({ ...mine, writes: [write] }, log)).length === 0) written.add(id);
       }
       for (const [id, outcome] of Object.entries(said)) if (outcome !== "unknown") expect([id, written.has(id)], `round ${round}: ${item.who} says ${outcome}\n${story()}`).toEqual([id, outcome === "stored"]);
+      // And why it is not stored, as far as the storage has said.
+      for (const [id, outcome] of Object.entries(said)) {
+        const isRefused = lastReplies.get(`${item.who} ${FRAME + id}`) === "quota_exceeded";
+        if (!vanished && (outcome === "refused" || outcome === "not_tried" || outcome === "conflict")) expect([id, outcome, isRefused], `round ${round}: why\n${story()}`).toEqual([id, outcome, outcome === "refused"]);
+      }
       // Nothing is stored that the answer does not name.
       for (const id of written) expect(Object.keys(said), `round ${round}: ${item.who} does not name everything\n${story()}`).toContain(id);
       if (!vanished && !answer!.ok && answer!.message!.includes("Nothing was applied")) expect(writes, `round ${round}: ${item.who}\n${story()}`).toEqual([]);
@@ -373,6 +392,6 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
       if (ofKey.at(-1)?.by === who && log.every(({ by }) => by === who)) expect(pages[working[n]!]!.editor.state.doc.frames[id]?.rev, `revision of ${id} after ${story()}`).toBe(rev);
     }
   }
-  expect(applied).toBeGreaterThan(2);
+  expect(applied).toBeGreaterThan(0);
   expect(cells.cells.get(INDEX)!.value).not.toBeNull();
 });

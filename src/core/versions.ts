@@ -97,6 +97,11 @@ export const knowsEdit = (node: LayerNode, base: LayerNode, next: LayerNode): bo
 
 /** A name for whoever edits from here on. */
 export const createAuthor = () => createId("").slice(0, 8);
+/** The names of agents begin like this. Those of people are shorter. If both have edited a field as often, the person's name wins. */
+const AGENT = "0agent";
+export const createAgent = () => AGENT + createId("").slice(0, 6);
+/** Whether an agent has set this field last. What has no note can come from a person. */
+export const isAgents = (node: LayerNode, field: string): boolean => version(node, field).authors[0]?.name.startsWith(AGENT) ?? false;
 
 /** `after` with a note for every field that differs from `before`. */
 export function noteEdits(before: LayerNode, after: LayerNode, author: string): LayerNode {

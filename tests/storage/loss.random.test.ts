@@ -1,13 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { renamePage } from "../../src/core/pages.ts";
 import { applyLayerPatches } from "../../src/core/patch.ts";
-import { serializeFrame } from "../../src/core/records.ts";
 import { rootIdOf } from "../../src/core/tree.ts";
 import type { CanvasDoc, LayerPatchOp } from "../../src/core/types.ts";
 import { lookOf } from "../../src/storage/conflicts.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { DocSync, type SaveStatus } from "../../src/storage/sync.ts";
-import { busyDoc, type Fact, factsOf, readBy, stillOpen, type View, viewOfCopy, viewOfReplaced } from "../facts.ts";
+import { busyDoc, type Fact, factsOf, readBy, stillOpen, type View, viewOfCopy } from "../facts.ts";
 import { treeProblems } from "../helpers.ts";
 import { generator, unreliable } from "./unreliable.ts";
 
@@ -28,8 +27,8 @@ const FIRST = Number(process.env.LOSS_FIRST ?? 1);
 
 /**
  * Three people edit few layers in every way, often two of them at the very same moment, on a storage that answers late and now and
- * then loses an answer. Whatever a person has done must be in the document at the end, or in a conflict copy, or one undo away
- * in the window that came before it, unless someone who saw it has changed it since.
+ * then loses an answer. Whatever a person has done must be in the document at the end or in a conflict copy, unless someone who
+ * saw it has changed it since.
  */
 it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person does is lost without a word (seed %i)", async (seed) => {
   const random = generator(seed * 7919);
@@ -42,24 +41,15 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
   const cells = new MemoryCells();
   let calm = false;
   let writes = 0;
-  /** What undo leads back to. */
-  const views: View[] = [];
-  /** What a window showed when it named a copy. An equal copy can hold the same look under other IDs. */
-  const named: { readonly copyKey: string; readonly value: string }[] = [];
   cells.listeners.add(() => void (writes += 1));
   const open = async (name: string): Promise<Client> => {
     const client: Client = { doc: busyDoc(), sync: null as unknown as DocSync, status: { state: "saved" } };
-    let shown = client.doc;
     client.sync = new DocSync(unreliable(memoryStorage(cells, name), random, () => calm), {
-      getDoc: () => client.doc, onStatus: (status) => void (client.status = status),
-      onConflict({ copyKey, frameId }) {
-        const value = serializeFrame(shown, frameId);
-        if (value) named.push({ copyKey, value });
-      },
-      adopt(doc, _changed, replaced) {
-        shown = client.doc;
+      getDoc: () => client.doc, onStatus: (status) => void (client.status = status), onConflict: () => {},
+      adopt(doc, _changed, replaced = []) {
         client.doc = doc;
-        for (const { theirs, fields } of replaced ?? []) views.push(viewOfReplaced(theirs, fields));
+        // Undo in one window is no place for what another person has done.
+        expect(replaced).toEqual([]);
       },
     });
     const loading = client.sync.load();
@@ -144,11 +134,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
   expect(writes - settled, "writes although nobody edits").toBe(0);
 
   const fresh = await open("fresh");
-  const isThere = ({ copyKey, value }: (typeof named)[number]) => {
-    const copy = cells.cells.get(copyKey)?.value;
-    return typeof copy === "string" && lookOf(copy) === lookOf(value);
-  };
-  const all: View[] = [fresh.doc, ...views, ...named.filter(isThere).map(({ value }) => viewOfCopy(value)), ...[...cells.cells].flatMap(([key, { value }]) => (key.startsWith("conflict/") && value !== null ? [viewOfCopy(value)] : []))];
+  const all: View[] = [fresh.doc, ...[...cells.cells].flatMap(([key, { value }]) => (key.startsWith("conflict/") && value !== null ? [viewOfCopy(value)] : []))];
   // If one person deletes a layer while another takes its group to another artboard, the layer comes back and stands at the end.
   const cameBack = (fact: Fact) => fact.pair?.some((id) => deleted.has(id)) ?? false;
   expect(facts.filter((fact) => !cameBack(fact) && !all.some((view) => fact.holds(view))).map(({ name }) => name), `lost without a word after\n${log.join("\n")}`).toEqual([]);
@@ -161,7 +147,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
     expect(client.status).toEqual({ state: "saved" });
     expect(plain(client)).toEqual(plain(fresh));
   }
-  const copies = [...cells.cells].flatMap(([key, { value }]) => (key.startsWith("conflict/") && value !== null ? [key.slice(0, key.lastIndexOf("/")) + lookOf(value)] : []));
+  const copies = [...cells.cells].flatMap(([key, { value }]) => (key.startsWith("conflict/") && value !== null ? [key.slice(0, key.lastIndexOf("/")) + lookOf(value, true)] : []));
   expect(new Set(copies).size, "equal copies").toBe(copies.length);
 });
 

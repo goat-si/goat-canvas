@@ -32,8 +32,8 @@ function stampOf(look: string): number {
 
 /**
  * The conflict copies of one replacement: `conflict/<key>/<time>`, written before anything on screen is replaced. A copy never
- * changes. If the person goes on editing meanwhile, a new one takes its place. Nothing is deleted here unless it is certain that
- * no other window refers to it: a copy too many is better than one too few.
+ * changes. If the person goes on editing meanwhile, there is a new one as well, because another window can have listed the first one.
+ * A copy too many is better than one too few.
  */
 export class ConflictCopies {
   private readonly storage: CanvasStorage;
@@ -65,13 +65,9 @@ export class ConflictCopies {
 
   async write(id: string, value: string): Promise<void> {
     const source = id.replace(THEIRS, "");
-    const look = lookOf(value);
-    const last = this.open.get(id);
+    const look = lookOf(value, true);
     const copy = (await this.findEqual(source, value, look)) ?? (await this.orTwin(source, await this.create(source, value, look), look));
     this.open.set(id, copy);
-    if (!last?.made || last.copyKey === copy.copyKey) return;
-    // Nobody needs the version from a moment ago.
-    await this.remove(last);
   }
 
   private async create(source: string, value: string, look: string): Promise<Copy> {
@@ -100,7 +96,7 @@ export class ConflictCopies {
     const twins = async () => {
       const keys = (await withTimeout(this.storage.keys(`${CONFLICT_PREFIX}${source}/`))).filter((key) => key !== copy.copyKey && parseConflictKey(key)?.sourceKey === source);
       const values = await Promise.all(keys.map(async (key) => [key, await withTimeout(this.storage.getWithRev(key))] as const));
-      return values.filter(([, there]) => there && lookOf(there.value) === look).map(([key]) => key).sort();
+      return values.filter(([, there]) => there && lookOf(there.value, true) === look).map(([key]) => key).sort();
     };
     let [twin] = await twins();
     if (twin && twin > copy.copyKey) {
@@ -133,7 +129,7 @@ export class ConflictCopies {
   private async claim(copyKey: string, value: string, look: string): Promise<Copy | null> {
     for (;;) {
       const found = await withTimeout(this.storage.getWithRev(copyKey));
-      if (!found || (found.value !== value && lookOf(found.value) !== look)) return null;
+      if (!found || (found.value !== value && lookOf(found.value, true) !== look)) return null;
       // Written here without an answer. With its first revision nobody else has taken it since.
       if (this.unclear.has(copyKey) && found.value === value && found.rev === 1) return { copyKey, rev: 1, value, made: true };
       try {

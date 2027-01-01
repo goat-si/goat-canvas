@@ -4,7 +4,7 @@ Clean-room MIT HTML/CSS visual UI design canvas — runs standalone in any moder
 
 - **Real HTML & CSS artboards.** Every artboard renders inside its own Shadow DOM root and exports cleanly to React + Tailwind or inline-CSS HTML.
 - **People and agents edit together.** Ten typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, screenshot (`1x`/`2x`/`3x`), export code, and comment live with visual pulse feedback.
-- **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create). If two windows edit one artboard at the same time, text, styles, attributes and new layers of both stay. Where both set the same thing, the person's value stays and undo leads back to the other one. For everything else the person's version is kept under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
+- **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create). If two windows edit one artboard at the same time, text, styles, attributes and new layers of both stay. If an agent has set the same thing as a person, the person's value stays and undo leads back to the other one. For everything else, also if two people set the same thing, the person's version is kept under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
 - **Zero network, single-file bundle.** `vite build` inlines all JS/CSS into a single `dist/index.html` (< 2 MiB, well under GOAT's 32 MiB cap) that runs under strict CSP (`default-src 'none'`).
 
 ---
@@ -183,7 +183,7 @@ offer the HTML as selectable text to save yourself.
 
 - **Inside GOAT:** Uses `window.goat.storage` with `getWithRev`, `onChange`, and optimistic `set(key, value, { expectedRev, keepConflict: false })` (including `expectedRev: 0` on first create). On HTTP 409 conflicts, text, styles, attributes and new layers go on top of the newer version. For any other edit of a person Canvas writes `conflict/<key>/<ms>`.
 - **Standalone browser:** Uses IndexedDB with identical revision rules and cross-tab `BroadcastChannel` sync (falling back to in-memory storage inside restricted sandboxes).
-- **Text edits.** Changes of others do not close or change an open text editor. Your words replace what others have set meanwhile. If the layer was deleted, committing stores your draft as a conflict copy.
+- **Text edits.** Changes of others do not close or change an open text editor. Your words replace what an agent has set meanwhile. If another person has changed the text, or if the layer was deleted, committing stores your draft as a conflict copy.
   Restore it beside the current artboard or discard it. Saved copies are available after reloading. They stay
   until you restore or discard them. If a draft cannot be saved, copy its text or retry before closing the tab.
 - **Conflict & offline helpers (`src/storage/conflicts.ts`):** Provides `listConflictCopies`, `restoreConflictCopy` (non-destructive side-by-side or replace mode), `dismissConflictCopy`, and a bounded key-coalescing `OfflineWriteQueue` for replaying queued offline writes safely.

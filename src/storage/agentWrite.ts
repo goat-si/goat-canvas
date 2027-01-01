@@ -2,7 +2,7 @@ import { nextFrameRevision } from "../core/frameRevision.ts";
 import { diffDocs, type HistoryEntry, repairTree } from "../core/history.ts";
 import { COMMENT_PREFIX, FRAME_PREFIX, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex, serializeComment, serializeFrame, serializeIndex } from "../core/records.ts";
 import { orderBack, sameNode, shallowEqual, subtreeIds } from "../core/tree.ts";
-import type { CanvasDoc } from "../core/types.ts";
+import type { CanvasDoc, LayerNode } from "../core/types.ts";
 import { sameEdits } from "../core/versions.ts";
 import { withTimeout } from "./conflictCopies.ts";
 import { writeOrder } from "./order.ts";
@@ -68,6 +68,8 @@ export interface Access {
   write(key: string, value: string | null, rev: number): Promise<number>;
   /** Whether the writes of this minute are used up. */
   isSpent(): boolean;
+  /** Whether the storage has told that another window has deleted this record after `rev`. */
+  isDeletedByOthers(key: string, rev: number): boolean;
   /** The name under which the edits are noted. */
   readonly author: string;
 }
@@ -131,6 +133,14 @@ export class AgentWrite<T> {
   /** Whether all of the change is stored, or whether the storage has confirmed that nothing had to be changed. */
   get isWhole(): boolean {
     return this.code === undefined && (this.outcomes.size > 0 || this.isDone) && [...this.outcomes.values()].every((outcome) => outcome === "stored");
+  }
+
+  /** Whether `slot` is the newest version of this record that the call knows of. */
+  isShown(key: string, slot: Slot | undefined): boolean {
+    const sent = this.sent.get(key);
+    if (this.outcomes.get(key) === "conflict") return false;
+    if (sent) return this.outcomes.get(key) === "stored" && (slot?.value ?? null) === sent.value && (sent.value === null || slot?.rev === sent.rev);
+    return (slot?.rev ?? 0) === (this.base.slots.get(key)?.rev ?? 0);
   }
 
   /** The step that leads back from these records of the change. */
@@ -322,8 +332,8 @@ export class AgentWrite<T> {
     else if (access.isSpent()) this.code = "rate_limited";
     else this.code = undefined;
     if (this.code) return "refused";
-    const landed = (at: number): Outcome => {
-      this.sent.set(key, { ...sent, rev: at });
+    const landed = (at: number, now = value): Outcome => {
+      this.sent.set(key, { ...sent, value: now, rev: at, ...(now === value ? {} : { isShared: true }) });
       this.outcomes.set(key, "stored");
       this.land(key, this.sent.get(key)!);
       this.code = undefined;
@@ -346,10 +356,12 @@ export class AgentWrite<T> {
       }
       const there = await this.read(key).catch(() => undefined);
       if (there === undefined) return unclear ? "unknown" : "conflict";
-      if ((there?.value ?? null) === value && (value !== null || unclear)) return landed(there?.rev ?? 0);
+      // The record is gone, but someone else has deleted it. There is nothing left to do here, and nothing to undo.
+      const isTheirs = value === null && !there && access.isDeletedByOthers(key, rev);
+      if ((there?.value ?? null) === value && (value !== null || unclear) && !isTheirs) return landed(there?.rev ?? 0);
       const isNewer = (there?.rev ?? 0) !== rev;
       // An earlier send can have arrived, and someone can have built on it.
-      if (unclear && isNewer) return there && holdsAll(key, sent, there.value, access.author) ? landed(there.rev) : "unknown";
+      if (unclear && isNewer && !isTheirs) return there && holdsAll(key, sent, there.value, access.author) ? landed(there.rev, there.value) : "unknown";
       // A record that is missing can also have been made and deleted again. Sending it once more would bring it back.
       if (unclear && (rev === 0 || sends >= SENDS)) return "unknown";
       if (isNewer || sends >= SENDS) {
@@ -367,10 +379,10 @@ export class AgentWrite<T> {
     const frame = change.doc.frames[idOf(key)]!;
     const rev = nextFrameRevision(frame.rev);
     const doc = { ...change.doc, frames: { ...change.doc.frames, [frame.id]: { ...frame, rev } } };
-    if (!this.isOpen || this.access.isSpent()) return;
+    const sent = this.sent.get(key)!;
+    if (!this.isOpen || this.access.isSpent() || sent.isShared) return;
     try {
       const value = serializeFrame(doc, frame.id, surveyOf(doc, this.slots).guests.get(key));
-      const sent = this.sent.get(key)!;
       this.sent.set(key, { ...sent, value, rev: await this.access.write(key, value, sent.rev) });
       this.change = { ...change, doc };
     } catch {
@@ -379,21 +391,26 @@ export class AgentWrite<T> {
   }
 
   /**
-   * Everything is stored. But an artboard or a component that the change refers to can have been deleted at the same moment. And someone
-   * can have taken a layer to another artboard while it was deleted here. Then it is still there.
+   * Everything is stored. But an artboard or a component that the change refers to can have been deleted at the same moment. And while
+   * something was deleted here, someone can have taken a layer of it to another artboard, or have put a link or an instance there that
+   * leads to it. The answer names those artboards, because nothing else tells that the two changes do not fit together.
    */
   private async checkUses(): Promise<void> {
     this.isDone = true;
     if (this.sent.size === 0) return;
     const { doc, uses } = this.change!;
-    const deleted = Object.values(this.base.doc.nodes).filter((node) => !doc.nodes[node.id] && !node.sourceId);
+    const before = this.base.doc;
+    const deleted = Object.values(before.nodes).filter((node) => !doc.nodes[node.id] && !node.sourceId);
+    /** Whether a layer leads to an artboard or a component that this change has taken away. */
+    const isCut = ({ linkToArtboardId: link, instanceOf: master }: LayerNode) =>
+      Boolean((link && before.frames[link] && !doc.frames[link]) || (master && before.nodes[master]?.component && !doc.nodes[master]?.component));
     if (deleted.length > 0) {
       const keys = (await withTimeout(this.access.storage.keys(FRAME_PREFIX)).catch(() => [])).filter((key) => !this.outcomes.has(key));
       await Promise.all(keys.map(async (key) => {
         const there = await this.read(key).catch(() => null);
         if ((there?.rev ?? 0) === (this.base.slots.get(key)?.rev ?? 0)) return;
         const nodes = (there && parseFrame(there.value)?.nodes) ?? {};
-        if (!deleted.some(({ id, moves = 0 }) => nodes[id] && (nodes[id].moves ?? 0) > moves)) return;
+        if (!deleted.some(({ id, moves = 0 }) => nodes[id] && (nodes[id].moves ?? 0) > moves) && !Object.values(nodes).some(isCut)) return;
         this.seen.add(key);
         this.outcomes.set(key, "conflict");
       }));

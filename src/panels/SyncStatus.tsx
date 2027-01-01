@@ -1,6 +1,7 @@
 import { IconButton } from "../components/controls.tsx";
 import { useT } from "../app/locale.ts";
 import { frameOf } from "../core/tree.ts";
+import { saveStatusOf } from "../state/editor.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { innermost } from "./changedLayers.ts";
 
@@ -10,7 +11,7 @@ export function SyncStatus() {
   const { editor, view } = useApp();
   const t = useT();
   const storage = useEditor((state) => state.storage);
-  const status = useEditor((state) => state.status);
+  const status = useEditor(saveStatusOf);
   const outside = useEditor((state) => state.outside);
   const conflicts = useEditor((state) => state.conflicts);
   const doc = useEditor((state) => state.doc);
@@ -18,7 +19,7 @@ export function SyncStatus() {
   const lost = storage?.kind === "memory";
   const bad = lost || status.state === "error";
   const place = storage?.kind === "goat" ? "GOAT Sync" : lost ? t("No storage") : t("This browser");
-  const state = lost ? t("Closing this window loses the work") : { saved: storage?.kind === "goat" ? t("Live, all changes stored") : t("All changes stored"), saving: t("Storing changes"), unsaved: t("Waiting to store"), error: status.detail ?? t("Changes are not stored") }[status.state];
+  const state = lost ? t("Closing this window loses the work") : { saved: storage?.kind === "goat" ? t("Live, all changes stored") : t("All changes stored"), saving: t("Storing changes"), unsaved: t("Waiting to store"), error: t(status.detail ?? "Changes are not stored") }[status.state];
   const show = () => {
     // Changes on several pages are shown one page at a time, the first one now.
     const pageId = frameOf(doc, changed[0]!)?.pageId;

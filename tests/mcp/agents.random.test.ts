@@ -3,9 +3,10 @@ import { applyLayerPatches } from "../../src/core/patch.ts";
 import { rootIdOf } from "../../src/core/tree.ts";
 import type { CanvasDoc, LayerNode, LayerPatchOp } from "../../src/core/types.ts";
 import { MemoryCells } from "../../src/storage/memory.ts";
+import { saveStatusOf } from "../../src/state/editor.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
 import { canEditText } from "../../src/interaction/textEdit.ts";
-import { busyDoc, type Fact, factsOf, readBy, stillOpen, type View, viewOfCopy, viewOfReplaced } from "../facts.ts";
+import { busyDoc, type Fact, factsOf, readBy, stillOpen, type View, viewOfCopy } from "../facts.ts";
 import { treeProblems } from "../helpers.ts";
 import { type Answer, finish, openPage, type Page, slow, typeInto } from "../page.ts";
 import { generator } from "../storage/unreliable.ts";
@@ -32,8 +33,8 @@ const FIRST = Number(process.env.AGENT_FIRST ?? 1);
  * Three pages on one storage that answers late, sometimes loses an answer and sometimes refuses. On each page an agent works,
  * and on two of them a person too, who also types. Every answer must be true: what was applied is there, what was refused is
  * not. The finished words of a person are shown, unless someone who saw them has replaced them or deleted the layer. If the
- * layer went away while they typed, a copy has the words. And whatever else a person has done is in the document, in a copy or one
- * undo away, unless someone who saw it has changed it.
+ * layer went away while they typed, a copy has the words. And whatever else a person has done is in the document or in a copy, unless
+ * someone who saw it has changed it.
  */
 it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three agents beside two people are true (seed %i)", async (seed) => {
   const random = generator(seed * 7919);
@@ -44,19 +45,31 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
     return array;
   });
   const cells = new MemoryCells();
-  const views: View[] = [];
+  /** Every write of an artboard that has reached the storage. */
+  const log: { readonly by: string; readonly was: string | null; readonly value: string | null }[] = [];
+  const last = new Map<string, string | null>();
+  cells.listeners.add(({ key, source }) => {
+    const { value } = cells.cells.get(key)!;
+    if (key.startsWith("canvas/frame/")) log.push({ by: source, was: last.get(key) ?? null, value });
+    last.set(key, value);
+  });
   let rough = false;
   const unreliable = (storage: CanvasStorage): CanvasStorage => {
     const write = async <T>(work: () => Promise<T>): Promise<T> => {
       if (rough && random(25) === 0) throw new Error("quota_exceeded");
       const result = await work();
-      if (rough && random(25) === 0) throw new Error("storage_failed");
+      if (rough && random(12) === 0) {
+        // Whoever waits for the answer learns late that there is none. Others can have built on the record by then.
+        await new Promise((resolve) => setTimeout(resolve, random(2) * random(3000)));
+        throw new Error("storage_failed");
+      }
       return result;
     };
     return slow(5, 160, () => random(1000) / 1000)({ ...storage, set: (key, value, options) => write(() => storage.set(key, value, options)), delete: (key, options) => write(() => storage.delete(key, options)) });
   };
   const pages: Page[] = [];
-  for (const name of ["one", "two", "three"]) pages.push(await openPage(cells, name, unreliable, busyDoc));
+  const names = ["one", "two", "three"];
+  for (const name of names) pages.push(await openPage(cells, name, unreliable, busyDoc));
   rough = true;
   const answers: { readonly id: string; readonly ops: readonly LayerPatchOp[]; readonly answer: Answer }[] = [];
   /** Layers that someone has asked to delete, with everything that was in them on any page. */
@@ -82,13 +95,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
     const adopt = editor.adopt.bind(editor);
     editor.adopt = (doc, changed, replaced) => {
       adopt(doc, changed, replaced);
-      // Two people have set the same text. The later one is shown, and undo leads back to the other.
-      for (const { theirs, fields } of replaced ?? []) views.push(viewOfReplaced(theirs, fields));
-      for (const { theirs: { id, text = "" }, fields } of replaced ?? []) {
-        if (!fields.includes("text") || !words.has(text)) continue;
-        expect(editor.state.history.past.some((step) => step.nodes.get(id)?.[0]?.text === text), `${text} can be reached with undo`).toBe(true);
-        words.delete(text);
-      }
+      // Undo in one window is no place for the words of another person. Only what an agent has set may be there.
+      for (const { theirs: { text = "" }, fields } of replaced ?? []) expect(fields.includes("text") && words.has(text), text).toBe(false);
     };
   }
   let facts: Fact[] = [];
@@ -164,13 +172,18 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
       // What the agent could see when it called, and what it has made of that.
       const before = page.editor.state.doc;
       const known = readBy(page.sync);
+      const [since, name] = [log.length, names[pages.indexOf(page)]!];
       calls.push(page.patch(ops).then((answer) => {
         answers.push({ id, ops, answer });
         if (gone && (answer.ok || answer.code === "unconfirmed" || answer.code === "partly_saved")) for (const layer of [...gone, ...inside(target!)]) deleted.add(layer);
         const done = answer.ok || answer.code === "unconfirmed" || answer.code === "partly_saved";
         if (!done) return;
         const after = attempt(before, ops);
-        facts = stillOpen(facts, before, after, known);
+        // An agent that puts a layer somewhere on purpose ends the order that was stored there. An order that came later is not its to end.
+        const moved = new Set(ops.flatMap((op) => (op.op === "move" ? [op.nodeId] : [])));
+        const mine = log.slice(since).filter(({ by }) => by === name);
+        const isEnded = (fact: Fact) => fact.pair?.some((id) => moved.has(id)) && mine.some(({ was, value }) => Boolean(was && value) && fact.holds(viewOfCopy(was!)) && !fact.holds(viewOfCopy(value!)));
+        facts = stillOpen(facts, before, after, known).filter((fact) => !isEnded(fact));
         settleWords(seen, (word, layer) => after.nodes[layer]?.text === word);
       }));
     }
@@ -202,13 +215,13 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
   expect(answers.filter(({ answer }) => answer.ok).length).toBeGreaterThan(5);
   const visible = [...Object.values(nodes).map(({ text }) => text), ...copies].join("\n");
   expect([...words].filter(([word]) => !visible.includes(word)), "lost words").toEqual([]);
-  const shownIn: View[] = [fresh.editor.state.doc, ...views, ...copies.map(viewOfCopy)];
+  const shownIn: View[] = [fresh.editor.state.doc, ...copies.map(viewOfCopy)];
   const cameBack = (fact: Fact) => fact.pair?.some((id) => gone.has(id) || deleted.has(id)) ?? false;
   expect(facts.filter((fact) => !cameBack(fact) && !shownIn.some((view) => fact.holds(view))).map(({ name }) => name), "lost without a word").toEqual([]);
   expect(pages[2]!.editor.state.conflicts, "copies in the window that only an agent uses").toEqual([]);
   for (const { editor } of pages) {
     expect(treeProblems(editor.state.doc)).toEqual([]);
-    expect(editor.state.status).toEqual({ state: "saved" });
+    expect(saveStatusOf(editor.state)).toEqual({ state: "saved" });
     expect(Object.keys(editor.state.doc.nodes).sort()).toEqual(Object.keys(nodes).sort());
   }
 });

@@ -4,7 +4,7 @@ import type { FrameRecord } from "../core/records.ts";
 import { settle } from "../core/patch.ts";
 import { ancestorsOf, rootIdOf, sameList, subtreeIds } from "../core/tree.ts";
 import type { CanvasDoc, LayerNode } from "../core/types.ts";
-import { changedFields, createAuthor, editCount, lostEdits, read, same, setLast } from "../core/versions.ts";
+import { changedFields, createAuthor, editCount, isAgents, lostEdits, read, same, setLast } from "../core/versions.ts";
 
 /** What a person has changed in an artboard and not stored yet, where it can be put into a newer version without a doubt. */
 interface Edits {
@@ -90,8 +90,9 @@ const linksAbove = (doc: CanvasDoc, id: string) => [doc.nodes[id]!, ...ancestors
 
 /**
  * Sets the fields of `edits` in `nodes`. `baseOf` gives the version of a layer that both sides started from, and `theirsOf` the one
- * that someone else has stored since. Where both have set the same field, the person's value is shown, because it was set last. Answers what it came before, or
- * null if a layer cannot take the value any more.
+ * that someone else has stored since. If an agent has set the same field, the person's value is shown, because it was set last. Answers
+ * what it came before. null if a layer cannot take the value any more, or if another person has set the same field: undo in one window
+ * is no place for the words of someone else.
  */
 function setFields(nodes: Record<string, LayerNode>, edits: Edits["fields"], shown: CanvasDoc, baseOf: LayerOf, theirsOf: LayerOf, author: string): Replaced | null {
   const replaced = new Map<string, { was: LayerNode; theirs: LayerNode; fields: string[] }>();
@@ -102,6 +103,7 @@ function setFields(nodes: Record<string, LayerNode>, edits: Edits["fields"], sho
     // Whoever has set it there has seen this edit, because a save without an answer did arrive. So theirs is the later one.
     if (!equal && mine.edits?.[field] && !lostEdits(mine, theirs).includes(field) && editCount(theirs, field) > editCount(mine, field)) continue;
     if (theirs.edits?.[field] !== was.edits?.[field] || !same(read(was, field), read(theirs, field))) {
+      if (!equal && !isAgents(theirs, field)) return null;
       const item = replaced.get(id) ?? { was, theirs, fields: [] };
       item.fields.push(field);
       replaced.set(id, item);

@@ -12,6 +12,12 @@ export function nextFrameRevision(rev: number): number {
   return rev + (rev % 2 === 0 ? 1 : 2);
 }
 
+/** A revision for what only this window shows at the moment. No stored version ever has it, so what was read here cannot pass for one. */
+export function passingRevision(): number {
+  const [high, low] = crypto.getRandomValues(new Uint32Array(2));
+  return PROJECTED + 2 * ((high! % 2 ** 19) * 2 ** 32 + low!);
+}
+
 /** A projection is identified by the stored revision and the revisions of
  * its contributing frames. Distinguish equal totals with different sources.
  * These are document preconditions, never the storage adapter's CAS token. */

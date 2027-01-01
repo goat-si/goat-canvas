@@ -15,7 +15,11 @@ export function unreliable(storage: CanvasStorage, random: (limit: number) => nu
     await new Promise((resolve) => setTimeout(resolve, random(60)));
     const result = await work();
     await new Promise((resolve) => setTimeout(resolve, random(60)));
-    if (write && !calm() && random(12) === 0) throw new Error("storage_timeout");
+    if (write && !calm() && random(12) === 0) {
+      // Sometimes only after a while, when others have built on it already.
+      await new Promise((resolve) => setTimeout(resolve, random(2) * random(3000)));
+      throw new Error("storage_timeout");
+    }
     return result;
   };
   return {

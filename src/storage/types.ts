@@ -22,7 +22,10 @@ export interface CanvasStorage {
   /** False when the host ignores `expectedRev`, so the last write wins. */
   readonly optimistic: boolean;
   readonly maxValueBytes: number;
+  /** How many writes this window allows itself. */
   readonly writesPerMinute: number;
+  /** How many writes the host takes from all windows together. Missing if there is no such limit. */
+  readonly sharedWritesPerMinute?: number;
   readonly saveDelayMs: number;
   getWithRev(key: string): Promise<StoredValue | null>;
   /** Rejects with `Error("conflict")` and writes nothing when `expectedRev` is not the current revision. */

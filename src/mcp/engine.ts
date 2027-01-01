@@ -187,10 +187,12 @@ function ownIds(host: McpHost, ops: readonly LayerPatchOp[]): { ops: readonly La
   if (!host.newId) return { ops, ids };
   const { nodes } = host.getDoc();
   const before = host.pin?.ids ?? {};
+  /** Layers that this call deletes. A new one under the same ID is another layer. */
+  const gone = new Set<string>();
   const own = (index: number, node: LayerNodeInput): LayerNodeInput => {
     if ("html" in node || typeof node !== "object" || node === null) return node;
     const { id } = node;
-    if (isId(id) && (!nodes[id] || Object.hasOwn(before, id))) {
+    if (isId(id) && (!nodes[id] || gone.has(id) || Object.hasOwn(before, id))) {
       if (Object.hasOwn(ids, id)) throw new ToolError("id_in_use", `ID ${id} is already in use. Nothing was applied`, { opIndex: index });
       ids[id] = before[id] ?? host.newId!(startOf(id), index, id);
     }
@@ -200,6 +202,7 @@ function ownIds(host: McpHost, ops: readonly LayerPatchOp[]): { ops: readonly La
     const next: Record<string, unknown> = { ...op };
     for (const key of ["nodeId", "parentId", "linkToArtboardId"]) if (typeof next[key] === "string" && Object.hasOwn(ids, next[key])) next[key] = ids[next[key]];
     if (op.op === "insert") next.node = own(index, op.node);
+    if (op.op === "delete" && nodes[op.nodeId]) for (const layer of subtreeIds(nodes, op.nodeId)) gone.add(layer);
     return next as unknown as LayerPatchOp;
   });
   if (host.pin) host.pin.ids = ids;

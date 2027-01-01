@@ -425,6 +425,43 @@ describe("the person's autosave", () => {
     expect(page.editor.state.doc.nodes.title!.text).toBe("News");
   });
 
+  it("finds room although the agents of four other windows use up the writes that the host takes from all", async () => {
+    const cells = new MemoryCells();
+    let taken: number[] = [];
+    const shared: Change = (storage) => {
+      const count = () => {
+        taken = taken.filter((at) => at > Date.now() - 60_000);
+        if (taken.length >= 240) throw new Error("rate_limited");
+        taken.push(Date.now());
+      };
+      return {
+        ...storage, writesPerMinute: 110, sharedWritesPerMinute: 240, saveDelayMs: 900,
+        set: async (...args) => (count(), storage.set(...args)), delete: async (...args) => (count(), storage.delete(...args)),
+      };
+    };
+    const person = await openPage(cells, "person", shared);
+    const agents = [];
+    for (let i = 0; i < 4; i += 1) agents.push(await openPage(cells, `agent-${i}`, shared));
+    let isBusy = true;
+    const answers = new Set<string>();
+    const work = agents.map(async (page, i) => {
+      for (let n = 0; isBusy; n += 1) {
+        const answer = await page.patch([{ op: "update_attrs", nodeId: i % 2 ? "side" : "hero", attrs: { [`data-${i}`]: String(n) } }]);
+        answers.add(answer.ok ? "ok" : `${answer.code} ${answer.details.reason}`);
+        await wait(250);
+      }
+    });
+    for (const color of ["red", "green", "blue", "pink"]) {
+      await tick(25_000);
+      styled(person, color);
+      await tick(3000);
+      expect(isSaved(cells, color), color).toBe(true);
+    }
+    isBusy = false;
+    await finish(Promise.all(work));
+    expect([...answers].sort()).toEqual(["not_saved rate_limited", "ok"]);
+  }, 60_000);
+
   it("does not run out of writes because agents are busy", async () => {
     const cells = new MemoryCells();
     const page = await openPage(cells, "a", (storage) => ({ ...storage, writesPerMinute: 110, saveDelayMs: 900 }));

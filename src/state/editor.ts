@@ -7,6 +7,7 @@ import { applyLayerPatches, PatchError, settle } from "../core/patch.ts";
 import { dismissConflictCopy, listConflictCopies, restoreConflictCopy } from "../storage/conflicts.ts";
 import { withTimeout } from "../storage/conflictCopies.ts";
 import { errorCode } from "../storage/types.ts";
+import { isAgents } from "../core/versions.ts";
 import { drawingRoot, losesPlace, rootIdOf, shallowEqual } from "../core/tree.ts";
 import { checkTokenLimit, sanitizeTokens, type TokenMap } from "../core/tokens.ts";
 import type { CanvasDoc, LayerNode, LayerPatchOp, PatchResult } from "../core/types.ts";
@@ -53,6 +54,14 @@ interface PendingDraft {
   readonly text: string;
   readonly error?: string;
 }
+
+const DRAFT_RETRY_MS = 5000;
+const KEEPING_TEXT: SaveStatus = { state: "saving" };
+const TEXT_NOT_SAVED: SaveStatus = { state: "error", detail: "Text not saved." };
+
+/** What the window says about saving. Finished words that are neither in the document nor in a copy are not saved. */
+export const saveStatusOf = ({ status, drafts }: Pick<EditorState, "status" | "drafts">): SaveStatus =>
+  (status.state === "error" || drafts.length === 0 ? status : drafts.some(({ error }) => error) ? TEXT_NOT_SAVED : KEEPING_TEXT);
 
 export interface EditorState {
   readonly drafts: readonly PendingDraft[];
@@ -374,18 +383,21 @@ export class Editor {
     this.set({ conflicts: [...this.state.conflicts.filter((item) => item.copyKey !== notice.copyKey), notice] });
   }
   /**
-   * Puts the finished words into the document. They replace what others have set meanwhile, and undo leads back to that. Only if
-   * the layer is gone or holds other layers now, the words are kept in a copy of the artboard.
+   * Puts the finished words into the document. They replace what an agent has set meanwhile, and undo leads back to that. If another
+   * person has set the text, or if the layer is gone or holds other layers now, the words are kept in a copy of the artboard.
    */
   commitText(start: CanvasDoc, id: string, text: string): void {
     const current = this.state.doc.nodes[id];
     if (start.nodes[id]!.text === text || current?.text === text) return;
-    if (current?.text !== undefined && current.children.length === 0 && this.edit([{ op: "update_text", nodeId: id, text }], "Edit text")) return;
+    const isPersons = current !== undefined && current.edits?.text !== start.nodes[id]!.edits?.text && !isAgents(current, "text");
+    if (current?.text !== undefined && current.children.length === 0 && !isPersons && this.edit([{ op: "update_text", nodeId: id, text }], "Edit text")) return;
     void this.saveDraft({ doc: start, id, text, ticket: {} });
   }
 
-  async saveDraft(draft: PendingDraft): Promise<void> {
-    const pending = { ...draft, error: undefined };
+  /** Keeps the words in a copy. If the storage does not take it, this is tried again until it does. */
+  async saveDraft(draft: PendingDraft, isRetry = false): Promise<void> {
+    // The buttons stay where they are while the window tries again by itself.
+    const pending = isRetry ? draft : { ...draft, error: undefined };
     this.set({ drafts: [...this.state.drafts.filter((item) => item !== draft), pending] });
     try {
       if (!this.sync) throw new Error("Storage is unavailable");
@@ -396,6 +408,7 @@ export class Editor {
     } catch (error) {
       const failed = { ...draft, error: error instanceof Error ? error.message : "Storage is unavailable" };
       this.set({ drafts: this.state.drafts.map((item) => item === pending ? failed : item) });
+      setTimeout(() => void (this.state.drafts.includes(failed) && this.saveDraft(failed, true)), DRAFT_RETRY_MS);
     }
   }
 

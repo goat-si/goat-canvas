@@ -27,12 +27,6 @@ export function viewOfCopy(value: string): View {
   const record = parseFrame(value);
   return record ? { nodes: record.nodes, frames: { [record.frame.id]: record.frame } } : { nodes: {}, frames: {} };
 }
-/** What undo leads back to where a person's value came before someone else's. Only the named fields count. */
-export const viewOfReplaced = (theirs: LayerNode, fields: readonly string[]): View => {
-  const only = (group: "styles" | "attrs") => Object.fromEntries(Object.entries(theirs[group]).filter(([key]) => fields.includes(`${group}.${key}`)));
-  return { frames: {}, nodes: { [theirs.id]: { id: theirs.id, tag: theirs.tag, name: "", parentId: null, children: [], styles: only("styles"), attrs: only("attrs"), ...(fields.includes("text") ? { text: theirs.text } : {}) } as LayerNode } };
-};
-
 /** All pairs that stand the other way round than before: each was put before the other by this step. */
 function turned(was: readonly string[], now: readonly string[]): (readonly [string, string])[] {
   const common = now.filter((id) => was.includes(id));

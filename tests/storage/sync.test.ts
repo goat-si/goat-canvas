@@ -4,7 +4,6 @@ import { decodeDoc, encodeDoc } from "../../mcp-server/fileHost.ts";
 import { addComment, replyToComment } from "../../src/core/comments.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../../src/core/pages.ts";
 import { serializeFrame } from "../../src/core/records.ts";
-import { read } from "../../src/core/versions.ts";
 import { resolveStyleTokens, resolveTokenValue } from "../../src/core/tokens.ts";
 import type { CanvasDoc, LayerPatchOp } from "../../src/core/types.ts";
 import { goatStorage } from "../../src/storage/goat.ts";
@@ -17,8 +16,6 @@ class Client {
   doc: CanvasDoc = createDoc();
   adopted: string[][] = [];
   conflicts: ConflictNotice[] = [];
-  /** Values of others that an edit of this client came before. */
-  replaced: unknown[] = [];
   statuses: SaveStatus[] = [];
   readonly sync: DocSync;
   readonly storage: CanvasStorage;
@@ -26,8 +23,7 @@ class Client {
     this.storage = change(memoryStorage(cells, name));
     this.sync = new DocSync(this.storage, {
       getDoc: () => this.doc,
-      adopt: (doc, changed, replaced) => {
-        for (const { theirs, fields } of replaced ?? []) this.replaced.push(...fields.map((field) => read(theirs, field)));
+      adopt: (doc, changed) => {
         this.doc = doc;
         this.adopted.push([...changed]);
       },
@@ -323,7 +319,7 @@ describe("DocSync", () => {
     const cells = new MemoryCells();
     const one = await new Client(cells, "one").open(sampleDoc());
     const two = await new Client(cells, "two").open();
-    two.edit([{ op: "rename", nodeId: "title", name: "Mine" }]);
+    two.edit([text("title", "Mine")]);
     one.edit([text("title", "Theirs")]);
     await one.sync.flush();
     await settle();
@@ -686,7 +682,7 @@ describe("DocSync", () => {
         return result;
       },
     })).open();
-    two.edit([{ op: "rename", nodeId: "title", name: "Mine" }]);
+    two.edit([text("title", "Mine")]);
     one.edit([text("title", "Theirs")]);
     await one.sync.flush();
     await vi.advanceTimersByTimeAsync(60_000);
@@ -800,7 +796,7 @@ describe("DocSync", () => {
     }
   });
 
-  it("keeps both texts within reach when two people change the same one while its group moves", async () => {
+  it("keeps both versions when two people change the same text while its group moves", async () => {
     for (const oneFirst of [true, false]) {
       const cells = new MemoryCells();
       const one = await new Client(cells, "one").open(sampleDoc());
@@ -815,10 +811,8 @@ describe("DocSync", () => {
       expect(["From one", "From two"]).toContain(shown);
       for (const doc of docs) expect(doc.nodes.a!.text).toBe(shown);
       const other = shown === "From one" ? "From two" : "From one";
-      // The one who made the other text gets there with undo, or has it in a copy.
-      const inCopy = copies(cells).some(([, cell]) => cell.value!.includes(other));
-      expect(inCopy || (shown === "From one" ? one : two).replaced.includes(other), `${other} can be reached`).toBe(true);
-      expect(one.conflicts.length + two.conflicts.length).toBe(inCopy ? 1 : 0);
+      expect(copies(cells).some(([, cell]) => cell.value!.includes(other)), `${other} is in a conflict copy`).toBe(true);
+      expect(one.conflicts.length + two.conflicts.length).toBeGreaterThan(0);
     }
   });
 

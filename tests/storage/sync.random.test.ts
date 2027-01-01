@@ -47,8 +47,6 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   let calm = false;
   let writes = 0;
   const watcherWrites: string[] = [];
-  // What another edit came before. One of the two windows is told, so that undo leads back to it.
-  const replacedWords: string[] = [];
   cells.listeners.add(({ key, source }) => {
     writes += 1;
     if (source === "watcher") watcherWrites.push(key);
@@ -60,11 +58,7 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   const open = async (name: string): Promise<Client> => {
     const client: Client = { doc: sampleDoc(), sync: null as unknown as DocSync, status: { state: "saved" } };
     client.sync = new DocSync(unreliable(limited(memoryStorage(cells, name)), random, () => calm), {
-      getDoc: () => client.doc, onStatus: (status) => void (client.status = status), onConflict: () => {},
-      adopt(doc, _changed, replaced) {
-        client.doc = doc;
-        for (const { theirs, fields } of replaced ?? []) replacedWords.push(...fields.flatMap((field) => (field === "text" ? [theirs.text ?? ""] : field === "attrs.title" ? [theirs.attrs.title ?? ""] : [])));
-      },
+      getDoc: () => client.doc, onStatus: (status) => void (client.status = status), onConflict: () => {}, adopt: (doc) => void (client.doc = doc),
     });
     const loading = client.sync.load();
     await vi.advanceTimersByTimeAsync(2000);
@@ -131,7 +125,7 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   expect([...inserted].filter((id) => !deleted.has(id) && !kept.includes(`"id":"${id}"`)), "lost layers").toEqual([]);
   for (const { status } of everyone) expect(["saved", "error"], "nobody is left waiting").toContain(status.state);
   // A stale stored copy does not count: what a fresh client shows, a conflict copy, or the screen of its author if it is refused.
-  const visible = [...copies, ...replacedWords, JSON.stringify(Object.values(fresh.doc.nodes)), ...people.filter(({ status }) => status.state === "error").map(({ doc }) => JSON.stringify(Object.values(doc.nodes)))].join("\n");
+  const visible = [...copies, JSON.stringify(Object.values(fresh.doc.nodes)), ...people.filter(({ status }) => status.state === "error").map(({ doc }) => JSON.stringify(Object.values(doc.nodes)))].join("\n");
   expect([...words].filter(([word]) => !visible.includes(word)), "lost words").toEqual([]);
   for (const { doc } of everyone) {
     expect(treeProblems(doc)).toEqual([]);

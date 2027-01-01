@@ -9,7 +9,7 @@ import {
 } from "../core/records.ts";
 import { MAX_TOKENS } from "../core/tokens.ts";
 import { orderBack, rootIdOf, sameNode, shallowEqual, subtreeIds } from "../core/tree.ts";
-import { changedFields, createAuthor, losesOrder, lostEdits, mergeVersions, read, same, sameEdits } from "../core/versions.ts";
+import { changedFields, createAgent, createAuthor, losesOrder, lostEdits, mergeVersions, read, same, sameEdits } from "../core/versions.ts";
 import type { CanvasDoc, CanvasPage, LayerNode } from "../core/types.ts";
 import { ConflictCopies, THEIRS, withTimeout } from "./conflictCopies.ts";
 import { completeRestore } from "./restore.ts";
@@ -54,6 +54,8 @@ const PROBLEMS: Readonly<Record<string, string>> = {
 };
 const FULL = new Set(["quota_exceeded", "disk_space_low"]);
 const RETRY_MS = 5_000;
+/** The part of the shared writes of a minute that agents leave to people. */
+const KEPT_FOR_PEOPLE = 40;
 /** The source of a notice that this window has given itself, because it does not know what is stored. */
 const UNCLEAR = "unclear";
 /** The local version of an artboard for a conflict copy: what a person sees, without guests. */
@@ -81,6 +83,13 @@ export class DocSync {
   /** No save starts by itself before this time, because the budget is used up or the storage asked for a pause. */
   private notBefore = 0;
   private writes: number[] = [];
+  /** The last write of each record that the storage has told of, and the revisions that the answers to own writes have named. */
+  private readonly lastWrites = new Map<string, StorageChange>();
+  private readonly confirmed = new Map<string, number>();
+  /** The name under which the storage tells of writes from this window, once the two have met. */
+  private ownSource: string | null = null;
+  /** The writes of the last minute that the storage has told of, from all windows. */
+  private allWrites: number[] = [];
   private stopListening: () => void = () => {};
   /** The newest change of each key that still has to be looked at. */
   private readonly news = new Map<string, StorageChange>();
@@ -90,7 +99,7 @@ export class DocSync {
   /** All names that the person has had in this window. */
   private readonly authors = new Set([this.author]);
   /** Agents in this window edit under a name of their own, so that their edits never pass for the person's. */
-  private readonly agent = createAuthor();
+  private readonly agent = createAgent();
   /** The calls of agents, one after the other. They do not wait in the queue of the person's saves, nor those behind them. */
   private agents: Promise<unknown> = Promise.resolve();
   /** The call that is writing now. What the person does meanwhile in the same artboards is saved when that is on screen. */
@@ -120,6 +129,9 @@ export class DocSync {
     // Listening starts before reading, so that a change in between is not missed.
     this.stopListening();
     this.stopListening = this.storage.onChange((event) => {
+      if (this.storage.sharedWritesPerMinute !== undefined) this.allWrites.push(Date.now());
+      this.lastWrites.set(event.key, event);
+      if (this.confirmed.get(event.key) === event.rev) this.ownSource = event.source;
       if (!event.key.startsWith("canvas/")) return;
       // Notices can arrive out of order. An older one must not hide a newer one.
       if ((this.news.get(event.key)?.rev ?? 0) <= event.rev) {
@@ -293,7 +305,11 @@ export class DocSync {
    */
   transact<T>(prepare: Prepare<T>): Promise<AgentWrite<T>> {
     const write = (from: Stored) => new AgentWrite<T>({
-      storage: this.storage, author: this.agent, isSpent: () => this.waitForBudget() > 0,
+      storage: this.storage, author: this.agent, isSpent: () => this.waitForBudget() > 0 || this.isCrowded(),
+      isDeletedByOthers: (key, rev) => {
+        const last = this.lastWrites.get(key);
+        return last?.op === "delete" && last.rev > rev && this.ownSource !== null && last.source !== this.ownSource;
+      },
       write: (key, value, rev) => this.write(key, value, rev),
     }, from, prepare);
     let run: AgentWrite<T> | null = null;
@@ -343,7 +359,8 @@ export class DocSync {
       // Not before its turn, or news that waits already would show the artboards of this call one after the other.
       isShown();
       await this.showStored(run);
-      for (const key of keys) this.askAgain(key);
+      // What is shown now need not be read again. The person's next save would have to wait for that.
+      for (const key of keys) if (!run.isShown(key, this.slots.get(key))) this.askAgain(key);
       await this.readNews();
       // Where the person has gone on editing, their save meets the newer version.
       if (keys.some((key) => this.news.has(key) && !this.held.has(key))) await this.save();
@@ -360,6 +377,13 @@ export class DocSync {
     for (const [key] of unknown) this.turnedUp(key, this.slots.get(key)?.value ?? null);
   }
 
+  /** Whether the storage has told of a newer version than the one that a call has stored. */
+  private isOutdated(key: string, { value, rev }: Sent): boolean {
+    const last = this.lastWrites.get(key);
+    if (!last) return false;
+    return value === null ? last.op === "set" && last.rev > (this.slots.get(key)?.rev ?? 0) : last.rev > rev;
+  }
+
   private isBusy(key: string): boolean {
     return key.startsWith(FRAME_PREFIX) && Boolean(this.running?.sent.has(key));
   }
@@ -373,13 +397,14 @@ export class DocSync {
     const stored = [...run.sent].filter(([key]) => key.startsWith(FRAME_PREFIX) && run.outcomes.get(key) === "stored");
     const isEdited = (key: string) => this.slots.get(key)?.ref !== this.recordOf(this.host.getDoc(), key);
     for (let tries = 0; tries < 3; tries += 1) {
-      if (stored.length === 0 || stored.some(([key, { was }]) => (this.slots.get(key)?.value ?? null) !== was)) return;
+      // Not if this window has heard of a newer version already. An artboard that is deleted since would come back.
+      if (stored.length === 0 || stored.some(([key, sent]) => (this.slots.get(key)?.value ?? null) !== sent.was || this.isOutdated(key, sent))) return;
       if (!stored.some(([key]) => isEdited(key))) {
         const built = this.compose(stored.map(([key, { value, rev }]) => ({ key, value, rev })));
         if (!this.disturbs(built.doc) && this.atRisk(built.doc).length === 0) this.apply({ ...built, changed: [] });
         return;
       }
-      if (!run.isWhole) return;
+      if (!run.isWhole || stored.some(([, { isShared }]) => isShared)) return;
       const screen = this.host.getDoc();
       const made = await run.remake(screen);
       if (!made || this.disturbs(made)) return;
@@ -519,7 +544,12 @@ export class DocSync {
       ? new Set(Object.keys(doc.tokens).filter((name) => !Object.hasOwn(this.index?.tokens ?? {}, name))) : null;
     const ready = (id: string) => !additions?.size || !subtreeIds(doc.nodes, id).some((layer) =>
       nodeTokens(doc.nodes[layer]!, doc.tokens).some((name) => additions.has(name)));
-    const frames = [...first, ...[...edited].filter((id) => !first.has(id))].filter(ready).map((id) => FRAME_PREFIX + id);
+    // If an artboard that is too large to be saved has a newer version as well, that is also open for the layers that the person has taken
+    // out of it. Saved somewhere else, their edits would pass for ones that were made with knowledge of the other version.
+    const waiting = [...this.slots].filter(([key, { refused, record, ref }]) => refused && record && this.news.has(key) && ref !== doc.frames[record.frame.id]);
+    const clashing = new Set(waiting.flatMap(([, { record }]) => Object.keys(record!.nodes)));
+    const settled = (id: string) => clashing.size === 0 || waiting.some(([key]) => key === FRAME_PREFIX + id) || !subtreeIds(doc.nodes, id).some((layer) => clashing.has(layer));
+    const frames = [...first, ...[...edited].filter((id) => !first.has(id))].filter((id) => ready(id) && settled(id)).map((id) => FRAME_PREFIX + id);
     const comments = Object.keys(doc.comments).map((id) => COMMENT_PREFIX + id).filter((key) => this.slots.get(key)?.ref !== this.recordOf(doc, key));
     return [
       ...(indexDirty && open(INDEX_KEY) ? [INDEX_KEY] : []),
@@ -542,6 +572,13 @@ export class DocSync {
     return comment ? serializeComment(comment) : null;
   }
 
+  /** Whether all windows together have used what agents may use, so that a person's save still finds room. */
+  private isCrowded(): boolean {
+    const since = Date.now() - 60_000;
+    this.allWrites = this.allWrites.filter((at) => at > since);
+    return this.allWrites.length >= (this.storage.sharedWritesPerMinute ?? Number.POSITIVE_INFINITY) - KEPT_FOR_PEOPLE;
+  }
+
   private waitForBudget(): number {
     const now = Date.now();
     this.writes = this.writes.filter((at) => now - at < 60_000);
@@ -557,7 +594,11 @@ export class DocSync {
       if (!deleted && expectedRev !== undefined) throw conflictError();
       return 0;
     }
-    return (await withTimeout(this.storage.set(key, value, options))).rev;
+    const { rev } = await withTimeout(this.storage.set(key, value, options));
+    this.confirmed.set(key, rev);
+    const last = this.lastWrites.get(key);
+    if (last?.rev === rev) this.ownSource = last.source;
+    return rev;
   }
 
   private async save(): Promise<void> {
@@ -729,7 +770,11 @@ export class DocSync {
     const layers = new Set(subtreeIds(doc.nodes, frameId));
     const sources = [...this.slots].filter(([other, slot]) => other !== key && slot.record && slot.ref !== this.recordOf(doc, other) && Object.keys(slot.record.nodes).some((layer) => layers.has(layer))).map(([other]) => other);
     const mine = serializeOwn(doc, key);
-    if (sources.length === 0 && mine && theirs && lookOf(mine) === lookOf(theirs)) {
+    const isTwin = () => {
+      const own = [...subtreeIds(doc.nodes, frameId)].filter((layer) => layer !== frameId && record?.nodes[layer]);
+      return lookOf(mine!) === lookOf(theirs!) && (own.length === 0 || lookOf(mine!, true) === lookOf(theirs!, true));
+    };
+    if (sources.length === 0 && mine && theirs && isTwin()) {
       // Two windows made the same design under different IDs. There is nothing to choose between.
       this.waitFor(key, await this.replace([entry], [], null, untouched));
       return;
@@ -740,7 +785,8 @@ export class DocSync {
 
   /**
    * `record` as the document shows it. A layer that is stored in two artboards has the newest of both, and a layer that is stored
-   * inside of a group follows it to the artboard where the group is shown. The person has not edited anything by that.
+   * inside of a group follows it to the artboard where the group is shown. The person has not edited anything by that. A version with an
+   * edit that the shown layer was made without does not count, or the two would pass for one after the other.
    */
   private shownFrom(key: string, record: FrameRecord): FrameRecord {
     const { nodes: shown } = this.host.getDoc();
@@ -750,6 +796,7 @@ export class DocSync {
       if (other === key) continue;
       for (const node of Object.values(slot.record?.nodes ?? {})) {
         const here = nodes[node.id];
+        if (shown[node.id] && lostEdits(node, shown[node.id]!).length > 0) continue;
         if (here) nodes[node.id] = mergeVersions(here, node);
         else if (inside.has(node.id) && shown[node.id]!.parentId === node.parentId) nodes[node.id] = { ...node, moves: shown[node.id]!.moves ?? 0 };
       }
@@ -801,7 +848,10 @@ export class DocSync {
       const counts = (field: string) => !was || node.edits?.[field] === was.edits?.[field] || !same(read(node, field), read(was, field));
       return lostEdits(node, now, this.authors).some(counts) || losesOrder(node, now, this.authors) || (now.parentId !== node.parentId && this.isOpenMove(node, now, home));
     };
-    return [...new Set(Object.values(doc.nodes).filter(lost).map((node) => FRAME_PREFIX + homes.get(node.id)!))];
+    // What the person has deleted, and what is not stored yet, can come back with a second stored version.
+    const back = [...this.slots].filter(([, { record, ref }]) => record && record.frame.id !== base?.frame.id && doc.frames[record.frame.id] && ref !== doc.frames[record.frame.id] &&
+      Object.values(record.nodes).some(({ id, sourceId }) => !sourceId && !doc.nodes[id] && next.nodes[id])).map(([key]) => key);
+    return [...new Set([...Object.values(doc.nodes).filter(lost).map((node) => FRAME_PREFIX + homes.get(node.id)!), ...back])];
   }
 
   /**

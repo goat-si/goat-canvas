@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LayerPatchOp } from "../../src/core/types.ts";
 import { MemoryCells } from "../../src/storage/memory.ts";
+import type { CanvasStorage } from "../../src/storage/types.ts";
 import { copiesIn, finish, layersIn, openPage, stored } from "../page.ts";
 
 beforeEach(() => void vi.useFakeTimers());
@@ -101,6 +102,35 @@ describe("a conflict copy", () => {
     expect(editDuringCopy).toBe(false);
     expect(a.editor.state.status.state).toBe("saved");
     expect(copiesIn(cells)).toContain(notice.copyKey);
+  });
+
+  it("is still due when the person moves their words out of an artboard that is too large for one", async () => {
+    const limit = (storage: CanvasStorage): CanvasStorage => ({ ...storage, maxValueBytes: 30_000, set: async (key, value, options) => {
+      if (value.length > 30_000) throw new Error("value_too_large");
+      return storage.set(key, value, options);
+    } });
+    for (let round = 0; round < 8; round += 1) {
+      const cells = new MemoryCells();
+      const [one, two, three] = [await openPage(cells, "one", limit), await openPage(cells, "two", limit), await openPage(cells, "three", limit)];
+      const src = `data:image/png;base64,${"A".repeat(40_000)}`;
+      one.editor.edit([{ op: "insert", parentId: "hero", node: { id: "big", tag: "img", attrs: { src } } }, { op: "update_text", nodeId: "title", text: "Mine" }], "Mine");
+      two.editor.edit([{ op: "update_text", nodeId: "title", text: "Theirs" }], "Theirs");
+      await finish(two.sync.flush());
+      await vi.advanceTimersByTimeAsync(3000);
+      one.editor.edit([{ op: "move", nodeId: "title", parentId: "side" }], "Move");
+      await finish(one.sync.flush());
+      await vi.advanceTimersByTimeAsync(3000);
+      // Nobody else can have seen these words, so the window says that they are not saved.
+      expect(one.editor.state.status.state).toBe("error");
+      three.editor.edit([{ op: "delete", nodeId: "side" }], "Delete");
+      await finish(three.sync.flush());
+      await vi.advanceTimersByTimeAsync(3000);
+      one.editor.edit([{ op: "delete", nodeId: "big" }], "Smaller");
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(one.editor.state.status.state).toBe("saved");
+      const texts = [(await openPage(cells, "fresh", limit)).editor.state.doc.nodes.title?.text, ...copiesIn(cells).flatMap((key) => stored(cells, key).nodes.map((node: any) => node.text))];
+      expect(texts).toContain("Mine");
+    }
   });
 
   it("is never deleted only because there are many", async () => {

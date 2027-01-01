@@ -9,6 +9,8 @@ export interface Sent {
   readonly value: string | null;
   /** The revision that the write has led to, or was based on as long as nobody knows. */
   readonly rev: number;
+  /** Someone has built on it before this window heard that it was stored. `value` holds their work as well, and it is not for this window to write over. */
+  readonly isShared?: boolean;
 }
 /** What is left of a change in a record that others can have changed since. */
 export interface Trace {

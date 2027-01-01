@@ -18,15 +18,16 @@ const style = (nodeId: string, styles: Record<string, string | number>): LayerPa
 const rename = (nodeId: string, name: string): LayerPatchOp => ({ op: "rename", nodeId, name });
 const move = (nodeId: string, parentId: string, index?: number): LayerPatchOp => ({ op: "move", nodeId, parentId, ...(index === undefined ? {} : { index }) });
 
-/** Two people edit at the same moment. `theirs` is stored first. */
-async function meet(theirs: readonly LayerPatchOp[], mine: readonly LayerPatchOp[], before: readonly LayerPatchOp[] = [], more: (one: Page) => void = () => {}) {
+/** Two edit at the same moment, a person and another person or an agent. `theirs` is stored first. */
+async function meet(theirs: readonly LayerPatchOp[], mine: readonly LayerPatchOp[], before: readonly LayerPatchOp[] = [], more: (one: Page) => void = () => {}, isAgent = false) {
   const cells = new MemoryCells();
   const [one, two] = [await openPage(cells, "one"), await openPage(cells, "two")];
   one.editor.edit(before, "Before");
   await finish(one.sync.flush());
   await vi.advanceTimersByTimeAsync(1000);
   two.editor.edit(mine, "Mine");
-  one.editor.edit(theirs, "Theirs");
+  if (isAgent) expect(await finish(one.patch(theirs))).toMatchObject({ ok: true });
+  else one.editor.edit(theirs, "Theirs");
   more(one);
   await finish(one.sync.flush());
   await finish(two.sync.flush());
@@ -97,8 +98,8 @@ describe("a person's unsaved edits and a newer stored version", () => {
     ["a style that they removed", [style("title", { "font-size": null as never })], [style("title", { "font-size": 50 })], (doc) => doc.nodes.title!.styles["font-size"], "50px", undefined],
     ["the same attribute", [{ op: "update_attrs", nodeId: "title", attrs: { title: "Theirs" } }], [{ op: "update_attrs", nodeId: "title", attrs: { title: "Mine" } }], (doc) => doc.nodes.title!.attrs.title, "Mine", "Theirs"],
     ["a text that they have moved to another artboard as well", [move("title", "side"), text("title", "Theirs")], [text("title", "Mine")], (doc) => doc.nodes.title!.text, "Mine", "Theirs"],
-  ])("show the person's value where both have set the same, and undo leads back to the other one: %s", async (_name, theirs, mine, value, now, before) => {
-    const { cells, one, two, doc, copies } = await meet(theirs, mine);
+  ])("show the person's value where an agent has set the same, and undo leads back to that: %s", async (_name, theirs, mine, value, now, before) => {
+    const { cells, one, two, doc, copies } = await meet(theirs, mine, [], undefined, true);
     expect([value(doc), copies, two.editor.state.conflicts]).toEqual([now, [], []]);
     expect(two.editor.state.history.past).toHaveLength(1);
     two.editor.undo();
@@ -111,7 +112,20 @@ describe("a person's unsaved edits and a newer stored version", () => {
     expect([value((await openPage(cells, "later")).editor.state.doc), copiesIn(cells)]).toEqual([now, []]);
   });
 
-  it.each([[["First", "Second", "Third"]], [["First", "Hello", "Last"]]])("lead back step by step, the person's own steps first and then the other's value: %s", async (steps) => {
+  it("leave a copy where three people have set the same text, so that nobody's words depend on the undo of someone else", async () => {
+    const cells = new MemoryCells();
+    const names = ["One", "Two", "Three"];
+    const pages: Page[] = [];
+    for (const name of names) pages.push(await openPage(cells, name));
+    for (const [i, { editor }] of pages.entries()) editor.edit([text("title", names[i]!)], "Text");
+    for (const { sync } of pages) await finish(sync.flush());
+    await vi.advanceTimersByTimeAsync(3000);
+    for (const { editor } of [...pages, await openPage(cells, "fresh")]) expect(editor.state.doc.nodes.title!.text).toBe("One");
+    expect(copiesIn(cells).map((key) => stored(cells, key).nodes.find((node: any) => node.id === "title").text).sort()).toEqual(["Three", "Two"]);
+    expect(pages.map(({ editor }) => editor.state.conflicts.length)).toEqual([0, 1, 1]);
+  });
+
+  it.each([[["First", "Second", "Third"]], [["First", "Hello", "Last"]]])("lead back step by step, the person's own steps first and then the agent's value: %s", async (steps) => {
     const cells = new MemoryCells();
     const [one, two] = [await openPage(cells, "one"), await openPage(cells, "two")];
     two.editor.edit([text("title", "Saved before")], "Before");
@@ -119,8 +133,7 @@ describe("a person's unsaved edits and a newer stored version", () => {
     await finish(two.sync.flush());
     await vi.advanceTimersByTimeAsync(1000);
     for (const value of steps) two.editor.edit([text("title", value)], value);
-    one.editor.edit([text("title", "Theirs")], "Theirs");
-    await finish(one.sync.flush());
+    expect(await finish(one.patch([text("title", "Theirs")]))).toMatchObject({ ok: true });
     await finish(two.sync.flush());
     const seen = [two.editor.state.doc.nodes.title!.text];
     for (let i = 0; i < 3; i += 1) {
@@ -130,15 +143,14 @@ describe("a person's unsaved edits and a newer stored version", () => {
     expect(seen).toEqual([...steps].reverse().concat("Theirs"));
   });
 
-  it("keep the other's value within reach when the person's last edit was an undo", async () => {
+  it("keep the agent's value within reach when the person's last edit was an undo", async () => {
     const cells = new MemoryCells();
     const [one, two] = [await openPage(cells, "one"), await openPage(cells, "two")];
     two.editor.edit([text("title", "Mine")], "Mine");
     await finish(two.sync.flush());
     await vi.advanceTimersByTimeAsync(1000);
     two.editor.undo();
-    one.editor.edit([text("title", "Theirs")], "Theirs");
-    await finish(one.sync.flush());
+    expect(await finish(one.patch([text("title", "Theirs")]))).toMatchObject({ ok: true });
     await finish(two.sync.flush());
     expect(two.editor.state.doc.nodes.title!.text).toBe("Hello");
     two.editor.undo();
@@ -331,7 +343,7 @@ describe("a person's unsaved edits and a newer stored version", () => {
   });
 
   it("do not take away with undo what someone else has set to the same value", async () => {
-    const { two, doc } = await meet([text("title", "Same"), style("title", { color: "#ff0000" })], [text("title", "Same"), style("title", { color: "#0000ff" })]);
+    const { two, doc } = await meet([text("title", "Same"), style("title", { color: "#ff0000" })], [text("title", "Same"), style("title", { color: "#0000ff" })], [], undefined, true);
     expect(doc.nodes.title).toMatchObject({ text: "Same", styles: { color: "#0000ff" } });
     while (two.editor.state.history.past.length > 0) two.editor.undo();
     expect(two.editor.state.doc.nodes.title).toMatchObject({ text: "Same", styles: { color: "#ff0000" } });
@@ -415,15 +427,16 @@ describe("conflict copies", () => {
     expect([one.keyOf("canvas/frame/hero"), two.keyOf("canvas/frame/hero")]).toEqual([copiesIn(cells)[0], copiesIn(cells)[0]]);
   });
 
-  it("never changes under a window that relies on it, and leaves nothing behind otherwise", async () => {
+  it("never changes and never goes away under a window that can have listed it", async () => {
     const { cells, one, two, id, value } = clients();
     await one.write(id, value);
     await two.write(id, value);
     await one.write(id, value.replace("Hello", "Newer"));
     expect(cells.cells.get(two.keyOf(id))?.value).toBe(value);
     expect(copiesIn(cells)).toHaveLength(2);
+    const newer = one.keyOf(id);
     await one.write(id, value.replace("Hello", "Newest"));
-    expect(copiesIn(cells).sort()).toEqual([one.keyOf(id), two.keyOf(id)].sort());
+    expect(copiesIn(cells).sort()).toEqual([newer, one.keyOf(id), two.keyOf(id)].sort());
   });
 
   it("is not needed when two windows make the same artboards at the same moment, also under different IDs", async () => {

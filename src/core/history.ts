@@ -112,6 +112,9 @@ export function repairTree(doc: CanvasDoc): CanvasDoc {
   return { ...doc, nodes, frames, pages: pages.every((page, i) => page === doc.pages[i]) ? doc.pages : pages };
 }
 
+/** Whether an artboard is where it was and as large as it was. Its revision says nothing about that. */
+const sameFrame = (a: ArtboardFrame, b: ArtboardFrame) => a.pageId === b.pageId && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
 export type ReplayResult = { readonly doc: CanvasDoc; readonly changed: readonly string[] } | { readonly doc: null; readonly reason: string };
 
 /** Undoes (`back`) or repeats (`forward`) one step on a document that may have moved on since. */
@@ -140,6 +143,7 @@ export function replay(doc: CanvasDoc, entry: HistoryEntry, direction: "back" | 
   for (const [id, pair] of entry.frames) {
     const [to, from] = order(pair);
     const current = frames[id];
+    if (to === undefined && from && current && !sameFrame(from, current)) return { doc: null, reason: "the artboard was changed by someone else since" };
     if (to === undefined) delete frames[id];
     else if (from === undefined) frames[id] = current ?? to;
     else if (current) {
@@ -161,6 +165,8 @@ export function replay(doc: CanvasDoc, entry: HistoryEntry, direction: "back" | 
     }
   }
   for (const node of Object.values(nodes)) {
+    const link = node.linkToArtboardId;
+    if (link && doc.frames[link] && !frames[link]) return { doc: null, reason: "a layer links to the artboard since" };
     const master = node.instanceOf;
     if (master && doc.nodes[master]?.component && !nodes[master]?.component) detachInstance(nodes, node.id);
   }

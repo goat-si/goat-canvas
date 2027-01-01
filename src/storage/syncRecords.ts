@@ -3,7 +3,7 @@ import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote
 import { subtreeIds } from "../core/tree.ts";
 import { resolveTokenValue, tokenAttribute, type TokenMap, usedTokens } from "../core/tokens.ts";
 import type { CanvasComment, CanvasDoc, LayerNode } from "../core/types.ts";
-import { knowsEdit, knowsMore } from "../core/versions.ts";
+import { knowsEdit, knowsMore, lostEdits } from "../core/versions.ts";
 import { withTimeout } from "./conflictCopies.ts";
 import type { CanvasStorage } from "./types.ts";
 
@@ -229,12 +229,18 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
   // A layer of another artboard that the document does not show was deleted here, and that is still to be stored.
   const skip = (layer: string, frameId: string) => !taken.has(frameId) && !before.nodes[layer];
   const composed = new Set(records.map(({ frame }) => frame.id));
+  // A layer that had been moved to another artboard and is gone there now was deleted. An older version of it does not bring it back,
+  // unless it has an edit that the deleted one did not have.
+  const isDeleted = (node: LayerNode) => entries.some(({ key }) => {
+    const old = current.get(key)?.record?.nodes[node.id];
+    return old !== undefined && !slots.get(key)?.record?.nodes[node.id] && (old.moves ?? 0) > (node.moves ?? 0) && lostEdits(node, old).length === 0;
+  });
   // An artboard with local edits stays as it is, but its stored version can hold a layer that was shown elsewhere until now.
   const spares = [...slots.values()].flatMap(({ record }) => {
     if (!record || composed.has(record.frame.id) || !doc.frames[record.frame.id]) return [];
     const { id: frameId } = record.frame;
     const own = new Set(subtreeIds(doc.nodes, frameId));
-    return Object.values(record.nodes).filter((node) => !own.has(node.id) && !skip(node.id, frameId)).map((node) => ({ node, frameId }));
+    return Object.values(record.nodes).filter((node) => !own.has(node.id) && !skip(node.id, frameId) && !isDeleted(node)).map((node) => ({ node, frameId }));
   });
   // A layer that has left an artboard in time can have its newest text only in the stored version there. If the artboard is deleted
   // here and that is not stored yet, the text must not go with it.
