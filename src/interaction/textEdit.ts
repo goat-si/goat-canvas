@@ -3,6 +3,7 @@ import { isLocked } from "../core/tree.ts";
 import { isVoidTag } from "../core/sanitizer.ts";
 import type { CanvasDoc } from "../core/types.ts";
 import type { CanvasView } from "./canvasView.ts";
+import { OpenText } from "./openText.ts";
 
 export function canEditText(doc: CanvasDoc, id: string): boolean {
   const node = doc.nodes[id];
@@ -31,8 +32,7 @@ export class TextEditor {
     const renderer = stage.rendererFor(id);
     const element = renderer?.elementOf(id);
     if (!renderer || !(element instanceof HTMLElement) || !canEditText(editor.state.doc, id)) return false;
-    const start = editor.state.doc;
-    const before = start.nodes[id]!.text ?? "";
+    const before = editor.state.doc.nodes[id]!.text ?? "";
     renderer.editing = id;
     element.textContent = before;
     element.setAttribute("contenteditable", "plaintext-only");
@@ -59,23 +59,30 @@ export class TextEditor {
       if (event.key === " " && !isImeKey(event)) event.preventDefault();
     };
     const onBlur = () => this.finish();
+    const read = () => element.innerText.replace(/\n$/, "");
+    // Also comes for each step of a composition.
+    const onInput = () => {
+      overlay.invalidate();
+      editor.noteTyping();
+    };
     element.addEventListener("keydown", onKey);
     element.addEventListener("keyup", onKeyUp);
     element.addEventListener("blur", onBlur);
-    element.addEventListener("input", overlay.invalidate);
+    element.addEventListener("input", onInput);
+    const open = new OpenText(editor, id, read);
     this.stop = (commit) => {
       this.stop = null;
-      const text = element.innerText.replace(/\n$/, "");
+      const text = read();
       element.removeEventListener("keydown", onKey);
       element.removeEventListener("keyup", onKeyUp);
       element.removeEventListener("blur", onBlur);
-      element.removeEventListener("input", overlay.invalidate);
+      element.removeEventListener("input", onInput);
       element.removeAttribute("contenteditable");
       element.toggleAttribute("data-goat-editing", false);
       renderer.editing = null;
       element.textContent = editor.state.doc.nodes[id]?.text ?? "";
       editor.set({ editingId: null });
-      if (commit) editor.commitText(start, id, text);
+      open.close(commit, text);
       overlay.invalidate();
       this.view.viewport.focus({ preventScroll: true });
     };

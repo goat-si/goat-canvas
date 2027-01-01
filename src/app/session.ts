@@ -57,10 +57,15 @@ export class Session {
     }));
     document.addEventListener("visibilitychange", this.onHide);
     addEventListener("pagehide", this.onHide);
+    // A save that begins at pagehide does not arrive when the page is loaded again. Here it has the time until the next page answers.
+    addEventListener("beforeunload", this.onHide);
   }
 
-  private readonly onHide = (): void => {
-    if (document.visibilityState === "hidden") void this.sync?.flush();
+  private readonly onHide = ({ type }: Event): void => {
+    const isLeaving = type !== "visibilitychange";
+    if (!isLeaving && document.visibilityState !== "hidden") return;
+    this.editor.openText?.store(isLeaving);
+    void this.sync?.flush();
   };
 
   stop(): void {
@@ -69,5 +74,6 @@ export class Session {
     this.sync?.stop();
     document.removeEventListener("visibilitychange", this.onHide);
     removeEventListener("pagehide", this.onHide);
+    removeEventListener("beforeunload", this.onHide);
   }
 }

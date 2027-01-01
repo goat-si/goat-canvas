@@ -128,6 +128,12 @@ another. Its rules:
 
 - On `Error("conflict")` the local artboard is stored under `conflict/<key>/<ts>` first. Only then the remote one is taken over
   and a notice offers to restore the copy. Page lists and comment threads merge without loss, so they need no copy.
+- While a text editor is open, its words are only in the editor (`OpenText`). `typed` in the editor state says that they differ from
+  the document, and `saveStatusOf` makes "Unsaved changes" of it, also for a draft that no copy could take yet.
+- `Session.onHide` puts the words into the document as an edit of its own and leaves the editor open, because the person can come back
+  to it. Words that others stand in the way of stay in the editor, and go into a copy only when it is closed or the page goes away.
+  A copy never makes them count as stored, because someone can discard it. It listens to `beforeunload` as well. A save that begins there mostly arrives, and one that begins at `pagehide` does not.
+- GOAT does not ask the page for unsaved work. It notices typing by itself and takes it for stored once a later write succeeds.
 - Both text editors compare the starting text and its field version at commit. A conflicting draft becomes a separate
   artboard copy. A failed write keeps the draft visible for retry. On startup, Studio offers saved copies again.
 - Restoring records `restoredFrom` on the new artboard. A retry reuses a matching restored tree. Only after the stored

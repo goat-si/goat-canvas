@@ -4,6 +4,7 @@ import { ColorField, Field, Section, Segments, Select } from "../../components/c
 import { Icon } from "../../components/icons.tsx";
 import { MONO, SANS } from "../../core/baseline.ts";
 import { isImeKey } from "../../interaction/ime.ts";
+import { OpenText } from "../../interaction/openText.ts";
 import { type Bench, shorten } from "../useBench.ts";
 import { LengthField } from "./LengthField.tsx";
 
@@ -26,37 +27,41 @@ const ALIGN = [
 export function TextContent({ bench: { editor, first } }: { bench: Bench }) {
   const t = useT();
   const [draft, setDraft] = useState<string | null>(null);
-  const editing = useRef<{ start: Bench["doc"]; text: string } | null>(null);
+  const open = useRef<OpenText | null>(null);
+  const typed = useRef("");
   const id = first.id;
-  useLayoutEffect(() => () => {
-    const pending = editing.current;
-    editing.current = null;
-    if (pending) editor.commitText(pending.start, id, pending.text);
-  }, [editor, id]);
+  const begin = (text: string) => {
+    typed.current = text;
+    return (open.current ??= new OpenText(editor, id, () => typed.current));
+  };
+  const close = (keep: boolean) => {
+    const closing = open.current;
+    open.current = null;
+    setDraft(null);
+    closing?.close(keep);
+  };
+  useLayoutEffect(() => () => close(true), [editor, id]);
   return (
     <label className="text-content"><span className="sr-only">{t("Text content")}</span>
       <textarea value={draft ?? first.text} rows={2} spellCheck={false}
         onFocus={() => {
-          editing.current = { start: editor.state.doc, text: first.text! };
+          begin(first.text!);
           setDraft(first.text!);
         }}
         onChange={(event) => {
           const text = event.currentTarget.value;
-          editing.current = { start: editing.current?.start ?? editor.state.doc, text };
+          if (!open.current) begin(first.text!);
+          typed.current = text;
           setDraft(text);
+          editor.noteTyping();
         }}
         onKeyDown={(event) => {
           if (event.key !== "Escape" || isImeKey(event.nativeEvent)) return;
           event.stopPropagation();
-          editing.current = null;
+          close(false);
           event.currentTarget.blur();
         }}
-        onBlur={() => {
-          const pending = editing.current;
-          editing.current = null;
-          setDraft(null);
-          if (pending) editor.commitText(pending.start, id, pending.text);
-        }} />
+        onBlur={() => close(true)} />
     </label>
   );
 }

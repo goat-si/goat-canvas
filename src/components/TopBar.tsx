@@ -3,6 +3,7 @@ import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { setStudioLocale, useLocale, useT } from "../app/locale.ts";
 import { type Theme, writePreference } from "../app/preferences.ts";
 import type { WheelMode } from "../renderer/camera.ts";
+import { saveStatusOf } from "../state/editor.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { chooseTheme } from "./commands.ts";
 import { IconButton } from "./controls.tsx";
@@ -30,7 +31,7 @@ function LocaleButton() {
 
 function SaveStatus() {
   const t = useT();
-  const status = useEditor((state) => state.status);
+  const status = useEditor(saveStatusOf);
   const storage = useEditor((state) => state.storage);
   let text = { saved: t("Saved"), saving: t("Saving"), unsaved: t("Unsaved changes"), error: t(status.detail ?? "Not saved") }[status.state];
   let title = storage?.kind === "goat" ? t("Stored in GOAT") : t("Stored in this browser");
