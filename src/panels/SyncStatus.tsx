@@ -1,6 +1,7 @@
 import { IconButton } from "../components/controls.tsx";
 import { useT } from "../app/locale.ts";
 import { frameOf } from "../core/tree.ts";
+import { saveStatusOf } from "../state/editor.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { innermost } from "./changedLayers.ts";
 
@@ -10,7 +11,7 @@ export function SyncStatus() {
   const { editor, view } = useApp();
   const t = useT();
   const storage = useEditor((state) => state.storage);
-  const status = useEditor((state) => state.status);
+  const status = useEditor(saveStatusOf);
   const outside = useEditor((state) => state.outside);
   const conflicts = useEditor((state) => state.conflicts);
   const doc = useEditor((state) => state.doc);

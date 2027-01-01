@@ -167,6 +167,10 @@ offer the HTML as selectable text to save yourself.
 
 - **Inside GOAT:** Uses `window.goat.storage` with `getWithRev`, `onChange`, and optimistic `set(key, value, { expectedRev, keepConflict: true })` (including `expectedRev: 0` on first create). On HTTP 409 conflicts, the losing payload is preserved under `conflict/<key>/<ms>`.
 - **Standalone browser:** Uses IndexedDB with identical revision rules and cross-tab `BroadcastChannel` sync (falling back to in-memory storage inside restricted sandboxes).
+- **Open text editors.** Words that you are still typing are not stored yet, and the status says "Unsaved changes". They are stored
+  when you leave the text, and when the page is hidden, loaded again or closed. The editor stays open when you come back. If
+  someone else has changed the text meanwhile, your words wait in the editor until you leave it, and the status says so. If the
+  window crashes, the words are lost. When a page is loaded again or closed right after a key, the browser can be faster than the save.
 - **Recover text edits.** If a layer changes while you type, committing stores your draft as a conflict copy.
   Restore it beside the current artboard or discard it. Saved copies are available after reloading. Storage retains
   the latest 20 copies. If a draft cannot be saved, copy its text or retry before closing the tab.

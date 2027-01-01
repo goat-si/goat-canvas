@@ -38,8 +38,8 @@ test("keeps both versions when two tabs change the same artboard at once", async
   await loser.getByRole("button", { name: "Put mine next to it" }).click();
   await expect(loser.locator(".artboard-label", { hasText: "Pricing card (your version)" })).toBeVisible();
   await saved(loser);
-  const { frames } = await tool(page, "list_frames");
-  expect(frames).toHaveLength(4);
+  // The first tab hears of it a moment later if the other one has restored the copy.
+  await expect.poll(async () => (await tool(page, "list_frames")).frames.length).toBe(4);
   const texts = await tool(page, "find_layers", { query: "From", tag: "button" });
   expect(texts.layers.map((item: { text: string }) => item.text).sort()).toEqual(["From one", "From two"]);
 });

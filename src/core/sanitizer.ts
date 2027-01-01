@@ -39,7 +39,7 @@ const BOOLEAN_ATTRS = new Set(["checked", "disabled", "readonly"]);
 
 export const MAX_DEPTH = 48;
 export const MAX_NODES = 4000;
-const MAX_TEXT = 20_000;
+export const MAX_TEXT = 20_000;
 const MAX_ATTR = 20_000;
 
 export interface CleanNode {

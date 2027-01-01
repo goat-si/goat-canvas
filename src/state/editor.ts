@@ -1,7 +1,8 @@
+import type { OpenText } from "../interaction/openText.ts";
 import type { PaletteId } from "../styles/goat2Palettes.ts";
 import { readTheme, type Theme } from "../app/preferences.ts";
 import { addComment, type CommentAnchor, deleteComment, replyToComment, resolveComment } from "../core/comments.ts";
-import { diffDocs, EMPTY_HISTORY, type History, record, step } from "../core/history.ts";
+import { diffDocs, EMPTY_HISTORY, type History, record, replay, step } from "../core/history.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../core/pages.ts";
 import { applyLayerPatches, PatchError, settle } from "../core/patch.ts";
 import { dismissConflictCopy, listConflictCopies, restoreConflictCopy } from "../storage/conflicts.ts";
@@ -9,6 +10,7 @@ import { withTimeout } from "../storage/conflictCopies.ts";
 import { drawingRoot, isLocked, rootIdOf, shallowEqual } from "../core/tree.ts";
 import { checkTokenLimit, sanitizeTokens, type TokenMap } from "../core/tokens.ts";
 import type { CanvasDoc, LayerNode, LayerPatchOp, PatchResult } from "../core/types.ts";
+import { withOverrides } from "../core/versions.ts";
 import type { WheelMode } from "../renderer/camera.ts";
 import type { CanvasStorage } from "../storage/types.ts";
 import type { ConflictNotice, DocSync, SaveStatus } from "../storage/sync.ts";
@@ -47,11 +49,18 @@ export type Phase = { readonly name: "loading" } | { readonly name: "ready" } | 
 
 interface PendingDraft {
   readonly ticket: object;
+  /** The open text editor that it comes from. Its later words make an earlier draft needless. */
+  readonly edit?: object;
   readonly doc: CanvasDoc;
   readonly id: string;
   readonly text: string;
   readonly error?: string;
 }
+
+const UNSAVED: SaveStatus = { state: "unsaved" };
+/** What the window says about saving. Words that are only in an open text editor, or in a copy that is not stored, are not saved. */
+export const saveStatusOf = ({ status, typed, drafts }: Pick<EditorState, "status" | "typed" | "drafts">): SaveStatus =>
+  (typed || drafts.length > 0) && status.state !== "error" ? UNSAVED : status;
 
 export interface EditorState {
   readonly drafts: readonly PendingDraft[];
@@ -60,6 +69,8 @@ export interface EditorState {
   readonly pageId: string;
   readonly selection: readonly string[];
   readonly editingId: string | null;
+  /** An open text editor holds words that are not in the document. */
+  readonly typed: boolean;
   readonly tool: Tool;
   readonly history: History;
   readonly status: SaveStatus;
@@ -89,6 +100,8 @@ export class Editor {
   /** Points out layers that an agent or another window changed. */
   onPulse: (ids: readonly string[]) => void = () => {};
   sync: DocSync | null = null;
+  /** The text editor that a person has open, on the canvas or in the inspector. */
+  openText: OpenText | null = null;
   private readonly recovering = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private toastId = 0;
@@ -100,7 +113,7 @@ export class Editor {
   constructor(doc: CanvasDoc = createDoc()) {
     const wide = typeof innerWidth === "number" ? innerWidth : 1440;
     this.state = {
-      phase: { name: "loading" }, doc, pageId: doc.pages[0]!.id, selection: [], editingId: null, tool: "select", history: EMPTY_HISTORY, status: { state: "saved" }, storage: null,
+      phase: { name: "loading" }, doc, pageId: doc.pages[0]!.id, selection: [], editingId: null, typed: false, tool: "select", history: EMPTY_HISTORY, status: { state: "saved" }, storage: null,
       drafts: [], conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= NARROW, wheelMode: "auto", dotGrid: false,
       palette: "stock", theme: typeof document === "undefined" ? "system" : readTheme(), dialog: null, modal: null, outside: null,
     };
@@ -134,6 +147,7 @@ export class Editor {
       openComment: openComment?.kind === "thread" && !doc.comments[openComment.id] ? null : change.openComment !== undefined ? change.openComment : openComment,
     });
     this.onDocChange(source);
+    this.noteTyping();
   }
 
   load(doc: CanvasDoc): void {
@@ -164,6 +178,11 @@ export class Editor {
         this.set({ outside: { source, ids } });
       }
     }
+  }
+
+  /** Call it after each key, and after each change of the document, because agents and other windows go on working. */
+  noteTyping(): void {
+    this.set({ typed: this.openText?.isTyped ?? false });
   }
 
   /** Commits token and layer changes as one immutable, undoable transaction. */
@@ -331,20 +350,41 @@ export class Editor {
   addConflict(notice: ConflictNotice): void {
     this.set({ conflicts: [...this.state.conflicts.filter((item) => item.copyKey !== notice.copyKey), notice] });
   }
-  commitText(start: CanvasDoc, id: string, text: string): void {
-    const before = start.nodes[id]!;
-    const current = this.state.doc.nodes[id];
-    if (before.text === text || current?.text === text) return;
-    if (current && current.text === before.text && current.edits?.text === before.edits?.text && !isLocked(this.state.doc, id)) {
+  /** Whether nobody has changed the text since `start`. */
+  canCommitText(start: CanvasDoc, id: string): boolean {
+    const [before, current] = [start.nodes[id]!, this.state.doc.nodes[id]];
+    return current !== undefined && current.text === before.text && current.edits?.text === before.edits?.text && !isLocked(this.state.doc, id);
+  }
+  /** Puts finished words into the document. If someone has changed the text since `start`, they go into a copy instead, and the answer is false. */
+  commitText(start: CanvasDoc, id: string, text: string, { ticket = {}, edit }: { ticket?: object; edit?: object } = {}): boolean {
+    if (this.canCommitText(start, id)) {
       this.edit([{ op: "update_text", nodeId: id, text }], "Edit text");
-      return;
+      return true;
     }
-    void this.saveDraft({ doc: start, id, text, ticket: {} });
+    void this.saveDraft({ doc: start, id, text, ticket, ...(edit ? { edit } : {}) });
+    return false;
   }
 
+  /** Gives a layer back the text of `first` and the name of `named`, or leaves what is null. An instance goes on following its component then. */
+  restoreText(id: string, first: LayerNode | null, named: LayerNode | null): void {
+    const { doc, history } = this.state;
+    const now = doc.nodes[id]!;
+    const { text, ...rest } = now;
+    const old = first ? first.text : text;
+    const overrides = (now.overrides ?? []).filter((field) => (field === "text" ? !first || first.overrides?.includes("text") : field !== "name" || !named || named.overrides?.includes("name")));
+    const back = withOverrides({ ...rest, ...(old === undefined ? {} : { text: old }), name: named?.name ?? now.name }, overrides);
+    const { doc: next } = replay(doc, { label: "Edit text", nodes: new Map([[id, [back, now]]]), frames: new Map(), pages: null, tokens: null }, "back");
+    if (next) this.setDoc(next, "person", { history: record(history, diffDocs(doc, next, "Edit text")) });
+  }
+
+  /** Forgets words that could not be put into a copy. */
+  dropDrafts(edit: object): void {
+    if (this.state.drafts.some((item) => item.edit === edit)) this.set({ drafts: this.state.drafts.filter((item) => item.edit !== edit) });
+  }
   async saveDraft(draft: PendingDraft): Promise<void> {
     const pending = { ...draft, error: undefined };
-    this.set({ drafts: [...this.state.drafts.filter((item) => item !== draft), pending] });
+    // An earlier version of the same edit must not be tried again after a later one.
+    this.set({ drafts: [...this.state.drafts.filter((item) => item !== draft && (!draft.edit || item.edit !== draft.edit)), pending] });
     try {
       if (!this.sync) throw new Error("Storage is unavailable");
       const result = applyLayerPatches(draft.doc, [{ op: "update_text", nodeId: draft.id, text: draft.text }]);
