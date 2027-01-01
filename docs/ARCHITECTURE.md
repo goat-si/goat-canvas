@@ -126,8 +126,14 @@ Deleted artboards are listed in the index until their keys are gone, so an inter
 `storage/sync.ts` writes with `expectedRev`, where `0` means that the key must not exist yet. All storage work runs one after
 another. Its rules:
 
-- On `Error("conflict")` the local artboard is stored under `conflict/<key>/<ts>` first. Only then the remote one is taken over
-  and a notice offers to restore the copy. Page lists and comment threads merge without loss, so they need no copy.
+- On `Error("conflict")` the unsaved edits of the person are put on top of the newer artboard (`storage/rebase.ts`). The base is
+  the version that was stored last. Layers, fields, the order inside a layer, and the place and size of the artboard merge.
+  Afterwards the result is checked for every edit, new layer and move of both sides.
+- Only if something would be missing, the local artboard is stored under `conflict/<key>/<ts>` first. Then the remote one is
+  taken over and a notice offers to restore the copy. This is the case for two values of one field, for two places of one
+  layer, and for an edit inside something that was deleted elsewhere. Page lists and comment threads merge without loss.
+- No write asks the host for `keepConflict`, because the host would also keep a copy of what merges or is equal. Before a copy
+  is written, an equal one of the same artboard is looked up. IDs, revisions and edit notes do not count.
 - Both text editors compare the starting text and its field version at commit. A conflicting draft becomes a separate
   artboard copy. A failed write keeps the draft visible for retry. On startup, Studio offers saved copies again.
 - Restoring records `restoredFrom` on the new artboard. A retry reuses a matching restored tree. Only after the stored
@@ -153,7 +159,8 @@ another. Its rules:
 - The page list names an artboard that is being deleted with its revision. If an edit brings the artboard back, its newer
   revision protects it.
 - A notice about a change stays queued until its revision was read, also while unsaved edits stand in the way.
-- Saves are coalesced and stay below the host's budget of 30 writes a minute. Deletes come first, because they make room.
+- Saves are coalesced and stay below the host's budget of 240 writes a minute for all windows. Deletes come first, because they
+  make room.
 
 `tests/storage/sync.random.test.ts` plays three people and a watcher with late and lost answers, with and without a
 size limit, against these rules. `SYNC_SEEDS=2000 pnpm exec vitest run tests/storage/sync.random.test.ts` looks wider.
@@ -177,6 +184,37 @@ their anchors. The overlay reads selection, pulse and comment positions before w
 
 One engine (`src/mcp/engine.ts`) serves four doors: `window.goat.tools.handle`, `window.__GOAT_APP_MCP__`, JSON-RPC over
 `postMessage`, and the stdio server in `mcp-server/`.
+
+Several agents and people edit one document, each in a window of their own. In the open app a tool that changes something
+runs as a transaction (`DocSync.transact`, `src/app/agentHost.ts`):
+
+1. The news and the person's unsaved edits are dealt with first. The tool then works on a draft of the newest document.
+   Nobody sees the draft.
+2. Its keys are written with `expectedRev`: new content, then the page list, then deletions. If someone else was faster, the
+   newer version is loaded and the same operations run again, up to 8 times.
+3. Artboards that the tool only relied on, and IDs that the caller chose, are checked after writing.
+4. Only then the draft becomes the document, as one undo step, and the caller hears that it was applied.
+
+| Answer | Meaning |
+|---|---|
+| result | Everything is in the shared storage |
+| `conflict` | Nothing was applied. `currentRev` names the present revisions, `null` for an artboard that is gone |
+| `not_saved` | Nothing was applied. The storage is busy, full or does not answer |
+| `unconfirmed` | The change was sent, and 10 seconds have passed or the answer was lost. It may still arrive. Read before sending it again |
+| `partly_saved` | The change touched several artboards, and someone built on the first before the last was stored. `saved` names them |
+
+A conflict is more than a stale `expectedRev`. Operations that fitted what the window showed when the call came, but not
+the newest document, are one. So are operations without `expectedRev` that would replace or delete something someone else
+has changed since then. Unsaved edits of the person count, and so does text that they are still typing in this window.
+Typing in another window is not known here. If an agent stores a new text for the same layer meanwhile, the person's text
+becomes a conflict copy when they finish.
+
+Two keys cannot be written at once. If a second artboard has changed after the first was stored, the rest of the change
+merges with the newer version. If that is impossible, the first artboard is written back, unless a layer has moved into it.
+Another window may have let go of that layer in its old artboard by then.
+
+`tests/mcp/agents.random.test.ts` lets three agents and two people work on a storage with late, lost and refused answers, and
+checks that every answer was true. `AGENT_SEEDS=2000` looks wider.
 
 ## Bundle
 

@@ -16,7 +16,8 @@ export interface Delay {
 /** Two open pages of Canvas on one storage, each with an agent of its own. */
 export interface Pair {
   readonly views: readonly (Page | FrameLocator)[];
-  call(side: number, name: string, args?: unknown): Promise<Answer>;
+  /** `at` is the moment to start, so that two calls start together. */
+  call(side: number, name: string, args?: unknown, at?: number): Promise<Answer>;
   /** What the shared storage holds right now. */
   stored(key: string): Promise<any>;
   keys(prefix: string): Promise<string[]>;
@@ -125,7 +126,10 @@ export async function embeddedPair(page: Page): Promise<Pair> {
   await ready(views);
   return {
     views,
-    call: (side, name, args = {}) => page.evaluate(([at, tool, input]) => (window as any).host.call(at, tool, input), [side, name, args] as const),
+    call: (side, name, args = {}, at = 0) => page.evaluate(async ([n, tool, input, start]) => {
+      if (start) await new Promise((resolve) => setTimeout(resolve, start - Date.now()));
+      return (window as any).host.call(n, tool, input);
+    }, [side, name, args, at] as const),
     stored: (key) => page.evaluate((at) => JSON.parse((window as any).host.cells.get(at)?.value ?? "null"), key),
     keys: (prefix) => page.evaluate((at) => [...(window as any).host.cells].filter(([key, cell]) => key.startsWith(at) && cell.value !== null).map(([key]) => key), prefix),
     slow: (delay) => page.evaluate((next) => void ((window as any).host.delay = next), delay),
@@ -165,8 +169,11 @@ export async function standalonePair(context: BrowserContext): Promise<Pair> {
   }));
   return {
     views: pages,
-    call: (side, name, args = {}) => pages[side]!.evaluate(([tool, input]) => window.__GOAT_APP_MCP__!.call(tool, input)
-      .then((value) => ({ ok: true, value }), (error) => ({ ok: false, code: error.code, message: error.message + JSON.stringify(error.details ?? {}) })), [name, args] as const),
+    call: (side, name, args = {}, at = 0) => pages[side]!.evaluate(async ([tool, input, start]) => {
+      if (start) await new Promise((resolve) => setTimeout(resolve, start - Date.now()));
+      return window.__GOAT_APP_MCP__!.call(tool, input)
+        .then((value) => ({ ok: true, value }), (error) => ({ ok: false, code: error.code, message: error.message + JSON.stringify(error.details ?? {}) }));
+    }, [name, args, at] as const),
     stored: async (key) => JSON.parse((await rows()).find((row) => row.key === key)?.value ?? "null"),
     keys: async (prefix) => (await rows()).filter((row) => row.key.startsWith(prefix) && row.value !== null).map((row) => row.key),
     slow: async (delay) => void await Promise.all(pages.map((page) => page.evaluate((next) => void ((window as any).saveDelay = next), delay))),

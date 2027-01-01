@@ -28,9 +28,14 @@ export function TextContent({ bench: { editor, first } }: { bench: Bench }) {
   const [draft, setDraft] = useState<string | null>(null);
   const editing = useRef<{ start: Bench["doc"]; text: string } | null>(null);
   const id = first.id;
-  useLayoutEffect(() => () => {
+  const finish = () => {
     const pending = editing.current;
     editing.current = null;
+    if (pending) editor.typing = null;
+    return pending;
+  };
+  useLayoutEffect(() => () => {
+    const pending = finish();
     if (pending) editor.commitText(pending.start, id, pending.text);
   }, [editor, id]);
   return (
@@ -38,6 +43,7 @@ export function TextContent({ bench: { editor, first } }: { bench: Bench }) {
       <textarea value={draft ?? first.text} rows={2} spellCheck={false}
         onFocus={() => {
           editing.current = { start: editor.state.doc, text: first.text! };
+          editor.typing = { id, before: first.text!, now: () => editing.current?.text ?? first.text! };
           setDraft(first.text!);
         }}
         onChange={(event) => {
@@ -48,12 +54,11 @@ export function TextContent({ bench: { editor, first } }: { bench: Bench }) {
         onKeyDown={(event) => {
           if (event.key !== "Escape" || isImeKey(event.nativeEvent)) return;
           event.stopPropagation();
-          editing.current = null;
+          finish();
           event.currentTarget.blur();
         }}
         onBlur={() => {
-          const pending = editing.current;
-          editing.current = null;
+          const pending = finish();
           setDraft(null);
           if (pending) editor.commitText(pending.start, id, pending.text);
         }} />

@@ -1,4 +1,5 @@
 import { createId } from "./ids.ts";
+import { sameList } from "./tree.ts";
 import type { LayerNode } from "./types.ts";
 
 /**
@@ -118,6 +119,31 @@ export function lostEdits(node: LayerNode, next: LayerNode, by?: string): string
     const included = version(next, field).authors.some(({ name, upTo }) => name === last.name && upTo >= last.upTo);
     return !included && !same(read(node, field), read(next, field));
   });
+}
+
+/** Whether `node` has an edit or a move that was made after `base`. The order of the layers inside is not one. */
+export const isEdited = (node: LayerNode, base: LayerNode): boolean => lostEdits(node, base).length > 0 || (node.moves ?? 0) > (base.moves ?? 0);
+
+/**
+ * `mine` with the layers that either side has put into it since `base`. Each of them stays behind the neighbour it was put
+ * behind, or at the end if it was put there. Whoever changed the order of the old layers sets it, and `theirs` does if both
+ * changed it.
+ */
+export function joinChildren(base: LayerNode, mine: LayerNode, theirs: LayerNode, author: string): LayerNode {
+  const [was, here, there] = [base, mine, theirs].map((node) => version(node, "children")) as [Version, Version, Version];
+  if (!newer(here, was) || !newer(there, was)) return mine;
+  const old = (node: LayerNode) => node.children.filter((id) => base.children.includes(id));
+  const untouched = sameList(old(theirs), base.children.filter((id) => theirs.children.includes(id)));
+  const [lead, other] = untouched ? [mine, theirs] : [theirs, mine];
+  const children = [...lead.children];
+  const isOld = (id: string) => base.children.includes(id);
+  other.children.forEach((id, i) => {
+    if (children.includes(id) || isOld(id)) return;
+    const neighbour = other.children.slice(0, i).findLast((item) => children.includes(item));
+    const last = neighbour !== undefined && isOld(neighbour) && !other.children.slice(i).some(isOld) ? children.findLast(isOld)! : neighbour;
+    children.splice(last === undefined ? 0 : children.indexOf(last) + 1, 0, id);
+  });
+  return { ...mine, children, edits: { ...mine.edits, children: editedBy(newer(here, there) ? here : there, author) } };
 }
 
 /**

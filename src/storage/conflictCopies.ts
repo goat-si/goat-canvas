@@ -1,5 +1,5 @@
 import { CONFLICT_PREFIX } from "../core/records.ts";
-import { parseConflictKey } from "./conflicts.ts";
+import { parseConflictKey, sameLook } from "./conflicts.ts";
 import { type CanvasStorage, errorCode } from "./types.ts";
 
 /** Marks the copy of the other side's version, which has the same key as ours but another time. */
@@ -18,9 +18,10 @@ export function withTimeout<T>(work: Promise<T>): Promise<T> {
 interface Copy {
   copyKey: string;
   rev: number;
-  readonly hostValue?: string;
   /** All values this client has sent there. One of them in the storage means that the key is ours. */
   readonly sent: (string | null)[];
+  /** An equal copy that was there before. Other content must not replace it. */
+  readonly found?: boolean;
 }
 
 /** The conflict copies of one replacement: `conflict/<key>/<time>`, written before anything on screen is replaced. */
@@ -33,18 +34,6 @@ export class ConflictCopies {
   constructor(storage: CanvasStorage, send: ConflictCopies["send"]) {
     this.storage = storage;
     this.send = send;
-  }
-
-  async adopt(id: string, copyKey: string, value: string): Promise<void> {
-    if (parseConflictKey(copyKey)?.sourceKey !== id) return;
-    // Let the next write confirm the server copy by revision if its first read lost the reply.
-    this.open.set(id, { copyKey, rev: 0, hostValue: value, sent: [value, null] });
-    const found = await withTimeout(this.storage.getWithRev(copyKey)).catch(() => null);
-    if (found?.value === value) this.open.set(id, { copyKey, rev: found.rev, hostValue: value, sent: [value] });
-  }
-
-  hasHostCopy(id: string, value: string): boolean {
-    return this.open.get(id)?.hostValue === value;
   }
 
   isUpToDate(id: string, value: string): boolean {
@@ -67,6 +56,14 @@ export class ConflictCopies {
       this.lastStamp = Math.max(Date.now(), this.lastStamp + 1);
       return `${CONFLICT_PREFIX}${id.replace(THEIRS, "")}/${this.lastStamp}`;
     };
+    if (!this.open.has(id) || this.open.get(id)!.found) {
+      this.open.delete(id);
+      const twin = await this.findEqual(id.replace(THEIRS, ""), value);
+      if (twin) {
+        this.open.set(id, { ...twin, sent: [value], found: true });
+        return;
+      }
+    }
     const copy = this.open.get(id) ?? { copyKey: fresh(), rev: 0, sent: [] };
     this.open.set(id, copy);
     for (;;) {
@@ -89,6 +86,17 @@ export class ConflictCopies {
         else Object.assign(copy, { copyKey: fresh(), rev: 0, sent: [] });
       }
     }
+  }
+
+  /** A stored copy of the same artboard that already shows what `value` shows. A second one would tell the person nothing. */
+  private async findEqual(sourceKey: string, value: string): Promise<{ copyKey: string; rev: number } | null> {
+    const keys = await withTimeout(this.storage.keys(`${CONFLICT_PREFIX}${sourceKey}/`));
+    for (const copyKey of keys) {
+      if (parseConflictKey(copyKey)?.sourceKey !== sourceKey) continue;
+      const found = await withTimeout(this.storage.getWithRev(copyKey));
+      if (found && sameLook(found.value, value)) return { copyKey, rev: found.rev };
+    }
+    return null;
   }
 
   /** Keeps the newest copies. */

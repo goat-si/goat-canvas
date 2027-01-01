@@ -5,6 +5,7 @@ import { resolveTokenValue, tokenAttribute, type TokenMap, usedTokens } from "..
 import type { CanvasComment, CanvasDoc, LayerNode } from "../core/types.ts";
 import { knowsMore } from "../core/versions.ts";
 import { withTimeout } from "./conflictCopies.ts";
+import { keepsBoth, type Rebase, rebaseFrame } from "./rebase.ts";
 import type { CanvasStorage } from "./types.ts";
 
 export interface Slot {
@@ -23,6 +24,8 @@ export interface Entry {
   readonly key: string;
   readonly value: string | null;
   readonly rev: number;
+  /** Puts the unsaved edits of this client on top, instead of replacing them. */
+  readonly rebase?: boolean;
 }
 /** What the document becomes when some stored artboards are put in. Nothing has happened yet. */
 export interface Built {
@@ -30,6 +33,8 @@ export interface Built {
   readonly doc: CanvasDoc;
   readonly changed: readonly string[];
   readonly problem: string | null;
+  /** Whether the unsaved edits of each entry with `rebase` fit on top of it, and nothing of either side is missing. */
+  readonly whole: boolean;
 }
 /** Something that cannot be stored now. It is tried again as soon as one of the records it depends on has changed. */
 export interface Refusal {
@@ -176,8 +181,10 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
   const slots = new Map<string, Slot>([...current].map(([key, slot]) => [key, { ...slot }]));
   let doc = before;
   let problem: string | null = null;
+  let whole = true;
   const taken = new Set<string>();
-  for (const { key, value, rev } of entries) {
+  const rebased = new Map<string, Rebase>();
+  for (const { key, value, rev, rebase } of entries) {
     const id = key.slice(FRAME_PREFIX.length);
     const slot = slots.get(key);
     if (value === null) {
@@ -191,12 +198,19 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
       if (slot) slot.refused = { why: problem, because: [[key, before.frames[id], (surveyOf(before, current).guests.get(key) ?? []).map((node) => node.id).join()]] };
       continue;
     }
-    slots.set(key, { rev, value, ref: doc.frames[id] ?? null, record });
     taken.add(id);
+    if (rebase) {
+      const moved = (layer: LayerNode) => [...slots].some(([other, { record: there }]) => other !== key && (there?.nodes[layer.id]?.moves ?? 0) > (layer.moves ?? 0));
+      const own = slot?.record && before.frames[id] ? rebaseFrame(before, slot.record, record, moved) : null;
+      if (own) rebased.set(id, own);
+      else whole = false;
+    }
+    slots.set(key, { rev, value, ref: doc.frames[id] ?? null, record });
   }
-  const records = [...slots.values()].filter(({ ref, record }) => record && (taken.has(record.frame.id) || (doc.frames[record.frame.id] && ref === doc.frames[record.frame.id]))).map(({ record }) => record!);
+  const records = [...slots.values()].filter(({ ref, record }) => record && (taken.has(record.frame.id) || (doc.frames[record.frame.id] && ref === doc.frames[record.frame.id])))
+    .map(({ record }) => ({ ...record!, frame: rebased.get(record!.frame.id)?.frame ?? record!.frame }));
   // A layer of another artboard that the document does not show was deleted here, and that is still to be stored.
-  const skip = (layer: string, frameId: string) => !taken.has(frameId) && !before.nodes[layer];
+  const skip = (layer: string, frameId: string) => (taken.has(frameId) ? Boolean(rebased.get(frameId)?.dropped.has(layer)) : !before.nodes[layer]);
   const composed = new Set(records.map(({ frame }) => frame.id));
   // An artboard with local edits stays as it is, but its stored version can hold a layer that was shown elsewhere until now.
   const spares = [...slots.values()].flatMap(({ record }) => {
@@ -205,11 +219,13 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
     const own = new Set(subtreeIds(doc.nodes, frameId));
     return Object.values(record.nodes).filter((node) => !own.has(node.id) && !skip(node.id, frameId)).map((node) => ({ node, frameId }));
   });
-  const { doc: next, mixed } = composeFrames(doc, records, skip, spares);
+  const { doc: next, mixed } = composeFrames(doc, records, skip, spares, [...rebased.values()].flatMap(({ locals }) => locals));
   const followed = followRemote(before, inIndexOrder(next, index));
   for (const { frame } of records) {
-    // Something that was edited here can be carried here with its parent. Nobody has stored that yet, so this artboard has to be saved.
-    slots.get(FRAME_PREFIX + frame.id)!.ref = mixed.has(frame.id) ? null : followed.doc.frames[frame.id];
+    // Something that was edited here can be carried here with its parent. Nobody has stored that yet, so this artboard has to
+    // be saved. The same holds for edits that were put on top.
+    slots.get(FRAME_PREFIX + frame.id)!.ref = mixed.has(frame.id) || rebased.has(frame.id) ? null : followed.doc.frames[frame.id];
   }
-  return { slots, doc: followed.doc, changed: followed.changed, problem };
+  for (const own of rebased.values()) whole &&= keepsBoth(before, followed.doc, own);
+  return { slots, doc: followed.doc, changed: followed.changed, problem, whole };
 }

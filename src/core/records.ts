@@ -1,4 +1,5 @@
 import { isProjectedRevision, nextFrameRevision } from "./frameRevision.ts";
+import { MAX_MESSAGES } from "./comments.ts";
 import { createDoc } from "./pages.ts";
 import { checkedRoles, parseLinks, reconcileComponents } from "./components.ts";
 import { isId } from "./ids.ts";
@@ -153,7 +154,7 @@ const LAST_DATE = 8.64e15;
 export function parseComment(text: string): CanvasComment | null {
   const raw = parse(text)?.comment;
   if (!isObject(raw) || !isId(raw.id) || !isId(raw.pageId) || !Array.isArray(raw.messages)) return null;
-  const messages = raw.messages.filter((item): item is Raw => isObject(item) && isId(item.id) && typeof item.body === "string").slice(0, 500).map((item) => ({
+  const messages = raw.messages.filter((item): item is Raw => isObject(item) && isId(item.id) && typeof item.body === "string").slice(0, MAX_MESSAGES).map((item) => ({
     id: item.id as string, author: cleanName(typeof item.author === "string" ? item.author : "") || "Unknown", body: cleanText(item.body as string).slice(0, 4000), at: Math.min(LAST_DATE, Math.max(0, number(item.at, 0))),
   }));
   if (messages.length === 0) return null;
@@ -165,11 +166,12 @@ export function parseComment(text: string): CanvasComment | null {
 
 /**
  * For layers moving between two records, higher moves wins, then smaller artboard ID. Merge each field by edit version.
- * Spares supply layers from records with local edits. Mixed frames contain local edits that still need saving.
+ * Spares supply layers from records with local edits. Locals are layers of an artboard in `records` that hold unsaved edits.
+ * Mixed frames contain local edits that still need saving.
  */
 export function composeFrames(
   doc: CanvasDoc, records: readonly FrameRecord[], skip: (layer: string, frameId: string) => boolean = () => false,
-  spares: readonly { readonly node: LayerNode; readonly frameId: string }[] = [],
+  spares: readonly { readonly node: LayerNode; readonly frameId: string }[] = [], locals: typeof spares = [],
 ): { doc: CanvasDoc; mixed: ReadonlySet<string> } {
   const placed = new Set(records.map(({ frame }) => frame.id));
   const nodes: Record<string, LayerNode> = {};
@@ -190,6 +192,7 @@ export function composeFrames(
     else shown.delete(node.id);
   };
   for (const id in doc.frames) if (!placed.has(id)) for (const layer of subtreeIds(doc.nodes, id)) offer(doc.nodes[layer]!, id, true);
+  for (const { node, frameId } of locals) offer(node, frameId, true);
   for (const { frame, nodes: layers } of records) for (const layer in layers) if (!skip(layer, frame.id)) offer(layers[layer]!, frame.id);
   for (const { node, frameId } of spares) offer(node, frameId);
   for (const [id, all] of versions) {

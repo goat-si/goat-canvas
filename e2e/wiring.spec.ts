@@ -2,7 +2,9 @@ import { box, expect, find, layer, open, saved, test, tool } from "./support.ts"
 
 for (const input of ["inline", "inspector"]) {
   for (const change of ["edit", "delete"]) {
-    test(`${input} text survives a competing ${change}, reload and restore`, async ({ page }) => {
+    test(`${input} text survives a competing ${change} in another window, reload and restore`, async ({ page, context }) => {
+      const other = await context.newPage();
+      await open(other);
       await open(page);
       const { id } = await find(page, "Choose Team", "button");
       const target = layer(page, id);
@@ -16,7 +18,7 @@ for (const input of ["inline", "inspector"]) {
       }
       await field.fill("Local draft");
       const op = change === "edit" ? { op: "update_text", nodeId: id, text: "Remote text" } : { op: "delete", nodeId: id };
-      await tool(page, "patch_layers", { ops: [op] });
+      await tool(other, "patch_layers", { ops: [op] });
       if (change === "edit") {
         if (input === "inline") await expect(field).toHaveText("Local draft");
         else await expect(field).toHaveValue("Local draft");

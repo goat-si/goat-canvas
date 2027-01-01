@@ -14,6 +14,8 @@ export interface CommentAnchor {
 }
 
 const MAX_BODY = 4000;
+/** A longer thread would be cut when it is read from the storage. */
+export const MAX_MESSAGES = 500;
 const message = (author: string, body: string, at: number): CommentMessage => ({
   id: createId("m"), author: cleanText(author).trim().slice(0, 60) || "You", body: cleanText(body).trim().slice(0, MAX_BODY), at,
 });

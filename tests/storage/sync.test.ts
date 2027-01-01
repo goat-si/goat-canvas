@@ -221,7 +221,7 @@ describe("DocSync", () => {
     const cells = new MemoryCells();
     const writer = await new Client(cells, "writer").open(withBrand(sampleDoc(), "brand"));
     const other = await new Client(cells, "other").open();
-    writer.doc = withBrand(writer.doc, "ink");
+    writer.doc = apply(withBrand(writer.doc, "ink"), [text("title", "Mine")]);
     other.edit([text("title", "Theirs")]);
     await other.sync.flush();
     await writer.sync.flush();
@@ -339,8 +339,8 @@ describe("DocSync", () => {
     const cells = new MemoryCells();
     const one = await new Client(cells, "one").open(sampleDoc());
     const two = await new Client(cells, "two").open();
-    two.edit([{ op: "move", nodeId: "title", parentId: "side" }]);
-    one.edit([{ op: "insert", parentId: "side", node: { id: "remote", tag: "p", text: "R" } }]);
+    two.edit([{ op: "move", nodeId: "title", parentId: "side" }, { op: "rename", nodeId: "side", name: "Mine" }]);
+    one.edit([{ op: "insert", parentId: "side", node: { id: "remote", tag: "p", text: "R" } }, { op: "rename", nodeId: "side", name: "Theirs" }]);
     await one.sync.flush();
     for (let i = 0; i < 4; i += 1) await settle();
     for (const { doc } of [one, two, await new Client(cells, "three").open()]) {
@@ -555,7 +555,7 @@ describe("DocSync", () => {
     const cells = new MemoryCells();
     const one = await new Client(cells, "one").open(sampleDoc());
     const two = await new Client(cells, "two").open();
-    two.edit([text("a", "Mine too"), { op: "move", nodeId: "title", parentId: "side" }]);
+    two.edit([text("a", "Mine too"), { op: "move", nodeId: "title", parentId: "side" }, { op: "rename", nodeId: "side", name: "Mine" }]);
     one.edit([{ op: "rename", nodeId: "side", name: "Theirs" }]);
     await one.sync.flush();
     for (let i = 0; i < 4; i += 1) await settle();
@@ -654,14 +654,14 @@ describe("DocSync", () => {
     two.edit([text("a", "x".repeat(4000))]);
     await settle();
     log.length = 0;
-    two.edit([{ op: "move", nodeId: "title", parentId: "side" }, { op: "insert", parentId: "page-1", node: { id: "later", tag: "div" } }]);
+    two.edit([{ op: "move", nodeId: "title", parentId: "side" }, { op: "rename", nodeId: "side", name: "Mine" }, { op: "insert", parentId: "page-1", node: { id: "later", tag: "div" } }]);
     one.edit([{ op: "rename", nodeId: "side", name: "Theirs" }]);
     await one.sync.flush();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(log.filter((key) => key.startsWith("conflict/"))).toEqual([]);
     expect(cells.cells.get("canvas/frame/later")?.value).toBeTruthy();
     expect(two.statuses.at(-1)).toMatchObject({ state: "error", detail: expect.stringContaining("too large") });
-    expect(two.statuses.at(-1)!.detail).toContain('"Side" was also changed somewhere else');
+    expect(two.statuses.at(-1)!.detail).toContain('"Mine" was also changed somewhere else');
     expect(two.doc.nodes.title!.parentId).toBe("side");
     two.edit([text("a", "short again")]);
     await vi.advanceTimersByTimeAsync(10_000);

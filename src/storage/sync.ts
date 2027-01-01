@@ -2,7 +2,7 @@ import {
   type Built, composeUpdate, type Entry, inIndexOrder, nodeTokens, readDocument, type Refusal, retainTokens,
   type Slot, type Survey, surveyOf, tokenConflict,
 } from "./syncRecords.ts";
-import { repairTree } from "../core/history.ts";
+import { diffDocs, repairTree } from "../core/history.ts";
 import {
   COMMENT_PREFIX, FRAME_PREFIX, INDEX_KEY, type IndexRecord, mergePageLists, mergeTokens, parseComment, parseFrame, parseIndex,
   serializeComment, serializeFrame, serializeIndex,
@@ -13,8 +13,9 @@ import { createAuthor, lostEdits } from "../core/versions.ts";
 import type { CanvasDoc, CanvasPage, LayerNode } from "../core/types.ts";
 import { ConflictCopies, THEIRS, withTimeout } from "./conflictCopies.ts";
 import { completeRestore } from "./restore.ts";
-import type { RestoreConflictResult } from "./conflicts.ts";
-import { type CanvasStorage, conflictCopyKeyOf, errorCode, type StorageChange } from "./types.ts";
+import { type RestoreConflictResult, sameLook } from "./conflicts.ts";
+import { ANSWER_MS, ATTEMPTS, type Call, type Change, REFUSALS, Rejected, SENDS, StoreError } from "./transaction.ts";
+import { type CanvasStorage, errorCode, type StorageChange } from "./types.ts";
 
 export type SaveState = "saved" | "saving" | "unsaved" | "error";
 export interface SaveStatus {
@@ -75,8 +76,12 @@ export class DocSync {
   private readonly copies: ConflictCopies;
   private readonly drafts = new WeakMap<object, ConflictCopies>();
   private readonly author = createAuthor();
+  /** Agents in this window edit under a name of their own, so that their edits never pass for the person's. */
+  private readonly agent = createAuthor();
   private started = false;
   private stopped = false;
+  /** False while a change for a caller is written. Its page list must not promise a deletion that may still be refused. */
+  private announcesDeletes = true;
 
   constructor(storage: CanvasStorage, host: SyncHost) {
     this.storage = storage;
@@ -189,6 +194,300 @@ export class DocSync {
     return this.chain;
   }
 
+  /**
+   * Runs a change for a caller who waits for the outcome, and answers once it is stored. `prepare` gets the newest document,
+   * and runs again on a newer one when someone else stores first. Nothing is shown before it is stored, so nothing ever has
+   * to be taken back from the screen. Rejects with what `prepare` throws, or with a StoreError.
+   */
+  transact<T>(prepare: (doc: CanvasDoc) => Promise<Change<T>>): Promise<T> {
+    const call: Call = { open: true, sent: false };
+    const work = this.chain.then(() => this.attempt(prepare, call));
+    this.chain = work.then(() => this.rest(), (error) => this.rest(error));
+    return new Promise((resolve, reject) => {
+      // Counted from the call, because the work before it can be what takes so long.
+      const late = setTimeout(() => {
+        call.open = false;
+        reject(new StoreError(call.sent ? "unconfirmed" : "busy"));
+      }, ANSWER_MS);
+      work.then(resolve, (error) => {
+        if (error instanceof Rejected) reject(error.reason);
+        else reject(error instanceof StoreError ? error : new StoreError(call.sent ? "unconfirmed" : "refused", errorCode(error)));
+      }).finally(() => clearTimeout(late));
+    });
+  }
+
+  /** The document without the edits that are not stored yet. */
+  storedDoc(): CanvasDoc {
+    const doc = this.host.getDoc();
+    const nodes = { ...doc.nodes };
+    const frames = { ...doc.frames };
+    const comments = { ...doc.comments };
+    const unsaved = Object.keys(doc.frames).filter((id) => this.slots.get(FRAME_PREFIX + id)?.ref !== doc.frames[id]);
+    for (const id of unsaved) {
+      for (const layer of subtreeIds(doc.nodes, id)) delete nodes[layer];
+      delete frames[id];
+    }
+    for (const [key, { record, value }] of this.slots) {
+      if (record && !frames[record.frame.id]) {
+        frames[record.frame.id] = record.frame;
+        for (const layer in record.nodes) nodes[layer] ??= record.nodes[layer]!;
+      }
+      const comment = key.startsWith(COMMENT_PREFIX) && value ? parseComment(value) : null;
+      if (comment) comments[comment.id] = comment;
+    }
+    return { ...doc, nodes, frames, comments };
+  }
+
+  private async attempt<T>(prepare: (doc: CanvasDoc) => Promise<Change<T>>, call: Call): Promise<T> {
+    for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
+      if (this.stopped || !this.started) throw new StoreError("busy");
+      await this.readNews();
+      if (this.pending().length > 0) {
+        await this.save();
+        await this.readNews();
+      }
+      // Nobody waits any more, and the caller has heard that nothing was applied.
+      if (!call.open) throw new StoreError("busy");
+      const base = this.host.getDoc();
+      const ready = { ...base, author: this.agent };
+      const change = await prepare(ready).catch((error) => Promise.reject(new Rejected(error)));
+      if (change.doc === ready) return change.value;
+      const newer = await this.storeAll(base, change, call);
+      if (!newer) return change.value;
+      this.news.set(newer.key, newer);
+    }
+    throw new StoreError("contended");
+  }
+
+  /** Brings the status and the timer in step after a change for a caller. */
+  private rest(error?: unknown): void {
+    if (this.stopped) return;
+    const known = error === undefined || error instanceof Rejected || (error instanceof StoreError && error.problem !== "unconfirmed");
+    if (!known) {
+      this.fail(error instanceof StoreError ? new Error("storage_timeout") : error);
+      return;
+    }
+    if (this.news.size > 0) void this.enqueue(() => this.readNews());
+    if (this.pending().length > 0) this.noteChange();
+    else this.report();
+  }
+
+  /**
+   * Writes everything `change` needs and then shows it. Answers with the newer record if someone else was faster. Then, and
+   * when it throws, nothing of the change is left in the storage, except where the StoreError says so.
+   */
+  private async storeAll<T>(base: CanvasDoc, change: Change<T>, call: Call): Promise<StorageChange | null> {
+    const before = { slots: this.slots, index: this.index, indexRef: this.indexRef };
+    /** The keys written so far, and whether the value there is certainly ours. */
+    const written = new Map<string, boolean>();
+    const restore = (unknown: Iterable<string>) => {
+      this.announcesDeletes = true;
+      this.slots = before.slots;
+      this.index = before.index;
+      this.indexRef = before.indexRef;
+      for (const key of unknown) this.news.set(key, { key, rev: (this.slots.get(key)?.rev ?? 0) + 1, op: "set", source: "unclear" });
+    };
+    this.slots = new Map(before.slots);
+    this.announcesDeletes = false;
+    let obstacle: StorageChange | Error | null;
+    const progress = { next: change.doc, written };
+    try {
+      obstacle = await this.writeAll(base, change, call, progress);
+    } catch (error) {
+      restore(written.keys());
+      throw error;
+    }
+    if (obstacle) {
+      const stuck: string[] = [];
+      for (const [key, ours] of [...written].reverse()) {
+        const old = before.slots.get(key);
+        // A layer that came from another artboard stays. Someone who has seen it here may have let go of it there.
+        const put = ours && !this.movedIn(base, progress.next, key) ? await this.put(key, old?.value ?? null, this.slots.get(key)?.rev ?? 0).catch(() => null) : null;
+        if (!put || "newer" in put) stuck.push(key);
+        else if (old) before.slots.set(key, { ...old, rev: put.rev });
+        else before.slots.delete(key);
+      }
+      restore(stuck);
+      // A page list that names an artboard too many or too few does no harm, because the artboards decide.
+      const left = stuck.filter((key) => key !== INDEX_KEY);
+      if (left.length > 0) throw new StoreError("partly", undefined, left);
+      call.sent = false;
+      if (obstacle instanceof Error) throw obstacle;
+      return obstacle;
+    }
+    this.announcesDeletes = true;
+    const now = this.host.getDoc();
+    if (now === base && progress.next === change.doc) {
+      change.publish({ ...change.doc, author: base.author }, diffDocs(base, change.doc, change.label));
+      return null;
+    }
+    // The person went on editing meanwhile, or others did in one of the artboards. What is stored joins the document on
+    // screen as if another window had written it.
+    const entries = [...written.keys()].map((key): Entry => ({ key, value: this.slots.get(key)?.value ?? null, rev: this.slots.get(key)?.rev ?? 0 }));
+    restore([]);
+    const joined = await this.absorb(entries);
+    change.publish(null, joined && progress.next === change.doc ? diffDocs(now, this.host.getDoc(), change.label) : diffDocs(base, change.doc, change.label));
+    return null;
+  }
+
+  /** Whether `next` shows a layer in this artboard that `base` shows in another one. */
+  private movedIn(base: CanvasDoc, next: CanvasDoc, key: string): boolean {
+    const frameId = key.slice(FRAME_PREFIX.length);
+    return key.startsWith(FRAME_PREFIX) && subtreeIds(next.nodes, frameId).some((layer) => base.nodes[layer] && rootIdOf(base, layer) !== frameId);
+  }
+
+  /** Answers null once all of `change` is stored and still fits, or with what stands in its way. Throws when nobody knows. */
+  private async writeAll<T>(base: CanvasDoc, change: Change<T>, call: Call, progress: { next: CanvasDoc; readonly written: Map<string, boolean> }): Promise<StorageChange | Error | null> {
+    const { written } = progress;
+    // What the storage has not taken from the person yet is not part of this change.
+    const others = new Set(this.pending(surveyOf(base, this.slots)).filter((key) => this.recordOf(base, key) === this.recordOf(change.doc, key)));
+    const open = (survey: Survey) => this.pending(survey).filter((item) => !others.has(item));
+    // Several keys cannot be written at once. Looking at all of them first leaves only a moment for someone to come in between.
+    const keys = open(surveyOf(change.doc, this.slots));
+    if (keys.length > 1) {
+      const newer = await this.newest(keys);
+      if (newer) return newer;
+    }
+    for (let guard = 0; guard < 2000; guard += 1) {
+      const { next } = progress;
+      const survey = surveyOf(next, this.slots);
+      // New content first and deletions last. If the window closes halfway, something is there twice, and nothing is gone.
+      const rank = (item: string) => (item === INDEX_KEY ? 1 : this.recordOf(next, item) ? 0 : 2);
+      const [key] = open(survey).sort((a, b) => rank(a) - rank(b));
+      if (!key) break;
+      if (written.size === 0 && !call.open) return new StoreError("busy");
+      if (written.size === 0 && this.waitForBudget() > 0) return new StoreError("busy", "rate_limited");
+      if (key === INDEX_KEY && Object.keys(this.indexFor(next, survey).tokens ?? {}).length > MAX_TOKENS) return new StoreError("refused", "value_too_large");
+      const value = this.valueOf(next, key, survey);
+      if (value !== null && byteLength(value) > this.storage.maxValueBytes) return new StoreError("refused", "value_too_large");
+      this.host.onStatus({ state: "saving" });
+      call.sent = true;
+      let put: Awaited<ReturnType<DocSync["put"]>>;
+      try {
+        put = await this.put(key, value, this.slots.get(key)?.rev ?? 0);
+      } catch (error) {
+        if (error instanceof StoreError && error.problem === "refused") return error;
+        written.set(key, false);
+        throw error;
+      }
+      if ("newer" in put) {
+        // Before the first write the operations simply run again. Later the rest of the change goes on top of the newer
+        // version, if that holds nothing the caller should have known.
+        const entry = written.size > 0 && !change.fixed.includes(key.slice(FRAME_PREFIX.length)) ? await this.joinNewer(next, key) : null;
+        if (!entry) return put.newer;
+        progress.next = entry;
+        continue;
+      }
+      written.set(key, put.ours && written.get(key) !== false);
+      this.settleSlot(key, value, put.rev, this.recordOf(next, key), next);
+    }
+    if (!this.isStored(base, progress.next)) return new StoreError("refused", "not_complete");
+    const newer = await this.findNewer(change, written);
+    if (newer) return newer;
+    const objection = change.objection(this.host.getDoc());
+    return objection && new Rejected(objection);
+  }
+
+  /** `next` with the newer version of one of its artboards under the changes that are still to be stored, or null if they contradict. */
+  private async joinNewer(next: CanvasDoc, key: string): Promise<CanvasDoc | null> {
+    if (!key.startsWith(FRAME_PREFIX) || !this.recordOf(next, key)) return null;
+    const there = await withTimeout(this.storage.getWithRev(key));
+    if (!there) return null;
+    const built = composeUpdate(next, this.slots, this.index, [{ key, value: there.value, rev: there.rev, rebase: true }]);
+    if (!built.whole) return null;
+    this.slots = built.slots;
+    return built.doc;
+  }
+
+  /** The first of these keys that has a newer version than this window knows. */
+  private async newest(keys: readonly string[]): Promise<StorageChange | null> {
+    for (const [key, there] of await Promise.all(keys.map(async (item) => [item, await withTimeout(this.storage.getWithRev(item))] as const))) {
+      if ((there?.rev ?? 0) !== (this.slots.get(key)?.rev ?? 0)) return this.newerOf(key, there?.rev);
+    }
+    return null;
+  }
+
+  /** Whether the storage holds everything in which `next` differs from `base`. */
+  private isStored(base: CanvasDoc, next: CanvasDoc): boolean {
+    const held = <R>(prefix: string, was: Readonly<Record<string, R>>, is: Readonly<Record<string, R>>) => Object.keys({ ...was, ...is }).every((id) => {
+      const slot = this.slots.get(prefix + id);
+      return was[id] === is[id] || (is[id] ? slot?.ref === is[id] : !slot);
+    });
+    return held(FRAME_PREFIX, base.frames, next.frames) && held(COMMENT_PREFIX, base.comments, next.comments) && (base.pages === next.pages || !this.indexNeedsSave(surveyOf(next, this.slots)));
+  }
+
+  /**
+   * Two keys cannot be written at once. So the artboards a change only relies on are looked at after it was written: if none
+   * of them has changed by then, the change was right at the moment it was stored. An ID that the caller chose can have been
+   * taken in any artboard.
+   */
+  private async findNewer<T>({ frames, ids }: Change<T>, written: ReadonlyMap<string, boolean>): Promise<StorageChange | null> {
+    const named = new Set(frames.map((id) => FRAME_PREFIX + id));
+    const keys = [...new Set([...named, ...(ids.length > 0 ? await withTimeout(this.storage.keys(FRAME_PREFIX)) : [])])].filter((key) => !written.has(key));
+    const found = await Promise.all(keys.map(async (key) => [key, await withTimeout(this.storage.getWithRev(key))] as const));
+    for (const [key, there] of found) {
+      if ((there?.rev ?? 0) === (this.slots.get(key)?.rev ?? 0)) continue;
+      if (named.has(key) || ids.some((id) => there?.value.includes(`"id":${JSON.stringify(id)}`))) return this.newerOf(key, there?.rev);
+    }
+    return null;
+  }
+
+  private newerOf(key: string, rev: number | undefined): StorageChange {
+    return { key, rev: rev ?? (this.slots.get(key)?.rev ?? 0) + 1, op: rev === undefined ? "delete" : "set", source: "conflict" };
+  }
+
+  /**
+   * One write for a caller. A write without a clear answer is looked up before it is sent again, so that the same change is
+   * never made twice. `ours` is false when the same value can also come from someone else.
+   */
+  private async put(key: string, value: string | null, expected: number): Promise<{ readonly rev: number; readonly ours: boolean } | { readonly newer: StorageChange }> {
+    let unclear = false;
+    for (let sends = 1; ; sends += 1) {
+      try {
+        return { rev: await this.write(key, value, expected), ours: true };
+      } catch (error) {
+        const code = errorCode(error);
+        if (code !== "conflict") {
+          if (!unclear && REFUSALS.has(code)) throw new StoreError("refused", code);
+          unclear = true;
+        }
+        const there = await withTimeout(this.storage.getWithRev(key));
+        if ((there?.value ?? null) === value) return { rev: there?.rev ?? 0, ours: false };
+        // Something else is there. The lost write may have landed before it.
+        if ((there?.rev ?? 0) !== expected && unclear) throw new StoreError("unconfirmed", code);
+        if ((there?.rev ?? 0) !== expected || (!unclear && sends >= SENDS)) return { newer: this.newerOf(key, there?.rev) };
+        // A record that is missing can also have been made and deleted again. Sending it once more would bring it back.
+        if (unclear && (expected === 0 || sends >= SENDS)) throw new StoreError("unconfirmed", code);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
+  }
+
+  /** Takes records that are stored into a document with unsaved edits. Answers whether it happened in one go and without a copy. */
+  private async absorb(entries: readonly Entry[]): Promise<boolean> {
+    for (const { key, value, rev } of entries.filter((entry) => !entry.key.startsWith(FRAME_PREFIX))) {
+      const doc = this.host.getDoc();
+      const edited = key === INDEX_KEY ? this.indexNeedsSave(surveyOf(doc, this.slots)) : (this.slots.get(key)?.ref ?? undefined) !== this.recordOf(doc, key);
+      if (edited) this.mergeRecord(key, value, rev);
+      else this.take(key, value, rev);
+    }
+    const frames = entries.filter(({ key }) => key.startsWith(FRAME_PREFIX));
+    const doc = this.host.getDoc();
+    const edited = ({ key }: Entry) => this.slots.has(key) && this.slots.get(key)!.ref !== this.recordOf(this.host.getDoc(), key);
+    if (!frames.some((entry) => entry.value === null && edited(entry))) {
+      const built = composeUpdate(doc, this.slots, this.index, frames.map((entry) => ({ ...entry, rebase: edited(entry) })));
+      if (built.whole && this.atRisk(doc, built).length === 0) {
+        this.apply(built);
+        return true;
+      }
+    }
+    for (const entry of frames) {
+      if (edited(entry)) await this.meet(entry);
+      else await this.replace([entry]);
+    }
+    return false;
+  }
+
   private schedule(delay: number): void {
     if (this.stopped) return;
     const now = Date.now();
@@ -225,7 +524,7 @@ export class DocSync {
   private indexFor(doc: CanvasDoc, { guests } = surveyOf(doc, this.slots)): IndexRecord {
     const pages: CanvasPage[] = doc.pages.map((page) => ({ ...page, frameIds: [...page.frameIds, ...(this.unreadable.get(page.id) ?? [])] }));
     // An artboard that keeps the only stored version of a layer is not named yet, or a reload would finish its deletion.
-    const deletedFrames = [...this.slots.keys()].filter((key) => key.startsWith(FRAME_PREFIX) && !guests.has(key)).map((key) => key.slice(FRAME_PREFIX.length)).filter((id) => !doc.frames[id]);
+    const deletedFrames = !this.announcesDeletes ? [] : [...this.slots.keys()].filter((key) => key.startsWith(FRAME_PREFIX) && !guests.has(key)).map((key) => key.slice(FRAME_PREFIX.length)).filter((id) => !doc.frames[id]);
     const tokens = doc.tokens === this.indexRef?.tokens ? doc.tokens : retainTokens(doc.tokens, this.index?.tokens,
       [...this.slots.values()].flatMap(({ record, ref }) => record && ref !== doc.frames[record.frame.id] ? [record.nodes] : []));
     return { name: doc.name, pages, tokens, deletedFrames, deletedAt: Object.fromEntries(deletedFrames.map((id) => [id, this.slots.get(FRAME_PREFIX + id)!.rev])) };
@@ -310,7 +609,8 @@ export class DocSync {
 
   private async write(key: string, value: string | null, expectedRev: number | undefined): Promise<number> {
     this.writes.push(Date.now());
-    const options = expectedRev === undefined ? undefined : { expectedRev, keepConflict: key.startsWith(FRAME_PREFIX) };
+    // The host would keep a copy of every refused write, also of one that merges or that is equal. `meet` decides about copies.
+    const options = expectedRev === undefined ? undefined : { expectedRev, keepConflict: false };
     if (value === null) {
       await withTimeout(this.storage.delete(key, options));
       return 0;
@@ -350,15 +650,11 @@ export class DocSync {
         continue;
       }
       try {
-        if (value && this.copies.hasHostCopy(key, value)) await this.conflict(survey, key, value, ref);
-        else this.settleSlot(key, value, await this.write(key, value, slot.rev), ref, doc);
+        this.settleSlot(key, value, await this.write(key, value, slot.rev), ref, doc);
       } catch (error) {
         const code = errorCode(error);
-        if (code === "conflict") {
-          const copy = conflictCopyKeyOf(error);
-          if (copy && value && key.startsWith(FRAME_PREFIX)) await this.copies.adopt(key, copy, value);
-          await this.conflict(survey, key, value, ref);
-        } else if (code === "value_too_large") this.refuse(key, survey);
+        if (code === "conflict") await this.conflict(survey, key, value, ref);
+        else if (code === "value_too_large") this.refuse(key, survey);
         else {
           if (value !== null) this.slots.set(key, { ...slot, unclear: [...(slot.unclear ?? []), value].slice(-4) });
           if (!FULL.has(code)) throw error;
@@ -426,13 +722,47 @@ export class DocSync {
       this.mergeRecord(key, theirs, remote?.rev ?? 0);
       return;
     }
+    await this.meet({ key, value: theirs, rev: remote?.rev ?? 0 });
+  }
+
+  /**
+   * Someone else has stored a newer version of an artboard with unsaved edits. What both sides changed goes together. Only if
+   * something would be lost, the version on screen is set aside as a copy and theirs is taken over.
+   */
+  private async meet(entry: Entry): Promise<void> {
+    const { key, value: theirs } = entry;
+    const { doc } = surveyOf(this.host.getDoc(), this.slots);
     const frameId = key.slice(FRAME_PREFIX.length);
+    if (theirs !== null && doc.frames[frameId]) {
+      const joined = composeUpdate(doc, this.slots, this.index, [{ ...entry, rebase: true }]);
+      if (joined.whole && this.atRisk(doc, joined).length === 0) {
+        this.copies.finish([key]);
+        this.apply(joined);
+        return;
+      }
+    }
     // Layers that came from another artboard go back there, because the version that held them here is set aside. What
     // else changed in that artboard is set aside with it.
     const layers = new Set(subtreeIds(doc.nodes, frameId));
     const sources = [...this.slots].filter(([other, slot]) => other !== key && slot.record && slot.ref !== this.recordOf(doc, other) && Object.keys(slot.record.nodes).some((layer) => layers.has(layer))).map(([other]) => other);
-    const entries = [{ key, value: theirs, rev: remote?.rev ?? 0 }, ...sources.map((other) => ({ key: other, value: this.slots.get(other)!.value, rev: this.slots.get(other)!.rev }))];
+    const mine = serializeOwn(doc, key);
+    if (sources.length === 0 && mine && theirs && sameLook(mine, theirs)) {
+      // Two windows made the same design under different IDs. There is nothing to choose between.
+      await this.replace([entry]);
+      return;
+    }
+    const entries = [entry, ...sources.map((other) => ({ key: other, value: this.slots.get(other)!.value, rev: this.slots.get(other)!.rev }))];
     this.waitFor(key, await this.replace(entries, [key, ...sources], theirs), sources);
+  }
+
+  /** Artboards with an edit made in this window that `built` was made without. */
+  private atRisk(doc: CanvasDoc, built: Built): string[] {
+    const { homes } = surveyOf(doc, this.slots);
+    const lost = (node: LayerNode) => {
+      const next = built.doc.nodes[node.id];
+      return next !== undefined && [this.author, this.agent].some((author) => lostEdits(node, next, author).length > 0);
+    };
+    return Object.values(doc.nodes).filter(lost).map((node) => FRAME_PREFIX + homes.get(node.id)!);
   }
 
   /** Leaves a conflict open while artboards are too large for the copy that would settle it. */
@@ -450,14 +780,12 @@ export class DocSync {
   private async replace(entries: readonly Entry[], aside: readonly string[] = [], theirs: string | null = null, allowed: () => boolean = () => true): Promise<string[]> {
     const theirFrame = theirs ? parseFrame(theirs) : null;
     for (;;) {
-      const { doc, homes } = surveyOf(this.host.getDoc(), this.slots);
+      const doc = this.host.getDoc();
       const built = composeUpdate(doc, this.slots, this.index, entries);
-      const lost = (node: LayerNode, by?: string) => built.doc.nodes[node.id] !== undefined && lostEdits(node, built.doc.nodes[node.id]!, by).length > 0;
-      const atRisk = Object.values(doc.nodes).filter((node) => lost(node, this.author)).map((node) => FRAME_PREFIX + homes.get(node.id)!);
-      const wanted = new Map([...new Set([...aside, ...atRisk])].map((key) => [key, serializeOwn(doc, key)] as const));
+      const wanted = new Map([...new Set([...aside, ...this.atRisk(doc, built)])].map((key) => [key, serializeOwn(doc, key)] as const));
       const large = [...wanted].filter(([, value]) => value !== null && byteLength(value) > this.storage.maxValueBytes).map(([key]) => key);
       if (large.length > 0) return large;
-      const hidden = theirFrame !== null && Object.values(theirFrame.nodes).some((node) => lost(node));
+      const hidden = theirFrame !== null && Object.values(theirFrame.nodes).some((node) => built.doc.nodes[node.id] !== undefined && lostEdits(node, built.doc.nodes[node.id]!).length > 0);
       if (hidden) wanted.set(entries[0]!.key + THEIRS, theirs);
       const behind = [...wanted].filter(([id, value]) => value !== null && !this.copies.isUpToDate(id, value));
       if (behind.length === 0) {
@@ -504,10 +832,14 @@ export class DocSync {
     }
     const mine = doc.comments[key.slice(COMMENT_PREFIX.length)];
     const theirs = remote ? parseComment(remote) : null;
+    const stored = this.slots.get(key)?.value;
+    const base = stored ? parseComment(stored) : null;
     this.slots.set(key, { rev, value: remote, ref: null });
     if (!mine || !theirs) return;
     const messages = [...theirs.messages, ...mine.messages.filter((item) => !theirs.messages.some((other) => other.id === item.id))].sort((a, b) => a.at - b.at);
-    this.host.adopt({ ...doc, comments: { ...doc.comments, [mine.id]: { ...mine, resolved: mine.resolved || theirs.resolved, messages } } }, []);
+    // Whoever has resolved or reopened the thread since decides. The last state both knew does not.
+    const resolved = base && mine.resolved === base.resolved ? theirs.resolved : mine.resolved;
+    this.host.adopt({ ...doc, comments: { ...doc.comments, [mine.id]: { ...mine, resolved, messages } } }, []);
   }
 
   private async readNews(): Promise<void> {

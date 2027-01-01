@@ -123,9 +123,9 @@ export function replay(doc: CanvasDoc, entry: HistoryEntry, direction: "back" | 
     const current = nodes[id];
     // Moving a layer and undoing the move puts it back, but its move counter
     // stays newer. Only an outstanding content or placement edit blocks removal.
-    if (!to && from && current && (from.instanceOf || from.sourceId || from.component ||
-      current.instanceOf || current.sourceId || current.component) && !sameNode(from, { ...current, moves: from.moves })) {
-      return { doc: null, reason: "a linked layer has changed since" };
+    if (!to && from && current && !sameNode(from, { ...current, moves: from.moves })) {
+      const linked = [from, current].some((node) => node.instanceOf || node.sourceId || node.component);
+      return { doc: null, reason: linked ? "a linked layer has changed since" : "the layer was changed by someone else since" };
     }
     if (to && (to.instanceOf || to.sourceId) && from && !from.instanceOf && !from.sourceId &&
       (!current || current.tag !== from.tag || current.component !== from.component || current.instanceOf || current.sourceId ||

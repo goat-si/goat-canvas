@@ -4,10 +4,18 @@ import type { CommentAnchor } from "../core/comments.ts";
 import { isId } from "../core/ids.ts";
 import { applyLayerPatches, framesTouchedBy, PatchError } from "../core/patch.ts";
 import { ancestorsOf, rootIdOf, subtreeIds } from "../core/tree.ts";
-import type { CanvasComment, CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
+import type { CanvasComment, CanvasDoc, LayerNodeInput, LayerPatchOp, PatchResult } from "../core/types.ts";
 import { NAMESPACE, type Schema, TOOLS } from "./schemas.ts";
 
 export type ScreenshotScale = 1 | 2 | 3;
+
+/** What a change relies on besides what it writes. Someone else can change or claim it at the same time. */
+export interface Uses {
+  /** Artboards that the operations name, or whose revision the caller expects. */
+  readonly frames: readonly string[];
+  /** IDs that the caller chose for new layers. */
+  readonly ids: readonly string[];
+}
 
 /** What the tools need from the place they run in: the open app, or a document file. */
 export interface McpHost {
@@ -17,13 +25,17 @@ export interface McpHost {
   getPageId(): string;
   getSelection(): readonly string[];
   /** Publish the exact result that passed all revision checks, inside the same exclusive call. */
-  commit(result: PatchResult, label: string): void | Promise<void>;
+  commit(result: PatchResult, label: string, uses: Uses): void | Promise<void>;
   comment(anchor: CommentAnchor, author: string, body: string): CanvasComment | Promise<CanvasComment>;
   reply(id: string, author: string, body: string): void | Promise<void>;
   resolve(id: string, resolved: boolean): void | Promise<void>;
   screenshot(id: string, scale: 1 | 2): Promise<{ dataUrl: string; width: number; height: number }>;
-  /** Runs one call on the newest document. A host whose document others can change too needs it. */
-  exclusive?<T>(writes: boolean, work: () => Promise<T>): Promise<T>;
+  /**
+   * Runs one call on the newest document and answers once its change is stored. A host whose document others can change too
+   * needs it. It may run `work` again on a newer document, and can hand it another host to work on. `guarded` says that the
+   * caller has named the revisions it has read.
+   */
+  exclusive?<T>(writes: boolean, work: (on?: McpHost) => Promise<T>, guarded: boolean): Promise<T>;
 }
 
 export class ToolError extends Error {
@@ -205,6 +217,9 @@ function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown)
   if (Object.keys(current).length > 0) throw new ToolError("conflict", "The artboard changed since you read it. Read it again, then patch. Nothing was applied", { currentRev: current });
 }
 
+const chosenIds = (node: LayerNodeInput): string[] =>
+  "html" in node ? [] : [...(typeof node.id === "string" ? [node.id] : []), ...(Array.isArray(node.children) ? node.children.flatMap(chosenIds) : [])];
+
 async function patch(host: McpHost, ops: readonly LayerPatchOp[], expectedRev: unknown, label: string) {
   validateOps(ops);
   const before = host.getDoc();
@@ -217,7 +232,7 @@ async function patch(host: McpHost, ops: readonly LayerPatchOp[], expectedRev: u
     // also change an existing artboard that wasn't named anywhere in the request.
     const indirect = frames.filter((id) => before.frames[id] && !direct.includes(id));
     if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev);
-    await host.commit(result, label);
+    await host.commit(result, label, { frames: [...new Set([...direct, ...(isPlainObject(expectedRev) ? Object.keys(expectedRev) : [])])], ids: ops.flatMap((op) => (op.op === "insert" ? chosenIds(op.node) : [])) });
     return {
       applied: ops.length, created, createdIds: created, changed, dropped, frames,
       rev: Object.fromEntries(frames.map((id) => [id, doc.frames[id]!.rev])),
@@ -331,9 +346,10 @@ export function createEngine(host: McpHost): McpEngine {
       if (!tool) throw new ToolError("unknown_tool", `No tool ${name}. Known: ${TOOLS.map((item) => item.name).join(", ")}`);
       const input = args === undefined ? {} : args;
       check(tool.inputSchema, input, bare);
-      const work = async () => handlers[bare]!(host, input as Args);
+      const work = async (on: McpHost = host) => handlers[bare]!(on, input as Args);
       const writes = !tool.readOnly && (bare !== "comments" || ((input as Args).action ?? "list") !== "list");
-      return host.exclusive ? host.exclusive(writes, work) : work();
+      const { expectedRev } = input as Args;
+      return host.exclusive ? host.exclusive(writes, work, expectedRev !== undefined && expectedRev !== null) : work();
     },
   };
 }

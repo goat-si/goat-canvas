@@ -6,8 +6,7 @@ test("draws the demo in shadow roots and keeps an edit across a reload", async (
   expect(await page.locator("[data-frame-id]").evaluateAll((hosts) => hosts.map((host) => host.shadowRoot?.childElementCount))).toEqual([1, 1, 1]);
   const headline = await find(page, "Release notes, drafted");
   await tool(page, "patch_layers", { ops: [{ op: "update_style", nodeId: headline.id, styles: { color: "#aa0000" } }] });
-  await expect(page.getByTestId("save-status")).not.toHaveText("Saved");
-  await saved(page);
+  // The answer comes after the save, so there is nothing to wait for.
   await page.reload();
   await expect(layer(page, headline.id)).toHaveCSS("color", "rgb(170, 0, 0)");
   await expect(page.getByTestId("save-status")).toHaveAttribute("data-storage", "indexeddb");
@@ -24,13 +23,16 @@ test("shows an edit from another tab without a reload and points it out", async 
   await expect(page.getByTestId("pulse")).toHaveCount(0, { timeout: 4000 });
 });
 
-test("keeps both versions when two tabs change the same artboard at once", async ({ page, context }) => {
+test("keeps both versions when two people type into the same layer at once", async ({ page, context }) => {
   await open(page);
   const other = await context.newPage();
   await open(other);
   const button = await find(page, "Choose Team", "button");
-  const write = (text: string) => ({ ops: [{ op: "update_text", nodeId: button.id, text }] });
-  await Promise.all([tool(page, "patch_layers", write("From one")), tool(other, "patch_layers", write("From two"))]);
+  for (const [tab, text] of [[page, "From one"], [other, "From two"]] as const) {
+    await layer(tab, button.id).dblclick();
+    await layer(tab, button.id).fill(text);
+  }
+  await Promise.all([page, other].map((tab) => layer(tab, button.id).press("Enter")));
   const loser = await Promise.race([page, other].map(async (tab) => {
     await tab.getByTestId("conflict").waitFor();
     return tab;

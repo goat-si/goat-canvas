@@ -179,6 +179,14 @@ export function matchesCopy(doc: CanvasDoc, id: string, record: NonNullable<Retu
   });
 }
 
+/** Whether two stored artboards show the same design in the same place. IDs, revisions and edit notes do not count. */
+export function sameLook(one: string, two: string): boolean {
+  if (one === two) return true;
+  const [a, b] = [parseFrame(one), parseFrame(two)];
+  if (!a || !b || a.frame.pageId !== b.frame.pageId || a.frame.x !== b.frame.x || a.frame.y !== b.frame.y) return false;
+  return matchesCopy({ ...createDoc(), frames: { [a.frame.id]: a.frame }, nodes: a.nodes }, a.frame.id, b, "");
+}
+
 /** Restores a conflict copy into `doc` (side-by-side by default so neither version is lost) and optionally dismisses the copy. */
 export async function restoreConflictCopy(
   storage: CanvasStorage,

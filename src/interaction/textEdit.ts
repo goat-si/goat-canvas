@@ -63,9 +63,12 @@ export class TextEditor {
     element.addEventListener("keyup", onKeyUp);
     element.addEventListener("blur", onBlur);
     element.addEventListener("input", overlay.invalidate);
+    const typed = () => element.innerText.replace(/\n$/, "");
+    editor.typing = { id, before, now: typed };
     this.stop = (commit) => {
       this.stop = null;
-      const text = element.innerText.replace(/\n$/, "");
+      const text = typed();
+      editor.typing = null;
       element.removeEventListener("keydown", onKey);
       element.removeEventListener("keyup", onKeyUp);
       element.removeEventListener("blur", onBlur);

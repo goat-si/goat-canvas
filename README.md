@@ -4,7 +4,7 @@ Clean-room MIT HTML/CSS visual UI design canvas — runs standalone in any moder
 
 - **Real HTML & CSS artboards.** Every artboard renders inside its own Shadow DOM root and exports cleanly to React + Tailwind or inline-CSS HTML.
 - **People and agents edit together.** Ten typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, screenshot (`1x`/`2x`/`3x`), export code, and comment live with visual pulse feedback.
-- **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create) with `keepConflict: true` preserves competing HTTP 409 writes under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
+- **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create). Edits made at the same time are merged. Only a person's edit that contradicts a newer one is kept under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
 - **Zero network, single-file bundle.** `vite build` inlines all JS/CSS into a single `dist/index.html` (< 2 MiB, well under GOAT's 32 MiB cap) that runs under strict CSP (`default-src 'none'`).
 
 ---
@@ -59,6 +59,12 @@ All ten tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/m
 | `comments` | `false` | List, add, reply to, resolve, or reopen canvas comment pins | `action?` (`"list"\|"add"\|"reply"\|"resolve"\|"reopen"`), `id?`, `commentId?`, `body?`, `author?`, `pageId?`, `includeResolved?` |
 
 `patch_layers` is all-or-nothing: any invalid op or stale `expectedRev` applies zero mutations and returns a structured `ToolError` (`invalid_args`, `not_found`, `conflict`, etc.). Successful calls return `{ applied, created, createdIds, changed, dropped, frames, rev, summary }`, where `dropped[]` lists any unsafe HTML/CSS stripped by the sanitizer.
+
+Several agents can work on one document at once. A tool that changes something answers after the change is in the shared
+storage. If someone else stored first, the same operations run again on the newer version. `conflict` carries `currentRev`
+and means that nothing was applied: a named revision no longer holds, the layer is gone, or someone else has just changed
+the same thing. `unconfirmed` comes after 10 seconds without an answer from the storage. Read the artboard before you send
+the change again. See [Agents](docs/ARCHITECTURE.md#agents) for all answers.
 
 Both component tools return the same patch result. Send the master ID as `nodeId` and read the
 instance ID from `createdIds[0]`. For a guarded cross-artboard edit, pass an `expectedRev` map
@@ -165,7 +171,7 @@ offer the HTML as selectable text to save yourself.
 
 ## Storage Sync & Conflict Recovery
 
-- **Inside GOAT:** Uses `window.goat.storage` with `getWithRev`, `onChange`, and optimistic `set(key, value, { expectedRev, keepConflict: true })` (including `expectedRev: 0` on first create). On HTTP 409 conflicts, the losing payload is preserved under `conflict/<key>/<ms>`.
+- **Inside GOAT:** Uses `window.goat.storage` with `getWithRev`, `onChange`, and optimistic `set(key, value, { expectedRev, keepConflict: false })` (including `expectedRev: 0` on first create). On HTTP 409 conflicts, both versions are merged. Canvas itself writes `conflict/<key>/<ms>` if a person's edit cannot be merged.
 - **Standalone browser:** Uses IndexedDB with identical revision rules and cross-tab `BroadcastChannel` sync (falling back to in-memory storage inside restricted sandboxes).
 - **Recover text edits.** If a layer changes while you type, committing stores your draft as a conflict copy.
   Restore it beside the current artboard or discard it. Saved copies are available after reloading. Storage retains

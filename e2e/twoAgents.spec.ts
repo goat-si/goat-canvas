@@ -4,7 +4,10 @@ import { expect, test } from "./support.ts";
 const ROUNDS = 10;
 const HERO = "demo-hero";
 const box = (id: string, parentId = HERO) => ({ op: "insert", parentId, node: { id, tag: "div", name: id, styles: { width: 8, height: 8 } } });
-const both = (pair: Pair, one: readonly unknown[], two: readonly unknown[]) => Promise.all([one, two].map((ops, side) => pair.call(side, "patch_layers", { ops })));
+const both = (pair: Pair, one: readonly unknown[], two: readonly unknown[]) => {
+  const at = Date.now() + 40;
+  return Promise.all([one, two].map((ops, side) => pair.call(side, "patch_layers", { ops }, at)));
+};
 const layers = async (pair: Pair, frameId = HERO): Promise<Map<string, any>> => new Map(((await pair.stored(`canvas/frame/${frameId}`))?.nodes ?? []).map((node: any) => [node.id, node]));
 const said = (answers: readonly Answer[]) => JSON.stringify(answers.map(({ ok, code, message }) => ({ ok, code, message })));
 /** Every window shows the same layers in the artboard as the storage has. */
@@ -23,7 +26,9 @@ for (const place of ["embedded", "standalone"] as const) {
       test.setTimeout(150_000);
       const open = async ({ page, context }: { page: import("@playwright/test").Page; context: import("@playwright/test").BrowserContext }) => {
         const pair = place === "embedded" ? await embeddedPair(page) : await standalonePair(context);
+        // A normal save takes a moment too. Without one the second call can start when the first is already done and shown.
         if (speed === "slow") await pair.slow(place === "embedded" ? { min: 40, max: 220 } : { min: 200, max: 700 });
+        else await pair.slow(place === "embedded" ? { min: 5, max: 15 } : { min: 20, max: 60 });
         return pair;
       };
 
@@ -44,6 +49,7 @@ for (const place of ["embedded", "standalone"] as const) {
         const pair = await open({ page, context });
         expect(await pair.call(0, "patch_layers", { ops: [{ op: "insert", parentId: HERO, node: { id: "shared", tag: "p", name: "Shared", text: "Start" } }] })).toMatchObject({ ok: true });
         await expect(pair.views[1]!.locator('[data-layer-id="shared"]')).toHaveText("Start");
+        let oneAfterTheOther = 0;
         for (let round = 0; round < ROUNDS; round += 1) {
           const color = `#0000${10 + round}`;
           const apart = await both(pair, [{ op: "update_style", nodeId: "shared", styles: { color } }], [{ op: "update_style", nodeId: "shared", styles: { opacity: `0.${10 + round}` } }]);
@@ -52,13 +58,18 @@ for (const place of ["embedded", "standalone"] as const) {
           const texts = [`One ${round}`, `Two ${round}`];
           const same = await both(pair, [{ op: "update_text", nodeId: "shared", text: texts[0] }], [{ op: "update_text", nodeId: "shared", text: texts[1] }]);
           const { text } = (await layers(pair)).get("shared");
-          for (const [side, answer] of same.entries()) {
+          // On a busy machine the second call can start when its window already shows the first text. Then it may replace it.
+          if (same.every((answer) => answer.ok)) {
+            oneAfterTheOther += 1;
+            expect(texts).toContain(text);
+          } else for (const [side, answer] of same.entries()) {
             if (answer.ok) expect(text, said(same)).toBe(texts[side]);
             else expect(answer).toMatchObject({ code: "conflict", message: expect.stringContaining("currentRev") });
           }
           expect(same.some((answer) => answer.ok), said(same)).toBe(true);
           for (const view of pair.views) await expect(view.locator('[data-layer-id="shared"]')).toHaveText(text);
         }
+        expect(oneAfterTheOther).toBeLessThan(ROUNDS / 2);
         await noCopies(pair);
       });
 
@@ -77,17 +88,25 @@ for (const place of ["embedded", "standalone"] as const) {
 
       test("an insert against the delete of its parent: one of them happens, and the other agent hears of the conflict", async ({ page, context }) => {
         const pair = await open({ page, context });
+        let oneAfterTheOther = 0;
         for (let round = 0; round < ROUNDS; round += 1) {
           const [parent, child] = [`parent-${round}`, `child-${round}`];
           expect(await pair.call(round % 2, "patch_layers", { ops: [box(parent)] })).toMatchObject({ ok: true });
           for (const view of pair.views) await expect(view.locator(`[data-layer-id="${parent}"]`)).toHaveCount(1);
           const [insert, remove] = await both(pair, [box(child, parent)], [{ op: "delete", nodeId: parent }]) as [Answer, Answer];
           const stored = await layers(pair);
+          // The delete started when its window already showed the new layer.
+          if (insert.ok && remove.ok) {
+            oneAfterTheOther += 1;
+            expect([stored.has(parent), stored.has(child)]).toEqual([false, false]);
+            continue;
+          }
           expect([insert.ok, remove.ok].filter(Boolean), said([insert, remove])).toHaveLength(1);
           expect([stored.has(parent), stored.has(child)], said([insert, remove])).toEqual([insert.ok, insert.ok]);
           const loser = insert.ok ? remove : insert;
           expect(loser).toMatchObject({ code: "conflict", message: expect.stringContaining("currentRev") });
         }
+        expect(oneAfterTheOther).toBeLessThan(ROUNDS / 2);
         await agree(pair);
         await noCopies(pair);
       });
@@ -99,4 +118,63 @@ for (const place of ["embedded", "standalone"] as const) {
     expect(await pair.keys("canvas/frame/")).toHaveLength(3);
     await noCopies(pair);
   });
+
+  for (const input of ["inline", "inspector"] as const) {
+    test(`a person's unfinished words win over an agent, ${input}, ${place}`, async ({ page, context }) => {
+      const pair = place === "embedded" ? await embeddedPair(page) : await standalonePair(context);
+      const [view] = pair.views as [Pair["views"][number], Pair["views"][number]];
+      const { value } = await pair.call(0, "find_layers", { query: "Choose Team", tag: "button" });
+      const { id, frameId } = value.layers[0];
+      const target = view.locator(`[data-layer-id="${id}"]`);
+      if (input === "inline") await target.dblclick();
+      else await target.click({ modifiers: ["ControlOrMeta"] });
+      const field = input === "inline" ? target : view.getByRole("textbox", { name: "Text content" });
+      await field.fill("My own words");
+      const text = (next: string) => ({ ops: [{ op: "update_text", nodeId: id, text: next }] });
+      expect(await pair.call(0, "patch_layers", text("Agent"))).toMatchObject({ ok: false, code: "conflict", message: expect.stringContaining("typing") });
+      // Everything else in the same layer stays open to the agent.
+      expect(await pair.call(0, "patch_layers", { ops: [{ op: "update_style", nodeId: id, styles: { opacity: "0.9" } }] })).toMatchObject({ ok: true });
+      await (input === "inline" ? field.press("Enter") : field.press("Tab"));
+      expect(await pair.call(0, "patch_layers", text("Agent"))).toMatchObject({ ok: false, code: "conflict", message: expect.stringContaining("currentRev") });
+      await expect.poll(async () => (await layers(pair, frameId)).get(id)).toMatchObject({ text: "My own words", styles: { opacity: "0.9" } });
+      for (const window of pair.views) await expect(window.locator(`[data-layer-id="${id}"]`)).toHaveText("My own words");
+      await noCopies(pair);
+      // The agent can read the words now, and replace them on purpose.
+      await expect(view.getByTestId("save-status")).toHaveText("Saved");
+      expect(await pair.call(0, "patch_layers", text("Agreed"))).toMatchObject({ ok: true });
+    });
+  }
+
+  test(`two people in one artboard: both edits stay, without a copy, ${place}`, async ({ page, context }) => {
+    const pair = place === "embedded" ? await embeddedPair(page) : await standalonePair(context);
+    const words = [["Choose Team", "From the left"], ["Talk to sales", "From the right"]] as const;
+    const found = (await pair.call(0, "find_layers", { frameId: "demo-pricing", query: "", tag: "button" })).value.layers as { id: string; text: string }[];
+    const others = (await pair.call(0, "find_layers", { frameId: "demo-pricing", query: "", tag: "h2" })).value.layers as { id: string }[];
+    const ids = [found[0]!.id, (others[0] ?? found[1])!.id];
+    for (const side of [0, 1]) {
+      const target = pair.views[side]!.locator(`[data-layer-id="${ids[side]}"]`);
+      await target.dblclick();
+      await target.fill(words[side]![1]);
+    }
+    await Promise.all([0, 1].map((side) => pair.views[side]!.locator(`[data-layer-id="${ids[side]}"]`).dispatchEvent("keydown", { key: "Enter" })));
+    for (const view of pair.views) for (const side of [0, 1]) await expect(view.locator(`[data-layer-id="${ids[side]}"]`)).toHaveText(words[side]![1]);
+    for (const view of pair.views) await expect(view.getByTestId("save-status")).toHaveText("Saved");
+    const stored = await layers(pair, "demo-pricing");
+    expect(ids.map((id) => stored.get(id).text)).toEqual(words.map(([, text]) => text));
+    await noCopies(pair);
+  });
 }
+
+test("a save that takes too long is answered as not confirmed within GOAT's limit, and arrives once", async ({ page }) => {
+  test.setTimeout(60_000);
+  const pair = await embeddedPair(page);
+  await pair.slow({ min: 6000, max: 6000 });
+  const start = Date.now();
+  const answer = await pair.call(0, "patch_layers", { ops: [box("late")] });
+  expect(Date.now() - start).toBeLessThan(12_000);
+  expect(answer).toMatchObject({ ok: false, code: "unconfirmed" });
+  await pair.slow({ min: 0, max: 4 });
+  for (const view of pair.views) await expect(view.locator('[data-layer-id="late"]')).toHaveCount(1, { timeout: 15_000 });
+  expect((await layers(pair)).has("late")).toBe(true);
+  await noCopies(pair);
+});

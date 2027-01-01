@@ -1,7 +1,7 @@
 import type { PaletteId } from "../styles/goat2Palettes.ts";
 import { readTheme, type Theme } from "../app/preferences.ts";
 import { addComment, type CommentAnchor, deleteComment, replyToComment, resolveComment } from "../core/comments.ts";
-import { diffDocs, EMPTY_HISTORY, type History, record, step } from "../core/history.ts";
+import { diffDocs, EMPTY_HISTORY, type History, type HistoryEntry, record, step } from "../core/history.ts";
 import { addPage, createDoc, deletePage, renamePage } from "../core/pages.ts";
 import { applyLayerPatches, PatchError, settle } from "../core/patch.ts";
 import { dismissConflictCopy, listConflictCopies, restoreConflictCopy } from "../storage/conflicts.ts";
@@ -81,6 +81,13 @@ export interface EditorState {
 
 export type ChangeSource = "person" | "agent" | "remote";
 
+/** Text that a person is typing into a layer. It is not in the document before they finish. */
+export interface Typing {
+  readonly id: string;
+  readonly before: string;
+  now(): string;
+}
+
 /** The one store of the app. Panels read it through `useEditor`. The canvas and the gestures use it directly. */
 export class Editor {
   state: EditorState;
@@ -89,6 +96,7 @@ export class Editor {
   /** Points out layers that an agent or another window changed. */
   onPulse: (ids: readonly string[]) => void = () => {};
   sync: DocSync | null = null;
+  typing: Typing | null = null;
   private readonly recovering = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private toastId = 0;
@@ -164,6 +172,21 @@ export class Editor {
         this.set({ outside: { source, ids } });
       }
     }
+  }
+
+  /** Takes over an agent's change that is stored now, as one undo step. Without `doc` the document holds it already. */
+  land(doc: CanvasDoc | null, step: HistoryEntry | null, ids: readonly string[]): void {
+    const history = record(this.state.history, step);
+    if (doc) this.setDoc(doc, "agent", { history });
+    else this.set({ history });
+    if (ids.length === 0) return;
+    this.onPulse(ids);
+    this.set({ outside: { source: "agent", ids } });
+  }
+
+  /** The layer whose text a person has changed but not finished yet. */
+  typedLayer(): string | null {
+    return this.typing && this.typing.now() !== this.typing.before ? this.typing.id : null;
   }
 
   /** Commits token and layer changes as one immutable, undoable transaction. */
