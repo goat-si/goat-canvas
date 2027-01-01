@@ -125,6 +125,8 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
     // What the caller can have read before this call, with and without the person's unsaved edits.
     const shown = editor.state.doc;
     const stored = sync.storedDoc();
+    // A layer whose first save has no answer yet is known from the screen only.
+    const known = { ...stored, nodes: { ...shown.nodes, ...stored.nodes } };
     let made: readonly [before: CanvasDoc, after: CanvasDoc] = [shown, shown];
     const newIds = new Map<string, string>();
     const pin: NonNullable<McpHost["pin"]> = {};
@@ -165,7 +167,7 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
         const value = await work(draft.host).catch(async (error) => Promise.reject(await explain(error, doc)));
         made = [doc, draft.doc];
         // A caller who has named the right revision has seen everything that is stored. Nobody has seen what the person has not stored yet.
-        const clash = (guarded ? null : findClash([stored, doc], made)) ?? findClash([sync.storedDoc(), editor.state.doc], made);
+        const clash = (guarded ? null : findClash([known, doc], made)) ?? findClash([sync.storedDoc(), editor.state.doc], made);
         const problem = clash ? conflict(doc, clash) : typed(doc);
         if (problem) throw problem;
         return { value, label: draft.label, doc: draft.doc, uses: draft.uses, changed: draft.changed, publish: (step, changed) => editor.land(step, steps, changed) };

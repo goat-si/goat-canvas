@@ -203,7 +203,7 @@ export async function restoreConflictCopy(
 ): Promise<RestoreConflictResult> {
   assertConflictKey(copyKey);
   const stored = await readConflictCopy(storage, copyKey);
-  const parsed = stored ? parseFrame(stored.value) : null;
+  const parsed = stored ? parseFrame(stored.value, [], false) : null;
   if (!stored || !parsed || parsed.frame.id !== parseConflictKey(copyKey)?.frameId) throw new Error("conflict_copy_unreadable");
 
   const mode = options.mode ?? "side-by-side";

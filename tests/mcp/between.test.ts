@@ -387,4 +387,51 @@ describe("an agent's change that others come in between", () => {
     for (const { editor } of [a, b]) for (const [id, rev] of Object.entries(answer.value.rev)) expect([id, editor.state.doc.frames[id]!.rev]).toEqual([id, rev]);
     expect((await finish(a.patch([style("title", "#123456")], answer.value.rev))).ok).toBe(true);
   });
+
+  it("leaves a person's own text in an instance that an agent moves to another artboard at the same moment", async () => {
+    const cells = new MemoryCells();
+    const a = await openPage(cells, "a", slow(40, 160), busyDoc);
+    const b = await openPage(cells, "b", slow(40, 160), busyDoc);
+    await vi.advanceTimersByTimeAsync(3000);
+    const { nodes } = a.editor.state.doc;
+    const instance = Object.values(nodes).find(({ instanceOf, parentId }) => instanceOf === "card" && parentId === "side")!.id;
+    const label = nodes[instance]!.children[0]!;
+    a.editor.edit([{ op: "update_text", nodeId: label, text: "Own words" }], "Person");
+    void a.sync.flush();
+    const answer = await finish(b.patch([{ op: "insert", parentId: "page-1", node: { id: "fresh", tag: "div" } }, move(instance, "fresh")]));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await finish(b.patch([style("side", "#123456")]))).ok).toBe(true);
+    expect((await finish(b.patch([style("third", "#123456")]))).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    for (const { editor } of [a, b, await openPage(cells, "later")]) {
+      const { doc } = editor.state;
+      expect([answer.ok, doc.nodes[label]?.text, doc.nodes[label]?.overrides]).toEqual([answer.ok, "Own words", ["name", "text"]]);
+      expect(treeProblems(doc)).toEqual([]);
+    }
+  });
+
+  it("is a conflict if someone has moved the layer away, also while the save that made the layer has no answer yet", async () => {
+    const cells = new MemoryCells();
+    let isSlow = false;
+    const a = await openPage(cells, "a", (storage) => ({ ...storage, async set(key, value, options) {
+      const reply = await storage.set(key, value, options);
+      if (!isSlow) return reply;
+      isSlow = false;
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      throw new Error("storage_failed");
+    } }));
+    const b = await openPage(cells, "b");
+    isSlow = true;
+    a.editor.edit([{ op: "insert", parentId: "hero", node: { id: "fresh", tag: "div" } }, { op: "insert", parentId: "hero", node: { id: "other", tag: "div" } }], "Person");
+    void a.sync.flush();
+    await vi.advanceTimersByTimeAsync(300);
+    const order = a.editor.state.doc.nodes.hero!.children;
+    const call = a.patch([move("fresh", "hero", 0)]);
+    expect(await finish(b.byHand([move("fresh", "side")]))).toEqual({ ok: true });
+    const answer = await finish(call);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(order).toContain("fresh");
+    expect([answer.code, answer.details?.id, answer.details?.fields]).toEqual(["conflict", "fresh", ["place"]]);
+    for (const { editor } of [a, b, await openPage(cells, "later")]) expect(editor.state.doc.nodes.fresh!.parentId).toBe("side");
+  });
 });

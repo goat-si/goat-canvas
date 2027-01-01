@@ -53,14 +53,17 @@ export function parseLinks(raw: Record<string, unknown>): Partial<LayerNode> {
   };
 }
 
-/** Validate roles against the repaired parent tree. A missing external master can still arrive in another record. */
-export function checkedRoles(doc: CanvasDoc, frameId: string): CanvasDoc["nodes"] {
+/**
+ * Validate roles against the repaired parent tree. A missing external master can still arrive in another record. With `guests`, a layer
+ * of an instance that has gone to another artboard ahead of it stays one. It hangs from the artboard, where no such layer can be else.
+ */
+export function checkedRoles(doc: CanvasDoc, frameId: string, guests = false): CanvasDoc["nodes"] {
   if (!Object.values(doc.nodes).some((node) => node.instanceOf || node.sourceId || node.component)) return doc.nodes;
   const nodes = { ...doc.nodes };
   const linked = new Map<string, "master" | "instance">();
   for (const id of subtreeIds(nodes, frameId)) {
     const node = nodes[id]!;
-    const nested = node.parentId && linked.get(node.parentId);
+    const nested = (node.parentId && linked.get(node.parentId)) || (guests && node.sourceId && node.parentId === frameId ? "instance" : undefined);
     if ((nested && (node.component || node.instanceOf)) || (node.sourceId && nested !== "instance")) {
       const { component, instanceOf, sourceId, overrides, ...rest } = node;
       nodes[id] = rest;
@@ -75,6 +78,18 @@ export function checkedRoles(doc: CanvasDoc, frameId: string): CanvasDoc["nodes"
     if ((master && (!master.component || master.tag !== node.tag)) || !bySource(nodes, node)) detachInstance(nodes, node.id);
   }
   return nodes;
+}
+
+/** Layers of an instance without the instance around them become plain layers. */
+export function dropOrphans(nodes: Record<string, LayerNode>): void {
+  for (const id of Object.keys(nodes)) {
+    if (!nodes[id]!.sourceId) continue;
+    let above: LayerNode | undefined = nodes[id];
+    while (above && !above.instanceOf) above = above.parentId ? nodes[above.parentId] : undefined;
+    if (above) continue;
+    const { sourceId, overrides, ...rest } = nodes[id]!;
+    nodes[id] = rest;
+  }
 }
 
 export function remapLinks(node: LayerNode, ids: ReadonlyMap<string, string>): LayerNode {

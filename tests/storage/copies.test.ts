@@ -268,6 +268,32 @@ describe("a conflict copy", () => {
     expect(mine.editor.state.conflicts.map(({ copyKey }) => copyKey)).toEqual(copiesIn(cells));
   });
 
+  it("has the place to which someone else has moved a layer, if its group was moved here at the same moment", async () => {
+    const cells = new MemoryCells();
+    let isOffline = false;
+    const mine = await openPage(cells, "mine", (storage) => ({ ...storage, async set(key, value, options) {
+      if (isOffline) throw new Error("storage_timeout");
+      return storage.set(key, value, options);
+    } }), busyDoc);
+    const theirs = await openPage(cells, "theirs", undefined, busyDoc);
+    await vi.advanceTimersByTimeAsync(3000);
+    mine.editor.edit([{ op: "insert", parentId: "side", node: { id: "group", tag: "div", children: [{ id: "inside", tag: "p", text: "Inside" }] } }], "Insert");
+    await vi.advanceTimersByTimeAsync(5000);
+    isOffline = true;
+    mine.editor.edit([{ op: "move", nodeId: "group", parentId: "hero" }], "Move");
+    theirs.editor.edit([{ op: "move", nodeId: "inside", parentId: "third" }], "Theirs");
+    await finish(theirs.sync.flush());
+    await vi.advanceTimersByTimeAsync(3000);
+    // Whoever moves it on here has not seen it there.
+    if (mine.editor.state.doc.nodes.inside!.parentId === "group") mine.editor.edit([{ op: "move", nodeId: "inside", parentId: "row" }], "Move on");
+    isOffline = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(mine.editor.state.status.state).toBe("saved");
+    const homes = [(await openPage(cells, "fresh")).editor.state.doc.nodes.inside?.parentId, ...copiesIn(cells).map((key) => stored(cells, key).nodes.find((node: any) => node.id === "inside")?.parentId)];
+    expect(homes).toContain("third");
+    expect(mine.editor.state.conflicts.map(({ copyKey }) => copyKey).sort()).toEqual(copiesIn(cells).sort());
+  });
+
   it("is never deleted only because there are many", async () => {
     const cells = new MemoryCells();
     const [mine, other] = [await openPage(cells, "mine"), await openPage(cells, "other")];

@@ -960,8 +960,8 @@ export class DocSync {
   }
 
   /**
-   * Whether `next` shows an unsaved edit of the person where `value`, which is new under `key`, has another one in the same field. Of
-   * two edits that were made without each other only one can be shown.
+   * Whether `next` shows an unsaved edit of the person where `value`, which is new under `key`, has another one in the same field, or
+   * another place for the layer. Of two edits that were made without each other only one can be shown.
    */
   private hidesStored(key: string, value: string, next: CanvasDoc): boolean {
     const { doc, homes } = surveyOf(this.host.getDoc(), this.slots);
@@ -970,6 +970,7 @@ export class DocSync {
       const [mine, now, home] = [doc.nodes[node.id], next.nodes[node.id], homes.get(node.id)];
       if (!mine || !now || !home || !this.isOpenEdit(mine, home, doc)) return false;
       const before = known?.[node.id];
+      if (!before && !node.sourceId && now.parentId !== node.parentId) return true;
       const lost = lostEdits(node, now).filter((field) => !same(read(node, field), read(now, field)));
       return lost.some((field) => !before || lostEdits(node, before).includes(field));
     });

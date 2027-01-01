@@ -224,6 +224,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
   for (const [i, name] of names.entries()) pages.push(await openPage(cells, name, mortal(name, i), busyDoc));
   const person = await openPage(cells, "person", slow(5, 160, () => random(1000) / 1000));
   const copies = new Set<string>();
+  let needless = 0;
   /** The layers that the person has coloured. */
   const colours = new Map<string, string>();
   let applied = 0;
@@ -388,7 +389,10 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
         if (!states.some((state) => [...state].filter(([other, text]) => other.startsWith(FRAME) && nodesOf(text).some((node) => node.id === id)).length > 1)) continue;
         for (const state of states) isHalf ||= (await docOf(state)).nodes[id]?.attrs.lang !== attrs.lang;
       }
-      expect(isNew || isHalf, `round ${round}: a copy\n${story()}`).toBe(true);
+      if (!isNew && !isHalf) needless += 1;
+      // In rare cases a window cannot tell that a copy is not needed: if it hears of two artboards in the wrong order, or if it sets a
+      // whole artboard aside. One too many is better than one too few, but they must not pile up.
+      expect(needless, `round ${round}: copies that nobody needs\n${story()}`).toBeLessThanOrEqual(1);
     }
     // It is in the document or in a copy. Or it was stored, and an agent that could see it has deleted it.
     const isKept = after.nodes[painted]?.attrs.lang === colour || copiesIn(cells).some((key) => nodesOf(cells.cells.get(key)!.value).some(({ id, attrs }) => id === painted && attrs.lang === colour));

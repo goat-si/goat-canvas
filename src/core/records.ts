@@ -1,7 +1,7 @@
 import { isProjectedRevision, passingRevision } from "./frameRevision.ts";
 import { MAX_STORED_MESSAGES } from "./comments.ts";
 import { createDoc } from "./pages.ts";
-import { checkedRoles, parseLinks, reconcileComponents } from "./components.ts";
+import { checkedRoles, dropOrphans, parseLinks, reconcileComponents } from "./components.ts";
 import { isId } from "./ids.ts";
 import { mergeRecord, sanitizeStyles } from "./css.ts";
 import { repairTree } from "./history.ts";
@@ -97,7 +97,7 @@ export function parsePlace(raw: unknown): ArtboardFrame | null {
 }
 
 /** Reads a stored artboard. Stored text is as untrusted as pasted text, so each layer passes the sanitizer again. */
-export function parseFrame(text: string, dropped: string[] = []): FrameRecord | null {
+export function parseFrame(text: string, dropped: string[] = [], guests = true): FrameRecord | null {
   const raw = parse(text);
   const frame = raw && parsePlace(raw.frame);
   if (!frame || !Array.isArray(raw.nodes)) return null;
@@ -120,7 +120,7 @@ export function parseFrame(text: string, dropped: string[] = []): FrameRecord | 
   }
   const whole = repairTree({ ...createDoc(), pages: [{ id: frame.pageId, name: "", frameIds: [id] }], frames: { [id]: frame }, nodes });
   if (!whole.frames[id]) return null;
-  return { frame, nodes: checkedRoles(whole, id) };
+  return { frame, nodes: checkedRoles(whole, id, guests) };
 }
 
 export function parseIndex(text: string): IndexRecord | null {
@@ -221,6 +221,7 @@ export function composeFrames(
   const sorted = Object.fromEntries(Object.keys(nodes).sort().map((id) => [id, nodes[id]!]));
   const repaired = repairTree({ ...doc, nodes: sorted, frames });
   const whole = { ...repaired, nodes: { ...repaired.nodes } };
+  dropOrphans(whole.nodes);
   for (const [layer, box] of splitTexts(whole.nodes)) {
     origin.set(layer, origin.get(box)!);
     if (shown.has(box)) shown.add(layer);

@@ -285,7 +285,7 @@ export function parseCanvasFile(text: string): CanvasFileResult {
   const frames: ArtboardFrame[] = [];
   const nodes: LayerNode[] = [];
   raw.frames.forEach((item: unknown, i) => {
-    const record = parseFrame(JSON.stringify(item ?? null), dropped);
+    const record = parseFrame(JSON.stringify(item ?? null), dropped, false);
     if (!record) {
       dropped.push(`artboard ${i + 1}: not readable`);
       return;
