@@ -30,7 +30,7 @@ export class ErrorBoundary extends Component<Props, State> {
       storeThrew = true;
     }
     const sync = editor.sync;
-    if (!sync) {
+    if (!sync || editor.state.storage?.kind === "memory") {
       this.setState({ flushed: "no-storage" });
       return;
     }

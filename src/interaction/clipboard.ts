@@ -1,5 +1,6 @@
 import { exportInlineHtml, exportReactTailwind } from "../core/codegen.ts";
 import { RASTER_DATA_URL } from "../core/css.ts";
+import { type HtmlChild, parseHtml } from "../core/html.ts";
 import { importHtml } from "../core/importHtml.ts";
 import { tailwindTheme } from "../core/theme.ts";
 import { rootIdOf, textOf, topMost } from "../core/tree.ts";
@@ -239,10 +240,42 @@ function readPasted(editor: Editor, data: DataTransfer | null, frameWidth?: numb
   return { frames: false, items: plain.trim() ? [{ tag: "p", text: plain.trim() }] : [] };
 }
 
+const IMAGE_WRAPPER_TAGS = new Set(["html", "head", "body", "meta", "title", "style", "div", "span", "a", "figure", "picture", "p"]);
+
+/** True when clipboard HTML wraps only an image (e.g. browser "Copy image") with no text or rich structure. */
+function isImageOnlyHtml(rawHtml: string): boolean {
+  const fragment = rawHtml.replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, "");
+  let hasImg = false;
+  let other = false;
+  const visit = (children: readonly HtmlChild[]): void => {
+    for (const child of children) {
+      if (other) return;
+      if (typeof child === "string") {
+        if (child.trim() !== "") other = true;
+        continue;
+      }
+      if (child.tag === "img") {
+        hasImg = true;
+        continue;
+      }
+      if (child.tag === "meta" || child.tag === "style" || child.tag === "title") continue;
+      if (!IMAGE_WRAPPER_TAGS.has(child.tag)) {
+        other = true;
+        return;
+      }
+      visit(child.children);
+    }
+  };
+  visit(parseHtml(fragment));
+  return hasImg && !other;
+}
+
 /** Puts copied layers after the selection, inside a selected box, or on the page if they are artboards. */
 export function pasteInto(editor: Editor, data: DataTransfer | null): boolean {
-  const hasRichMarkup = Boolean(data?.getData(LAYERS_TYPE) || data?.getData("text/html"));
-  if (!hasRichMarkup && data?.files && data.files.length > 0 && pasteImageFiles(editor, data.files)) return true;
+  const hasLayers = Boolean(data?.getData(LAYERS_TYPE));
+  const rawHtml = data?.getData("text/html") ?? "";
+  const preferImageFiles = !hasLayers && (!rawHtml.trim() || isImageOnlyHtml(rawHtml));
+  if (preferImageFiles && data?.files && data.files.length > 0 && pasteImageFiles(editor, data.files)) return true;
   const target = pasteTarget(editor);
   const { frames, items, dropped } = readPasted(editor, data, target?.frameWidth);
   if (items.length === 0) return false;

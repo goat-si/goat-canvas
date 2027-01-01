@@ -105,7 +105,7 @@ describe("content-addressed chunked asset storage", () => {
     expect(extractFrameAssets(small).frameJson).toBe(small);
   });
 
-  it("restores a conflict copy containing a >100 KB chunked image under 256 KiB KV cap (P1-1)", async () => {
+  it("restores a conflict copy containing a >100 KB chunked image under 256 KiB KV cap", async () => {
     const largeImg = `data:image/png;base64,${"B".repeat(140_000)}`;
     const cells = new MemoryCells();
     const limit = 256 * 1024;
@@ -170,7 +170,7 @@ describe("content-addressed chunked asset storage", () => {
     syncTwo.stop();
   });
 
-  it("treats missing or corrupt chunks as unreadable during live sync instead of stripping images (P1-2)", async () => {
+  it("treats missing or corrupt chunks as unreadable during live sync instead of stripping images", async () => {
     const largeImg = `data:image/png;base64,${"C".repeat(80_000)}`;
     const cells = new MemoryCells();
     const storageOne = memoryStorage(cells, "one");
@@ -225,7 +225,7 @@ describe("content-addressed chunked asset storage", () => {
     syncTwo.stop();
   });
 
-  it("preserves literal goat-asset:// strings in ordinary user text across save and reload (P1-3)", async () => {
+  it("preserves literal goat-asset:// strings in ordinary user text across save and reload", async () => {
     const literal = `See ref goat-asset://sha256/${"a".repeat(64)}?chunks=1 for details`;
     const cells = new MemoryCells();
     const editor = new Editor(sampleDoc());
@@ -256,7 +256,7 @@ describe("content-addressed chunked asset storage", () => {
     sync2.stop();
   });
 
-  it("enforces writesPerMinute per asset chunk and resumes from already-stored chunks (P1-5)", async () => {
+  it("enforces writesPerMinute per asset chunk and resumes from already-stored chunks", async () => {
     // ~36 KB base64 (> 32 KiB inline threshold) -> 4 chunks at maxValueBytes = 11,024 (chunkLimit = 10,000).
     const largeImg = `data:image/png;base64,${"D".repeat(36_000)}`;
     const cells = new MemoryCells();

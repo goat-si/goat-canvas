@@ -82,6 +82,8 @@ describe("physical-key Hangul shortcuts & IME guard", () => {
     expect(shortcutKey(new KeyboardEvent("keydown", { key: ";", code: "KeyZ" }))).toBe(";");
     expect(shortcutKey(new KeyboardEvent("keydown", { key: "[", code: "Minus" }))).toBe("[");
     expect(shortcutKey(new KeyboardEvent("keydown", { key: ")", code: "Minus" }))).toBe(")");
+    expect(shortcutKey(new KeyboardEvent("keydown", { key: "è", code: "KeyT" }))).toBe("è");
+    expect(shortcutKey(new KeyboardEvent("keydown", { key: "à", code: "KeyZ" }))).toBe("à");
     expect(shortcutKey(new KeyboardEvent("keydown", { key: "ㅋ", code: "KeyZ" }))).toBe("z");
     expect(shortcutKey(new KeyboardEvent("keydown", { key: "ㄹ", code: "KeyF" }))).toBe("f");
 
@@ -292,7 +294,39 @@ describe("HTML paste via importHtml, image file paste & flush-first ErrorBoundar
     });
   });
 
-  it("flushes open text and storage sync and reports accurate failure when sync status is error (P1-4)", async () => {
+  it("pastes browser-copied images as files when clipboard HTML contains only an external img, while keeping rich HTML tables ahead of companion preview files", async () => {
+    const pngBytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+    const file = new File([pngBytes], "copied.png", { type: "image/png" });
+
+    // Case 1: browser "Copy image" puts both external <img src="https://..."> HTML and the image File.
+    const editorImg = new Editor(sampleDoc());
+    editorImg.select(["hero"]);
+    const imgClipboard = {
+      types: ["text/html", "Files"],
+      files: [file] as unknown as FileList,
+      getData: (type: string) => (type === "text/html" ? '<html><body><!--StartFragment--><img src="https://example.com/photo.png" alt="Photo"><!--EndFragment--></body></html>' : ""),
+    } as unknown as DataTransfer;
+    expect(pasteInto(editorImg, imgClipboard)).toBe(true);
+    await vi.waitFor(() => {
+      const node = editorImg.state.doc.nodes[editorImg.state.selection[0] ?? ""];
+      expect(node?.tag).toBe("img");
+      expect(node?.attrs.src).toMatch(/^data:image\/png;base64,/);
+    });
+
+    // Case 2: spreadsheet/rich copy puts HTML table plus a companion preview PNG file.
+    const editorRich = new Editor(sampleDoc());
+    editorRich.select(["hero"]);
+    const richClipboard = {
+      types: ["text/html", "Files"],
+      files: [file] as unknown as FileList,
+      getData: (type: string) => (type === "text/html" ? "<table><tr><td>Quarterly revenue</td></tr></table>" : ""),
+    } as unknown as DataTransfer;
+    expect(pasteInto(editorRich, richClipboard)).toBe(true);
+    const tableNode = editorRich.state.doc.nodes[editorRich.state.selection[0] ?? ""];
+    expect(tableNode?.tag).toBe("table");
+  });
+
+  it("flushes open text and storage sync and reports accurate failure when sync status is error", async () => {
     const editor = new Editor(sampleDoc());
     const store = vi.fn();
     const flush = vi.fn().mockImplementation(async () => {
