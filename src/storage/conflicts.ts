@@ -7,6 +7,7 @@ import { sameLinks, shallowEqual, subtreeIds } from "../core/tree.ts";
 import { createDoc } from "../core/pages.ts";
 import { CONFLICT_PREFIX, FRAME_PREFIX, parseFrame } from "../core/records.ts";
 import type { ArtboardFrame, CanvasDoc, LayerNode } from "../core/types.ts";
+import { hydrateFrameAssets } from "./assets.ts";
 import { type CanvasStorage, conflictCopyKeyOf, errorCode, type WriteOptions } from "./types.ts";
 
 export interface ConflictCopyInfo {
@@ -112,18 +113,26 @@ export async function pruneRestoreMarkers(storage: CanvasStorage, current: () =>
     const marker = await readMarker(storage, item.copyKey);
     if (!marker?.destination || !hasReplacement(current(), item.copyKey, marker) || ++kept <= limit) continue;
     const saved = await storage.getWithRev(FRAME_PREFIX + marker.destination.id);
-    const frame = saved && parseFrame(saved.value);
-    if (!frame || !hasReplacement(current(), item.copyKey, marker)) continue;
+    const hydratedSaved = saved ? await hydrateFrameAssets(storage, saved.value) : null;
+    const hydratedMarker = await hydrateFrameAssets(storage, marker.value);
+    const frame = hydratedSaved ? parseFrame(hydratedSaved) : null;
+    const hydratedEntry = hydratedMarker === null ? marker : { ...marker, value: hydratedMarker };
+    if (!frame || !hasReplacement(current(), item.copyKey, hydratedEntry)) continue;
     const persisted = { ...current(), frames: { [frame.frame.id]: frame.frame }, nodes: frame.nodes };
-    if (hasReplacement(persisted, item.copyKey, marker)) await storage.delete(restoreMarkerKey(item.copyKey), { expectedRev: marker.rev });
+    if (hasReplacement(persisted, item.copyKey, hydratedEntry)) await storage.delete(restoreMarkerKey(item.copyKey), { expectedRev: marker.rev });
   }
 }
 
 async function readConflictCopy(storage: CanvasStorage, copyKey: string) {
   const direct = await storage.getWithRev(copyKey);
-  if (direct) return { ...direct, backup: false, destination: null };
+  if (direct) {
+    const hydrated = await hydrateFrameAssets(storage, direct.value);
+    return { ...direct, value: hydrated ?? direct.value, backup: false, destination: null };
+  }
   const marker = await readMarker(storage, copyKey);
-  return marker && { ...marker, backup: true };
+  if (!marker) return null;
+  const hydrated = await hydrateFrameAssets(storage, marker.value);
+  return { ...marker, value: hydrated ?? marker.value, backup: true };
 }
 
 /** Lists stored conflict copies newest-first, optionally filtered to one artboard frameId. */

@@ -16,7 +16,7 @@
 .alignment-picker button[aria-checked="true"]::before { width: 10px; height: 10px; border-radius: 3px; }
 .alignment-picker button:focus-visible { outline-offset: -2px; }
 .alignment-picker button:disabled { opacity: 0.55; }
-@media (pointer: coarse), (max-width: 420px) {
+@media (pointer: coarse) {
   .alignment-picker { grid-template-columns: repeat(3, 44px); }
   .alignment-picker button { height: 44px; }
 }

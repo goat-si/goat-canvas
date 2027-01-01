@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { presentable, presentationOrder } from "../core/prototype.ts";
 import { frameOf, subtreeIds } from "../core/tree.ts";
 import type { ArtboardFrame, CanvasDoc, Transition } from "../core/types.ts";
-import { isImeKey } from "../interaction/ime.ts";
+import { isImeKey, shortcutKey } from "../interaction/ime.ts";
 import { FrameRenderer } from "../renderer/frameRenderer.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { Segments } from "./controls.tsx";
@@ -144,7 +144,7 @@ export function PresentPreview() {
     <Modal label={t("Present preview")} className="present" onClose={close}>
       <div className="present-shell" onKeyDown={(event) => {
         if (isImeKey(event.nativeEvent) || event.ctrlKey || event.metaKey || event.altKey) return;
-        if (frame && event.key.toLowerCase() === "h") {
+        if (frame && shortcutKey(event.nativeEvent) === "h") {
           event.preventDefault();
           if (!event.repeat) toggleHints();
           return;

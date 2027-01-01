@@ -18,7 +18,7 @@
 .palette-foot label { margin-left: auto; gap: 8px; color: var(--ink-2); }
 .palette-foot select { background: var(--well); color: var(--ink); border: 0; border-radius: var(--radius); padding: 4px 6px; box-shadow: var(--shadow-well); }
 .palette-search:focus-within { outline: 2px solid var(--select); outline-offset: -2px; }
-@media (pointer: coarse), (max-width: 420px) { .palette-foot select { min-height: 44px; font-size: 16px; } }
+@media (pointer: coarse) { .palette-foot select { min-height: 44px; font-size: 16px; } }
 
 .dialog.import { width: min(600px, calc(100vw - 24px)); }
 .import .dialog-body > header { display: flex; align-items: center; justify-content: space-between; padding: 10px 10px 0 16px; }
@@ -39,7 +39,7 @@
   .palette .dialog-body { max-height: inherit; }
   .palette-foot span { display: none; }
 }
-@media (pointer: coarse), (max-width: 420px) {
+@media (pointer: coarse) {
   .palette-row { min-height: 44px; }
   .palette-search input, .dialog .import-code { font-size: 16px; }
   .palette-foot span { display: none; }

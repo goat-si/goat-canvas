@@ -10,7 +10,8 @@ test("Present keeps hotspots aligned in Fit and scrollable 100%, with persistent
   const link = await find(page, "Connect a repository", "button");
   await tool(page, "patch_layers", { ops: [{ op: "set_link", nodeId: link.id, linkToArtboardId: "demo-pricing", transition: "slide" }] });
   await page.setViewportSize({ width: 390, height: 620 });
-  await page.getByRole("button", { name: "Present", exact: true }).click();
+  await page.getByTestId("canvas-menu").click();
+  await page.getByTestId("menu-present").click();
   const dialog = page.getByRole("dialog", { name: "Present preview" });
   const stage = dialog.locator(".present-stage");
   const board = dialog.locator(".artboard-host");

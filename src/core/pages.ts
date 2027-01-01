@@ -12,6 +12,11 @@ export function addPage(doc: CanvasDoc, name = `Page ${doc.pages.length + 1}`): 
   return { doc: { ...doc, pages: [...doc.pages, { id: pageId, name: cleanName(name) || "Page", frameIds: [] }] }, pageId };
 }
 
+export function renameDoc(doc: CanvasDoc, name: string): CanvasDoc {
+  const clean = cleanName(name);
+  return clean && clean !== doc.name ? { ...doc, name: clean } : doc;
+}
+
 export function renamePage(doc: CanvasDoc, pageId: string, name: string): CanvasDoc {
   const clean = cleanName(name);
   return clean ? { ...doc, pages: doc.pages.map((page) => (page.id === pageId ? { ...page, name: clean } : page)) } : doc;

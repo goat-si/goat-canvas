@@ -12,6 +12,21 @@ export function isImeKey(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229 || (target !== null && composing.has(target));
 }
 
+/**
+ * Resolves a shortcut key while keeping non-QWERTY Latin layouts intact and
+ * falling back to physical `event.code` when a non-Latin IME (such as Hangul) is active.
+ */
+export function shortcutKey(event: KeyboardEvent): string {
+  const key = event.key.toLowerCase();
+  if (/^[a-z0-9=+\-]$/.test(key)) return key;
+  if (/^Key([A-Z])$/.test(event.code)) return event.code.slice(3).toLowerCase();
+  if (/^Digit(\d)$/.test(event.code)) return event.code.slice(5);
+  if (event.code === "Equal" || event.code === "NumpadAdd") return "=";
+  if (event.code === "Minus" || event.code === "NumpadSubtract") return "-";
+  if (event.code === "Numpad0") return "0";
+  return key;
+}
+
 export function trackComposition(root: Document): () => void {
   const start = (event: Event) => {
     const target = targetOf(event);

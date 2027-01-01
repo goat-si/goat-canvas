@@ -4,6 +4,7 @@ import { subtreeIds } from "../core/tree.ts";
 import { resolveTokenValue, tokenAttribute, type TokenMap, usedTokens } from "../core/tokens.ts";
 import type { CanvasComment, CanvasDoc, LayerNode } from "../core/types.ts";
 import { knowsMore } from "../core/versions.ts";
+import { ASSET_PREFIX, hydrateFrameAssets } from "./assets.ts";
 import { withTimeout } from "./conflictCopies.ts";
 import type { CanvasStorage } from "./types.ts";
 
@@ -22,6 +23,7 @@ export interface Slot {
 export interface Entry {
   readonly key: string;
   readonly value: string | null;
+  readonly wireValue?: string | null;
   readonly rev: number;
 }
 /** What the document becomes when some stored artboards are put in. Nothing has happened yet. */
@@ -80,11 +82,12 @@ export function tokenConflict(base: TokenMap = {}, mine: TokenMap = {}, theirs: 
 }
 
 /** `sample` is the design that a first visit begins with. */
-export async function readDocument(storage: CanvasStorage, sample: CanvasDoc | null = null) {
+export async function readDocument(storage: CanvasStorage, sample: CanvasDoc | null = null, assetCache: Map<string, string> = new Map()) {
   const slots = new Map<string, Slot>();
   const unreadable = new Map<string, string[]>();
   const problems: string[] = [];
-  const keys = await withTimeout(storage.keys("canvas/"));
+  const allKeys = await withTimeout(storage.keys("canvas/"));
+  const keys = allKeys.filter((key) => !key.startsWith(ASSET_PREFIX));
   if (keys.length === 0) return { slots, unreadable, index: null, indexRef: null, unfinished: Object.keys(sample?.frames ?? {}), result: { doc: createDoc(), empty: true, problems } };
   const values = new Map(await Promise.all(keys.map(async (key) => [key, await withTimeout(storage.getWithRev(key))] as const)));
   const storedIndex = values.get(INDEX_KEY);
@@ -105,7 +108,8 @@ export async function readDocument(storage: CanvasStorage, sample: CanvasDoc | n
       slots.set(key, { rev: stored.rev, value: stored.value, ref: "deleted" });
       continue;
     }
-    const record = parseFrame(stored.value);
+    const hydrated = await hydrateFrameAssets(storage, stored.value, assetCache);
+    const record = hydrated === null ? null : parseFrame(hydrated);
     if (!record || record.frame.id !== id) {
       problems.push(`Artboard ${id} could not be read. It was left as it is`);
       const pageId = index?.pages.find((page) => page.frameIds.includes(id))?.id ?? "";
@@ -193,7 +197,7 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
   let doc = before;
   let problem: string | null = null;
   const taken = new Set<string>();
-  for (const { key, value, rev } of entries) {
+  for (const { key, value, wireValue, rev } of entries) {
     const id = key.slice(FRAME_PREFIX.length);
     const slot = slots.get(key);
     if (value === null) {
@@ -207,7 +211,7 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
       if (slot) slot.refused = { why: problem, because: [[key, before.frames[id], (surveyOf(before, current).guests.get(key) ?? []).map((node) => node.id).join()]] };
       continue;
     }
-    slots.set(key, { rev, value, ref: doc.frames[id] ?? null, record });
+    slots.set(key, { rev, value: wireValue !== undefined ? wireValue : value, ref: doc.frames[id] ?? null, record });
     taken.add(id);
   }
   const records = [...slots.values()].filter(({ ref, record }) => record && (taken.has(record.frame.id) || (doc.frames[record.frame.id] && ref === doc.frames[record.frame.id]))).map(({ record }) => record!);

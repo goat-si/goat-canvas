@@ -1,7 +1,7 @@
-.stage { container-type: size; grid-area: stage; position: relative; overflow: hidden; background: var(--canvas); border-radius: 14px 0 0 14px; box-shadow: inset 1px 0 var(--well-rim), inset 0 1px var(--well-rim-top); }
+.stage { container-type: size; grid-area: stage; position: relative; overflow: hidden; background: var(--canvas); }
 .workspace:has(.panel.is-left) { background: var(--panel); }
 .viewport { position: absolute; inset: 0; overflow: hidden; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; cursor: default; }
-.viewport:focus-visible { outline: 2px solid var(--select); outline-offset: -2px; }
+:root:not([data-input-modality="pointer"]) .viewport:focus-visible { outline: 2px solid var(--select); outline-offset: -2px; }
 .viewport[data-tool="hand"], .viewport.is-panning { cursor: grab; }
 .viewport[data-tool="frame"], .viewport[data-tool="box"], .viewport[data-tool="comment"] { cursor: crosshair; }
 .viewport[data-tool="text"] { cursor: text; }
@@ -74,13 +74,19 @@
   .minimap { top: 8px; right: 8px; bottom: auto; display: flex; align-items: flex-start; }
   .minimap .canvas-minimap { width: 112px; height: auto; }
 }
+@container (max-height: 180px) {
+  .selection-bar, .minimap { display: none; }
+}
+
 .tools { position: absolute; left: 50%; bottom: 12px; z-index: 12; display: flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--overlay); box-shadow: var(--shadow-pop); translate: -50% 0; }
 .tools .icon-button { width: 36px; height: 34px; border-radius: 8px; }
 .tools .icon-button[aria-pressed="true"] { background: var(--solid); color: var(--on-solid); }
 .tools, .selection-bar { max-width: calc(100% - 12px); }
 
 .selection-bar { position: absolute; left: 50%; bottom: 62px; z-index: 11; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 9px; background: var(--overlay); box-shadow: var(--shadow-pop); translate: -50% 0; }
-.selection-bar .button { margin-right: 2px; }
+.selection-bar .button { margin-right: 2px; padding: 4px 9px; font-size: 12px; }
+.selection-bar-delete { margin-left: 12px; }
+.selection-bar-delete::before { content: ""; position: absolute; left: -6px; top: 6px; bottom: 6px; width: var(--hairline-width); background: var(--line-strong); pointer-events: none; }
 
 .comment-layer { position: absolute; inset: 0; z-index: 9; pointer-events: none; overflow: hidden; }
 .comment-layer > * { position: absolute; top: 0; left: 0; pointer-events: auto; visibility: hidden; }
@@ -99,6 +105,13 @@
 .composer textarea, .composer input, .dialog textarea { width: 100%; min-width: 0; padding: 6px 8px; border: var(--hairline-width) solid var(--line-strong); border-radius: var(--radius); background: var(--well); box-shadow: var(--shadow-well); resize: none; }
 .composer ::placeholder { color: var(--ink-3); opacity: 1; }
 
+.agent-toast { position: absolute; top: 10px; left: 50%; z-index: 13; display: flex; align-items: center; gap: 4px; max-width: calc(100% - 24px); padding: 3px 4px 3px 6px; border-radius: 999px; background: var(--overlay); box-shadow: var(--shadow-pop); translate: -50% 0; animation: rise 0.16s ease-out; }
+.agent-toast-focus { display: inline-flex; align-items: center; gap: 7px; min-width: 0; min-height: 24px; padding: 0 6px; border: 0; border-radius: 999px; background: transparent; color: var(--ink); font-size: 12px; text-align: left; }
+.agent-toast-focus:hover { background: var(--hover); }
+.agent-toast-focus > span:not(.agent-toast-dot) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-toast-focus strong { flex: none; color: var(--select); font-weight: 600; }
+.agent-toast-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--agent); }
+
 .toasts { position: absolute; right: 16px; bottom: 124px; z-index: 14; display: grid; gap: 8px; width: min(340px, calc(100% - 32px)); pointer-events: none; }
 .toast { display: flex; align-items: flex-start; gap: 8px; padding: 8px 6px 8px 14px; border-radius: 9px; background: var(--overlay); box-shadow: var(--shadow-pop); pointer-events: auto; animation: rise 0.16s ease-out; }
 .toast > div { flex: 1; padding: 4px 0; min-width: 0; }
@@ -109,6 +122,7 @@
 
 .conflict-bar { position: absolute; top: 12px; left: 50%; z-index: 13; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 24px); padding: 8px 8px 8px 14px; border-radius: 10px; background: var(--overlay); box-shadow: var(--shadow-pop); translate: -50% 0; }
 .conflict-bar p { flex: 1 1 280px; }
+.conflict-bar.is-error strong { color: var(--danger); }
 .empty-page { position: absolute; inset: 0; display: grid; place-content: center; gap: 6px; padding: 0 24px; text-align: center; text-wrap: balance; pointer-events: none; color: var(--ink-2); }
 .empty-page div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
 .empty-page .button { pointer-events: auto; }
@@ -123,22 +137,34 @@
 .dialog img { display: block; max-width: calc(100% - 32px); max-height: 60vh; margin: 0 auto 16px; box-shadow: 0 0 0 var(--hairline-width) var(--line-strong); }
 .dialog footer { display: flex; justify-content: flex-end; padding: 0 16px 16px; }
 
-/* The canvas shares a narrow window with a sheet, so its bars move closer to the edge. */
-@media (max-width: 520px) {
-  .stage { border-radius: 0; }
+/* At 721-859px side drawers overlay .stage: center floating toolbars over uncovered stage and shift minimap clear of right drawer. */
+@media (min-width: 721px) and (max-width: 859px) {
+  .tools, .selection-bar, .conflict-bar, .agent-toast {
+    left: calc(50% + (var(--drawer-l, 0px) - var(--drawer-r, 0px)) / 2);
+    max-width: calc(100% - var(--drawer-l, 0px) - var(--drawer-r, 0px) - 12px);
+  }
+  .minimap { right: calc(12px + var(--drawer-r, 0px)); }
+  .workspace:has(.panel.is-right) .minimap { bottom: 118px; }
+  .toasts { right: calc(16px + var(--drawer-r, 0px)); max-width: min(340px, calc(100% - var(--drawer-l, 0px) - var(--drawer-r, 0px) - 32px)); }
+}
+
+/* The canvas shares a narrow window or dock (<=720px) with a bottom sheet, so its bars move closer to the edge. */
+@media (max-width: 720px) {
   .tools { bottom: 10px; }
   .selection-bar { bottom: 58px; }
   .toasts { right: 10px; bottom: 104px; width: calc(100% - 20px); }
   .conflict-bar { top: 8px; }
+  .agent-toast { top: 8px; }
 }
-@media (pointer: coarse), (max-width: 420px) {
+@media (pointer: coarse) {
   .tools .icon-button { width: 44px; height: 44px; }
   .selection-bar { bottom: 72px; }
   .toasts { bottom: 146px; }
   .ov-nw, .ov-ne, .ov-sw, .ov-se { width: 32px; height: 32px; margin: -16px; }
   .ov-handle::after { inset: 12px; }
+  .agent-toast-focus { min-height: 44px; }
 }
-@media (pointer: coarse) and (max-width: 520px), (max-width: 420px) {
+@media (pointer: coarse) and (max-width: 720px) {
   .selection-bar { bottom: 68px; }
   .selection-bar .button { min-width: 44px; padding: 0; gap: 0; }
   .selection-bar .button span { display: none; }

@@ -15,6 +15,7 @@ export interface HistoryEntry {
   readonly frames: ReadonlyMap<string, Pair<ArtboardFrame>>;
   readonly pages: readonly [readonly CanvasPage[], readonly CanvasPage[]] | null;
   readonly tokens: Pair<TokenMap> | null;
+  readonly name?: readonly [string, string] | null;
 }
 
 function pairs<T>(before: Readonly<Record<string, T>>, after: Readonly<Record<string, T>>, same: (a: T, b: T) => boolean): Map<string, Pair<T>> {
@@ -42,7 +43,8 @@ export function diffDocs(before: CanvasDoc, after: CanvasDoc, label: string): Hi
   }
   const pages = before.pages === after.pages ? null : ([before.pages, after.pages] as const);
   const tokens = before.tokens === after.tokens ? null : ([before.tokens, after.tokens] as const);
-  return nodes.size + frames.size > 0 || pages || tokens ? { label, nodes, frames, pages, tokens } : null;
+  const name = before.name === after.name ? null : ([before.name, after.name] as const);
+  return nodes.size + frames.size > 0 || pages || tokens || name ? { label, nodes, frames, pages, tokens, ...(name ? { name } : {}) } : null;
 }
 
 /** Per key: goes back to `to` where the current value is still `from`, and keeps what someone else wrote since. */
@@ -184,7 +186,12 @@ export function replay(doc: CanvasDoc, entry: HistoryEntry, direction: "back" | 
       }
     }
   }
-  const repaired = repairTree({ ...doc, nodes, frames, pages, tokens });
+  let name = doc.name;
+  if (entry.name) {
+    const [to, from] = direction === "back" ? entry.name : ([entry.name[1], entry.name[0]] as const);
+    name = doc.name === from ? to : doc.name;
+  }
+  const repaired = repairTree({ ...doc, name, nodes, frames, pages, tokens });
   const removed = new Set([...entry.nodes].filter(([, pair]) => order(pair)[0] === undefined).map(([id]) => id));
   for (const id in doc.nodes) {
     if (!repaired.nodes[id] && !removed.has(id)) return { doc: null, reason: "the layer it belongs to was changed by someone else since" };

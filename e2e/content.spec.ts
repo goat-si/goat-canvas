@@ -11,8 +11,7 @@ test("edits text in place, also inside a button, and Escape keeps the old text",
   const button = await find(page, "Choose Team", "button");
   await layer(page, button.id).dblclick();
   await page.keyboard.type("Start with a team");
-  const pitch = await box(page.locator('[data-label-for="demo-hero"]'));
-  await page.mouse.click(pitch.x - 20, pitch.y - 40);
+  await page.getByTestId("viewport").click({ position: { x: 12, y: 12 } });
   await expect(layer(page, button.id)).toHaveText("Start with a team");
   await layer(page, button.id).dblclick();
   await page.keyboard.type("never kept");

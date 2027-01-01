@@ -12,7 +12,8 @@ test("fits the entire artboard and hits the rendered button after scale, slide a
   await expect(page.getByTestId("viewport")).toBeVisible();
   await tool(page, "patch_layers", { ops: [{ op: "set_link", nodeId: back.id, linkToArtboardId: "demo-hero", transition: "instant" }] });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "Present", exact: true }).click();
+  await page.getByTestId("canvas-menu").click();
+  await page.getByTestId("menu-present").click();
   const dialog = page.getByRole("dialog", { name: "Present preview" });
   const artboard = dialog.locator(".artboard-host");
   await expect(artboard).toBeInViewport({ ratio: 0.999 });

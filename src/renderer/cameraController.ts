@@ -10,6 +10,8 @@ const sameCamera = (a: Camera, b: Camera): boolean => a.x === b.x && a.y === b.y
 export class CameraController {
   camera: Camera = { x: 0, y: 0, z: 1 };
   drawn: Camera = this.camera;
+  /** Increments on every user-initiated camera move, excluding automatic camera framing (such as inline text zoom). */
+  userMoveSeq = 0;
   private readonly world: HTMLElement;
   private readonly listeners = new Set<(camera: Camera) => void>();
   private frame = 0;
@@ -25,18 +27,19 @@ export class CameraController {
     return () => this.listeners.delete(listener);
   }
 
-  set(camera: Camera): void {
+  set(camera: Camera, options: { readonly auto?: boolean } = {}): void {
     cancelAnimationFrame(this.glide);
     if (sameCamera(this.camera, camera)) return;
+    if (!options.auto) this.userMoveSeq += 1;
     this.place(camera);
   }
   pan(dx: number, dy: number): void {
     this.set(panBy(this.camera, dx, dy));
   }
-  zoomTo(z: number, anchor: Point, options: { readonly animate?: boolean } = {}): void {
+  zoomTo(z: number, anchor: Point, options: { readonly animate?: boolean; readonly auto?: boolean } = {}): void {
     const target = zoomAt(this.camera, anchor, z);
-    if (options.animate) this.animateTo(target);
-    else this.set(target);
+    if (options.animate) this.animateTo(target, { auto: options.auto });
+    else this.set(target, { auto: options.auto });
   }
 
   /** Smoothly zooms to 100% keeping the viewport center anchored. */
@@ -53,10 +56,12 @@ export class CameraController {
   }
 
   /** Smoothly eases the camera to `target`, honoring `prefers-reduced-motion`. */
-  animateTo(target: Camera, options: { readonly durationMs?: number } = {}): void {
+  animateTo(target: Camera, options: { readonly durationMs?: number; readonly auto?: boolean } = {}): void {
     if (sameCamera(this.camera, target)) return;
+    if (!options.auto) this.userMoveSeq += 1;
     if (prefersReducedMotion()) {
-      this.set(target);
+      cancelAnimationFrame(this.glide);
+      this.place(target);
       return;
     }
     cancelAnimationFrame(this.glide);
@@ -65,13 +70,17 @@ export class CameraController {
     const duration = Math.max(1, options.durationMs ?? 220);
     const tick = (now: number) => {
       const t = Math.min(1, (now - start) / duration);
+      if (t >= 1) {
+        this.place(target);
+        return;
+      }
       const ease = 1 - (1 - t) ** 3;
       this.place({
         x: from.x + (target.x - from.x) * ease,
         y: from.y + (target.y - from.y) * ease,
         z: from.z + (target.z - from.z) * ease,
       });
-      if (t < 1) this.glide = requestAnimationFrame(tick);
+      this.glide = requestAnimationFrame(tick);
     };
     this.glide = requestAnimationFrame(tick);
   }

@@ -1,4 +1,4 @@
-import { isImeKey } from "./ime.ts";
+import { isImeKey, shortcutKey } from "./ime.ts";
 import { isLocked, topMost } from "../core/tree.ts";
 import type { LayerPatchOp } from "../core/types.ts";
 import type { Tool } from "../state/editor.ts";
@@ -8,6 +8,7 @@ import { sendToChat } from "./chat.ts";
 import { canEditText } from "./textEdit.ts";
 
 export const TOOL_KEYS: Readonly<Record<string, Tool>> = { v: "select", h: "hand", f: "frame", r: "box", t: "text", c: "comment" };
+export const TOOL_CODES: Readonly<Record<string, Tool>> = { KeyV: "select", KeyH: "hand", KeyF: "frame", KeyR: "box", KeyT: "text", KeyC: "comment" };
 
 function isTyping(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || target.matches("input, textarea, select"));
@@ -73,7 +74,7 @@ export function listenToKeyboard(view: CanvasView): () => void {
   const { editor } = view;
   const onKey = (event: KeyboardEvent) => {
     if (event.defaultPrevented || isImeKey(event) || editor.state.dialog || editor.state.modal) return;
-    const key = event.key.toLowerCase();
+    const key = shortcutKey(event);
     if (isTyping(event.composedPath()[0] ?? event.target) || view.text.active) return;
     const done = () => event.preventDefault();
     if (event.metaKey || event.ctrlKey) return commandKey(view, event, key);
@@ -93,6 +94,14 @@ export function listenToKeyboard(view: CanvasView): () => void {
     if (event.shiftKey && event.code === "Digit1") return view.fitPage(true), done();
     if (event.shiftKey && event.code === "Digit2") return view.fitSelection(), done();
     if (!onCanvas(event.target)) return;
+    if (key === "+" || key === "=") {
+      view.zoomBy(1.25);
+      return done();
+    }
+    if (!event.shiftKey && key === "-") {
+      view.zoomBy(0.8);
+      return done();
+    }
     const step = event.shiftKey ? 10 : 1;
     const { selection, doc } = editor.state;
     if (event.key === "Backspace" || event.key === "Delete") deleteSelection(view);

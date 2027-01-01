@@ -199,7 +199,7 @@ test("routes guarded component tools and the separate Present and Chat shortcuts
 test("sends the selected layer to the chat as a chip", async ({ page }) => {
   const app = await embed(page, BRIDGE);
   await app.locator("[data-layer-id]", { hasText: /^Choose Team$/ }).click();
-  await app.getByRole("button", { name: "Send to GOAT Chat" }).first().click();
+  await app.getByRole("button", { name: "Add to chat" }).first().click();
   await expect(app.getByTestId("toast")).toContainText('"Choose plan" added to your message');
   const [chip] = await page.evaluate(() => (window as any).host.chips);
   expect(chip).toMatchObject({ appId: "goat-canvas", kind: "layer", label: "Choose plan", meta: { frameId: "demo-pricing", frameName: "Pricing card", tag: "button", text: "Choose Team", rev: 1 } });
@@ -213,7 +213,7 @@ test("says that nothing is saved without a bridge, and offers copies by hand", a
   await app.getByRole("button", { name: "Save PNG" }).click();
   await expect(app.getByRole("dialog").getByRole("img")).toBeVisible();
   await app.getByRole("dialog").getByRole("button", { name: "Close" }).click();
-  await app.getByRole("button", { name: "Send to GOAT Chat" }).first().click();
+  await app.getByRole("button", { name: "Add to chat" }).first().click();
   await expect(app.getByTestId("toast").or(app.getByRole("dialog"))).toContainText(/copied for chat|Select the text/);
 });
 test("offers the current theme as selectable CSS when the host denies clipboard and downloads", async ({ page }) => {

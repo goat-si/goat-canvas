@@ -54,7 +54,7 @@
   .present-actions { gap: 2px; }
 }
 
-@media (pointer: coarse), (max-width: 420px) {
+@media (pointer: coarse) {
   .top-end .present-button { width: 44px; min-height: 44px; }
   .present-foot button, .present-actions button { min-width: 44px; min-height: 44px; }
 }
