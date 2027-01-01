@@ -46,6 +46,22 @@ describe("agents take turns with changes of several artboards", () => {
     expect([layersIn(cells).has("x"), layersIn(cells, "side").has("y")]).toEqual([true, true]);
   });
 
+  it("and only look while they wait, so that their writes do not run out", async () => {
+    const cells = new MemoryCells();
+    let writes = 0;
+    const page = await openPage(cells, "a", (storage) => ({ ...storage, set: (key, value, options) => {
+      writes += 1;
+      return storage.set(key, value, options);
+    } }));
+    await memoryStorage(cells, "b").set(TURN_KEY, "turn-b");
+    writes = 0;
+    const answer = page.patch([box("x"), box("y", "side")]);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(writes).toBeLessThanOrEqual(1);
+    await memoryStorage(cells, "b").delete(TURN_KEY);
+    expect(await finish(answer)).toMatchObject({ ok: true });
+  });
+
   it("and go on when the holder has disappeared, still within the time for an answer", async () => {
     const cells = new MemoryCells();
     const page = await openPage(cells, "a");
@@ -104,8 +120,8 @@ describe("agents take turns with changes of several artboards", () => {
       await storage.set(key, value, { expectedRev: rev });
       throw new Error("storage_failed");
     });
-    expect(await turn.take()).toBe(true);
-    expect(await new Turn(storage, async () => 0).isFree()).toBe(false);
+    expect(await turn.take({ keys: [], steps: "" })).toBe(true);
+    expect(await new Turn(storage, async () => 0).look()).toBe("held");
     await turn.give();
     expect(held(cells)).toBeNull();
   });

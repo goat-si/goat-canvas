@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import { agentHost } from "../src/app/agentHost.ts";
-import type { CanvasDoc } from "../src/core/types.ts";
+import type { CanvasDoc, LayerPatchOp } from "../src/core/types.ts";
 import { createEngine, ToolError } from "../src/mcp/engine.ts";
 import { Editor } from "../src/state/editor.ts";
 import { type MemoryCells, memoryStorage } from "../src/storage/memory.ts";
@@ -52,7 +52,14 @@ export async function openPage(cells: MemoryCells, name: string, change: (storag
     (value) => ({ ok: true, value }),
     (error) => ({ ok: false, code: error instanceof ToolError ? error.code : "crashed", message: String(error.message), details: error.details }),
   );
-  return { editor, sync, storage, call, patch: (ops: readonly unknown[], expectedRev?: unknown) => call("patch_layers", { ops, ...(expectedRev === undefined ? {} : { expectedRev }) }) };
+  /** What a person does in this window, stored when it answers. People never wait for an agent's turn. */
+  const byHand = async (ops: readonly unknown[]): Promise<Answer> => {
+    await sync.flush();
+    const done = editor.edit(ops as readonly LayerPatchOp[], "Person");
+    await sync.flush();
+    return { ok: Boolean(done) && editor.state.status.state === "saved" };
+  };
+  return { editor, sync, storage, call, byHand, patch: (ops: readonly unknown[], expectedRev?: unknown) => call("patch_layers", { ops, ...(expectedRev === undefined ? {} : { expectedRev }) }) };
 }
 
 /** An open text editor, as the canvas and the inspector have one. */

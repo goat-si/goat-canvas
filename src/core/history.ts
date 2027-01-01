@@ -210,7 +210,7 @@ function mergePages(to: readonly CanvasPage[], from: readonly CanvasPage[], curr
     const base = from.find((item) => item.id === page.id);
     const now = current.find((item) => item.id === page.id);
     if (!base || !now) return page;
-    return { ...page, name: now.name === base.name ? page.name : now.name, frameIds: sameList(now.frameIds, base.frameIds) ? page.frameIds : now.frameIds };
+    return { ...page, name: now.name === base.name ? page.name : now.name, frameIds: orderBack(page.frameIds, base.frameIds, now.frameIds) };
   });
   const next = [...merged, ...added];
   return next.length > 0 ? next : current;

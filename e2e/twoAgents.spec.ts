@@ -323,6 +323,39 @@ for (const place of ["embedded", "standalone"] as const) {
   });
 }
 
+for (const place of ["embedded", "standalone"] as const) {
+  test(`an agent's window that closes in the middle of a change leaves all of it or nothing, and the person's edit stays, ${place}`, async ({ page, context }) => {
+    test.setTimeout(150_000);
+    const pair = place === "embedded" ? await embeddedPair(page) : await standalonePair(context);
+    const color = async (frameId: string, id: string) => (await layers(pair, frameId)).get(id)?.styles.color;
+    const words = (await pair.call(0, "find_layers", { frameId: "demo-pricing", query: "", tag: "button" })).value.layers[0] as { id: string };
+    await pair.slow({ min: 150, max: 150 });
+    const ops = [HERO, "demo-pricing"].map((nodeId) => ({ op: "update_style", nodeId, styles: { color: "#123456" } }));
+    const before = await Promise.all([color(HERO, HERO), color("demo-pricing", "demo-pricing")]);
+    void pair.call(0, "patch_layers", { ops: [...ops, box("left-over"), box("left-over-2", "demo-pricing")] }).catch(() => undefined);
+    const half = async () => [(await layers(pair)).has("left-over"), (await layers(pair, "demo-pricing")).has("left-over-2")];
+    await expect.poll(async () => (await half()).includes(true), { intervals: [10] }).toBe(true);
+    await pair.close(0);
+    await pair.slow({ min: 0, max: 4 });
+    // The other window belongs to a person. They edit the same artboard at once, and need not wait.
+    const view = pair.views[1]!;
+    const target = view.locator(`[data-layer-id="${words.id}"]`);
+    await target.dblclick();
+    await target.fill("Typed meanwhile");
+    await target.dispatchEvent("keydown", { key: "Enter" });
+    await expect.poll(async () => (await layers(pair, "demo-pricing")).get(words.id).text, { timeout: 4000 }).toBe("Typed meanwhile");
+    expect(await pair.keys("lock/")).toHaveLength(1);
+    await expect.poll(() => pair.keys("lock/"), { timeout: 20_000 }).toEqual([]);
+    const after = await Promise.all([color(HERO, HERO), color("demo-pricing", "demo-pricing")]);
+    expect([JSON.stringify([...before, false, false]), JSON.stringify(["#123456", "#123456", true, true])]).toContain(JSON.stringify([...after, ...(await half())]));
+    expect((await layers(pair, "demo-pricing")).get(words.id).text).toBe("Typed meanwhile");
+    await expect(target).toHaveText("Typed meanwhile");
+    expect(await pair.call(1, "patch_layers", { ops: [box("next"), box("next-2", "demo-pricing")] })).toMatchObject({ ok: true });
+    expect(await pair.keys("conflict/")).toEqual([]);
+    await expect(view.getByTestId("save-status")).toHaveText("Saved");
+  });
+}
+
 test("a save that takes too long is answered as not confirmed within GOAT's limit, and arrives once", async ({ page }) => {
   test.setTimeout(90_000);
   const pair = await embeddedPair(page);

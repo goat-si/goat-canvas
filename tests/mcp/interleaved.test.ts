@@ -27,7 +27,7 @@ describe("a change in two artboards, when someone else stores the second one in 
     const a = await openPage(cells, "a", (storage) => ({ ...storage, set: async (key, value, options) => {
       if (armed && key === `${FRAME}side`) {
         armed = false;
-        expect((await b.patch([other])).ok).toBe(true);
+        expect((await b.byHand([other])).ok).toBe(true);
       }
       if (key === `${FRAME}third`) throw new Error("quota_exceeded");
       return storage.set(key, value, options);
@@ -128,7 +128,7 @@ describe("an agent and others at the same moment", () => {
       if (armed && key === `${FRAME}hero`) {
         armed = false;
         a.editor.edit([{ op: "update_text", nodeId: "title", text: "Mine" }], "Person");
-        expect((await b.patch([box("more")])).ok).toBe(true);
+        expect((await b.byHand([box("more")])).ok).toBe(true);
       }
       return result;
     } }));
@@ -174,7 +174,7 @@ describe("an agent and others at the same moment", () => {
     const b = await openPage(cells, "b");
     let writes = 0;
     const a = await openPage(cells, "a", (storage: CanvasStorage) => ({ ...storage, set: async (key, value, options) => {
-      if (key === FRAME + id && (writes += 1) <= 12) await b.patch([box(`other${writes}`, id)]);
+      if (key === FRAME + id && (writes += 1) <= 12) await b.byHand([box(`other${writes}`, id)]);
       return storage.set(key, value, options);
     } }));
     const answer = await finish(a.patch([box("first"), ...(id === "side" ? [box("second", "side")] : [])]));

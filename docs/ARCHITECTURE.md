@@ -105,7 +105,7 @@ One key per record, so two people on two artboards never collide:
 |---|---|
 | `canvas/index` | page names, artboard order, pending deletions and optional design tokens |
 | `canvas/frame/<id>` | one artboard with its layers |
-| `lock/agents` | only while an agent's change of several keys is written |
+| `lock/agents`, `lock/agents/<id>/<n>` | only while an agent's change of several keys is written |
 | `canvas/comment/<id>` | one comment thread |
 | `conflict/<key>/<ts>` | an artboard version set aside during conflict resolution |
 | `conflict-restore/<key>/<ts>` | original v1 frame, with a destination line added on successful recovery |
@@ -225,14 +225,28 @@ takes the layer away in which they type.
 Typing in another window is not known here. If an agent stores a new text for the same layer meanwhile, that is applied, and
 the person's words replace it when they finish. The agent sees the newer revision at its next call.
 
-Two keys cannot be written at once. So a change of several keys takes a turn first: the key `lock/agents`, created with
-`expectedRev: 0` and deleted afterwards (`storage/turn.ts`). Other agents wait for that, because what they see meanwhile may be
-taken back. A change of one key only looks whether the turn is free. People never wait, and an agent that waits does not hold up
-the person's saves in its window. If a holder disappears, the next agent removes its turn after 5 seconds.
+Two keys cannot be written at once. So a change of several keys takes a turn first (`storage/turn.ts`): the key `lock/agents`,
+created with `expectedRev: 0` and deleted afterwards. Other agents wait for that, because what they see meanwhile may be taken
+back. A change of one key only looks whether the turn is free. People never wait, and an agent that waits does not hold up the
+person's saves in its window.
+
+- The record of the turn names every key that the change can write, and its undo step. A step that is too long for one record is
+  stored in several before it, as `lock/agents/<id>/<n>`.
+- The change counts from the moment in which that record is deleted. Only then the caller hears that it was applied.
+- Every window watches the record, also one without an agent. If it does not change for 5 seconds, the holder has vanished, and the
+  window takes the turn over (`DocSync.repair`). If all of the change is there, it stays. If only a part is there, that part is
+  undone, and everything that people have done in between stays (`storage/repair.ts`). Each artboard names the last turn in which an
+  agent has written it (`turn`), so nothing is undone that the holder never wrote.
+- A holder that was only slow can wake up later. Before each write it makes sure that it still has the turn, and renews it after 2
+  seconds. Whoever takes over gives each named key a new revision first, so a write that is still on its way does not fit any more.
+  A key that does not exist has no revision. If the late write makes a new artboard, the window that sent it removes it again.
+- No time is stored, and no clock is compared with another one. Who waits measures how long the record has stayed the same.
 
 The turn only keeps agents from building on half a change. The revisions still protect every key, because people write at any
-time. If a second artboard has changed after the first was stored, the operations run again on
-the newer version, with the same IDs for new layers. What is stored already is only written again if they come to something
+time. An older version of Canvas in another window does not know the turn. It can change an artboard in between like a person, and
+it can build on half a change. Its own agent still hears "applied" before anything is stored.
+
+If a second artboard has changed after the first was stored, the operations run again on the newer version, with the same IDs for new layers. What is stored already is only written again if they come to something
 else. If they do not fit any more, the first artboard is written back, unless someone has linked to it, commented on it or used its
 new component by then. A layer that has moved into it stays there, but with its
 old count of moves. Another window may have let go of it in its old artboard by then, and would show it nowhere. To tell that from a

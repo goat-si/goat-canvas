@@ -22,6 +22,8 @@ export interface Pair {
   stored(key: string): Promise<any>;
   keys(prefix: string): Promise<string[]>;
   slow(delay: Delay): Promise<void>;
+  /** Closes one of the windows at once. What it has sent already still arrives. */
+  close(side: number): Promise<void>;
 }
 
 /** The policy a GOAT app frame runs under. */
@@ -133,6 +135,7 @@ export async function embeddedPair(page: Page): Promise<Pair> {
     stored: (key) => page.evaluate((at) => JSON.parse((window as any).host.cells.get(at)?.value ?? "null"), key),
     keys: (prefix) => page.evaluate((at) => [...(window as any).host.cells].filter(([key, cell]) => key.startsWith(at) && cell.value !== null).map(([key]) => key), prefix),
     slow: (delay) => page.evaluate((next) => void ((window as any).host.delay = next), delay),
+    close: (side) => page.evaluate((at) => document.querySelector("#app" + at)!.remove(), side),
   };
 }
 
@@ -156,7 +159,8 @@ export async function standalonePair(context: BrowserContext): Promise<Pair> {
   const pages = await Promise.all([context.newPage(), context.newPage()]);
   await Promise.all(pages.map((page) => page.goto("/")));
   await ready(pages);
-  const rows = () => pages[0]!.evaluate(() => new Promise<{ key: string; value: string | null }[]>((resolve, reject) => {
+  const open = () => pages.filter((page) => !page.isClosed());
+  const rows = () => open()[0]!.evaluate(() => new Promise<{ key: string; value: string | null }[]>((resolve, reject) => {
     const opened = indexedDB.open("goat-canvas", 1);
     opened.onerror = () => reject(opened.error);
     opened.onsuccess = () => {
@@ -176,6 +180,7 @@ export async function standalonePair(context: BrowserContext): Promise<Pair> {
     }, [name, args, at] as const),
     stored: async (key) => JSON.parse((await rows()).find((row) => row.key === key)?.value ?? "null"),
     keys: async (prefix) => (await rows()).filter((row) => row.key.startsWith(prefix) && row.value !== null).map((row) => row.key),
-    slow: async (delay) => void await Promise.all(pages.map((page) => page.evaluate((next) => void ((window as any).saveDelay = next), delay))),
+    close: (side) => pages[side]!.close(),
+    slow: async (delay) => void await Promise.all(open().map((page) => page.evaluate((next) => void ((window as any).saveDelay = next), delay))),
   };
 }

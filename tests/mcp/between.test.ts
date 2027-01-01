@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
-import { finish, layersIn, openPage, type Page, slow, stored, typeInto } from "../page.ts";
+import { finish, layersIn, openPage, slow, stored, typeInto } from "../page.ts";
 
 const FRAME = "canvas/frame/";
 const INDEX = "canvas/index";
@@ -29,7 +29,7 @@ describe("an agent's change that others come in between", () => {
     const { cells, open: [a, b] } = await pages("a", "b");
     const send = a!.storage.set;
     vi.spyOn(a!.storage, "set").mockImplementation(async (key, value, options) => {
-      if (key === FRAME + "side") expect(await b!.patch([del("first")])).toMatchObject({ ok: true });
+      if (key === FRAME + "side") expect(await b!.byHand([del("first")])).toMatchObject({ ok: true });
       return send(key, value, options);
     });
     const answer = await finish(a!.patch([box("first"), box("second", "side")]));
@@ -41,7 +41,7 @@ describe("an agent's change that others come in between", () => {
     const expectedRev = a!.editor.state.doc.frames.side!.rev;
     const send = a!.storage.delete;
     vi.spyOn(a!.storage, "delete").mockImplementationOnce(async (key, options) => {
-      expect(await b!.patch([del("side")])).toMatchObject({ ok: true });
+      expect(await b!.byHand([del("side")])).toMatchObject({ ok: true });
       const deleted = await send(key, options);
       if (!deleted && throws) throw new Error("conflict");
       return deleted;
@@ -55,7 +55,7 @@ describe("an agent's change that others come in between", () => {
     const { cells, open: [a, b] } = await pages("a", "b");
     const send = a!.storage.delete;
     vi.spyOn(a!.storage, "delete").mockImplementationOnce(async (key, options) => {
-      expect(await b!.patch([del("side")])).toMatchObject({ ok: true });
+      expect(await b!.byHand([del("side")])).toMatchObject({ ok: true });
       return send(key, options);
     });
     await finish(a!.patch([del("side")]));
@@ -79,7 +79,7 @@ describe("an agent's change that others come in between", () => {
     const send = a!.storage.set;
     vi.spyOn(a!.storage, "set").mockImplementationOnce(async (key, value, options) => {
       await send(key, value, options);
-      expect(await b!.patch([style("title", "red")])).toMatchObject({ ok: true });
+      expect(await b!.byHand([style("title", "red")])).toMatchObject({ ok: true });
       throw new Error("storage_timeout");
     });
     expect(await finish(a!.patch([text("From A")]))).toMatchObject({ code: "unconfirmed" });
@@ -128,7 +128,7 @@ describe("an agent's change that others come in between", () => {
     const send = a!.storage.delete;
     vi.spyOn(a!.storage, "delete").mockImplementation(async (key, options) => {
       if (key === FRAME + "side") throw new Error("quota_exceeded");
-      if (key === FRAME + "hero") expect(await b!.patch([del("hero")])).toMatchObject({ ok: true });
+      if (key === FRAME + "hero") expect(await b!.byHand([del("hero")])).toMatchObject({ ok: true });
       return send(key, options);
     });
     expect((await finish(a!.patch([del("hero"), del("side")]))).ok).toBe(false);
@@ -140,7 +140,7 @@ describe("an agent's change that others come in between", () => {
     const send = a!.storage.set;
     vi.spyOn(a!.storage, "set").mockImplementation(async (key, value, options) => {
       if (key === FRAME + "side") {
-        expect(await b!.patch([del("first")])).toMatchObject({ ok: true });
+        expect(await b!.byHand([del("first")])).toMatchObject({ ok: true });
         throw new Error("quota_exceeded");
       }
       return send(key, value, options);
@@ -167,7 +167,7 @@ describe("an agent's change that others come in between", () => {
     const send = a!.storage.set;
     vi.spyOn(a!.storage, "set").mockImplementation(async (key, value, options) => {
       if (key !== INDEX) return send(key, value, options);
-      expect(await b!.patch([{ op: "set_link", nodeId: "title", linkToArtboardId: "new-frame" }])).toMatchObject({ ok: true });
+      expect(await b!.byHand([{ op: "set_link", nodeId: "title", linkToArtboardId: "new-frame" }])).toMatchObject({ ok: true });
       throw new Error("quota_exceeded");
     });
     const answer = await finish(a!.patch([box("new-frame", "page-1")]));
@@ -184,7 +184,7 @@ describe("an agent's change that others come in between", () => {
       if (key === FRAME + "side" && seen === undefined) {
         seen = [...layersIn(cells).values()].find((node) => node.name === "Generated insert")?.id;
         expect(seen).toBeDefined();
-        expect(await b!.patch([box("child", "source")])).toMatchObject({ ok: true });
+        expect(await b!.byHand([box("child", "source")])).toMatchObject({ ok: true });
       }
       return send(key, value, options);
     });
@@ -198,7 +198,7 @@ describe("an agent's change that others come in between", () => {
     await finish(a!.patch([box("c", "row")]));
     const send = a!.storage.set;
     vi.spyOn(a!.storage, "set").mockImplementationOnce(async (key, value, options) => {
-      expect(await b!.patch([move("a", "row", 1)])).toMatchObject({ ok: true });
+      expect(await b!.byHand([move("a", "row", 1)])).toMatchObject({ ok: true });
       return send(key, value, options);
     });
     const answer = await finish(a!.patch([move("a", "row", 2)]));
@@ -215,14 +215,14 @@ describe("an agent's change that others come in between", () => {
     let moving: Promise<unknown> | undefined;
     vi.spyOn(b!.storage, "set").mockImplementation(async (key, value, options) => {
       if (key === FRAME + "hero") {
-        arranged = await c!.patch([text("Newer in side")]);
+        arranged = await c!.byHand([text("Newer in side")]);
         arrived.resolve();
         await resume.promise;
       }
       return sendB(key, value, options);
     });
     vi.spyOn(a!.storage, "set").mockImplementationOnce(async (key, value, options) => {
-      moving = b!.patch([move("title", "side"), text("Moved by B")]);
+      moving = b!.byHand([move("title", "side"), text("Moved by B")]);
       await arrived.promise;
       return sendA(key, value, options);
     });
@@ -235,36 +235,19 @@ describe("an agent's change that others come in between", () => {
     expect(answer, JSON.stringify(answer)).toMatchObject({ ok: false });
   });
 
-  it("gives way when someone else deletes the layer that is on its way to another artboard", async () => {
+  it("gives way when a person deletes the layer that is on its way to another artboard", async () => {
     const { cells, open: [a, b] } = await pages("a", "b");
-    const read = b!.storage.getWithRev;
     const send = a!.storage.set;
-    let deleting: ReturnType<Page["patch"]> | undefined;
-    let looked = () => {};
-    const seen = new Promise<void>((resolve) => (looked = resolve));
-    let go = () => {};
-    const written = new Promise<void>((resolve) => (go = resolve));
-    // B looks for the layer in the other artboard just before it arrives there.
-    vi.spyOn(b!.storage, "getWithRev").mockImplementation(async (key) => {
-      const there = await read(key);
-      if (key === FRAME + "side" && stored(cells, FRAME + "hero").nodes.every(({ id }: any) => id !== "title")) {
-        looked();
-        await written;
-      }
-      return there;
-    });
     vi.spyOn(a!.storage, "set").mockImplementationOnce(async (key, value, options) => {
-      deleting = b!.patch([del("title")]);
-      await seen;
-      const done = await send(key, value, options);
-      go();
-      return done;
+      expect(key).toBe(FRAME + "side");
+      expect(await b!.byHand([del("title")])).toMatchObject({ ok: true });
+      return send(key, value, options);
     });
-    const moved = await finish(a!.patch([move("title", "side")]));
-    expect(await finish(deleting!)).toMatchObject({ ok: true });
+    expect(await finish(a!.patch([move("title", "side")]))).toMatchObject({ code: "conflict" });
     await finish(a!.sync.flush());
-    expect(moved).toMatchObject({ code: "conflict" });
+    await vi.advanceTimersByTimeAsync(2000);
     expect([layersIn(cells).has("title"), layersIn(cells, "side").has("title")]).toEqual([false, false]);
+    for (const { editor } of [a!, b!, await openPage(cells, "fresh")]) expect(editor.state.doc.nodes.title).toBeUndefined();
   });
 
   it("reaches the instances of a component although half of someone else's change was in one of them", async () => {
@@ -322,7 +305,7 @@ describe("an agent's change that others come in between", () => {
     const expectedRev = a.editor.state.doc.frames.hero!.rev;
     const send = a.storage.set;
     vi.spyOn(a.storage, "set").mockImplementationOnce(async (key, value, options) => {
-      expect(await b!.patch([move("title", "side")])).toMatchObject({ ok: true });
+      expect(await b!.byHand([move("title", "side")])).toMatchObject({ ok: true });
       return send(key, value, options);
     });
     const answer = await finish(a.patch([text("Stale")], expectedRev));
@@ -344,7 +327,7 @@ describe("an agent's change that others come in between", () => {
     vi.spyOn(a!.storage, "set").mockImplementation(async (key, value, options) => {
       if (key === INDEX && armed) {
         armed = false;
-        expect(await b!.patch([box("theirs", "page-1", 0)])).toMatchObject({ ok: true });
+        expect(await b!.byHand([box("theirs", "page-1", 0)])).toMatchObject({ ok: true });
         expect(stored(cells, INDEX).pages[0].frameIds[0]).toBe("theirs");
       }
       return send(key, value, options);

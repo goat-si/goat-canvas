@@ -198,7 +198,7 @@ describe("an agent's answer", () => {
     await rest();
     // Someone builds on the write before it can be looked up. Nobody can tell then, and the answer says so.
     lose = 1;
-    onTop = () => other.patch([style("b", { color: "#123456" })]);
+    onTop = () => other.byHand([style("b", { color: "#123456" })]);
     const unclear = await finish(page.patch([{ ...insert, node: { tag: "p", text: "Twice?" } }]));
     expect(unclear).toMatchObject({ ok: false, code: "unconfirmed" });
     await rest(30_000);
@@ -240,7 +240,7 @@ describe("an agent's answer", () => {
   it("puts the rest on top when the second artboard changes between the two writes", async () => {
     const cells = new MemoryCells();
     const other = await openPage(cells, "two");
-    const page = await openPage(cells, "one", ahead(`${FRAME}side`, () => other.patch([style("side", { color: "#00aa00" })])));
+    const page = await openPage(cells, "one", ahead(`${FRAME}side`, () => other.byHand([style("side", { color: "#00aa00" })])));
     ready = true;
     const answer = await finish(page.patch([box("first"), box("second", "side")]));
     expect(answer).toMatchObject({ ok: true });
@@ -254,7 +254,7 @@ describe("an agent's answer", () => {
   it("holds an expectedRev to both artboards, also when only the second has changed", async () => {
     const cells = new MemoryCells();
     const other = await openPage(cells, "two");
-    const page = await openPage(cells, "one", ahead(`${FRAME}side`, () => other.patch([style("side", { color: "#00aa00" })])));
+    const page = await openPage(cells, "one", ahead(`${FRAME}side`, () => other.byHand([style("side", { color: "#00aa00" })])));
     const { hero, side } = page.editor.state.doc.frames;
     ready = true;
     const answer = await finish(page.patch([box("first"), box("second", "side")], { hero: hero!.rev, side: side!.rev }));
@@ -267,7 +267,7 @@ describe("an agent's answer", () => {
   it("takes the first artboard back when both changed the same thing in the second", async () => {
     const cells = new MemoryCells();
     const other = await openPage(cells, "two");
-    const page = await openPage(cells, "one", ahead(`${FRAME}side`, () => other.patch([style("side", { color: "#00aa00" })])));
+    const page = await openPage(cells, "one", ahead(`${FRAME}side`, () => other.byHand([style("side", { color: "#00aa00" })])));
     ready = true;
     expect(await finish(page.patch([box("first"), style("side", { color: "#0000aa" })]))).toMatchObject({ ok: false, code: "conflict", details: { currentRev: { side: expect.any(Number) } } });
     await rest();
@@ -284,7 +284,7 @@ describe("an agent's answer", () => {
       // The layer is in its new home by now. Another window sees that and saves the old one without it.
       refuse = false;
       await vi.advanceTimersByTimeAsync(0);
-      await other.patch([box("other", "hero")]);
+      await other.byHand([box("other", "hero")]);
       throw new Error("quota_exceeded");
     } }));
     ready = true;
@@ -300,8 +300,8 @@ describe("an agent's answer", () => {
     const other = await openPage(cells, "two");
     const page = await openPage(cells, "one", ahead(`${FRAME}side`, async () => {
       await vi.advanceTimersByTimeAsync(0);
-      await other.patch([box("on-top", "first")]);
-      await other.patch([style("side", { color: "#00aa00" })]);
+      await other.byHand([box("on-top", "first")]);
+      await other.byHand([style("side", { color: "#00aa00" })]);
     }));
     ready = true;
     const answer = await finish(page.patch([box("first"), style("side", { color: "#0000aa" })]));

@@ -24,6 +24,8 @@ export interface FrameRecord {
   readonly nodes: Readonly<Record<string, LayerNode>>;
   /** Layers that were deleted here lately, with their count of moves. Else they would look like layers that went to another artboard. */
   readonly gone?: Readonly<Record<string, number>>;
+  /** The last turn of an agent in which this artboard was written. Everyone who builds on that version keeps the note. */
+  readonly turn?: string;
 }
 export interface IndexRecord {
   readonly tokens?: TokenMap;
@@ -36,13 +38,13 @@ export interface IndexRecord {
 }
 
 /** `guests` are layers on their way to another artboard. They stay here until that one is stored. */
-export function serializeFrame(doc: CanvasDoc, frameId: string, guests: readonly LayerNode[] = [], gone: FrameRecord["gone"] = {}): string | null {
+export function serializeFrame(doc: CanvasDoc, frameId: string, guests: readonly LayerNode[] = [], { gone = {}, turn }: Pick<FrameRecord, "gone" | "turn"> = {}): string | null {
   const frame = doc.frames[frameId];
   if (!frame) return null;
   const own = subtreeIds(doc.nodes, frameId);
   const here = new Set([...own, ...guests.map((node) => node.id)]);
   const kept = guests.map((node) => (node.parentId && here.has(node.parentId) ? node : { ...node, parentId: frameId }));
-  return JSON.stringify({ v: 1, frame, nodes: [...own.map((id) => doc.nodes[id]), ...kept], ...(Object.keys(gone).length > 0 ? { gone } : {}) });
+  return JSON.stringify({ v: 1, frame, nodes: [...own.map((id) => doc.nodes[id]), ...kept], ...(Object.keys(gone).length > 0 ? { gone } : {}), ...(turn ? { turn } : {}) });
 }
 function indexTokens(input: unknown) {
   const tokens = sanitizeTokens(input);
@@ -68,34 +70,51 @@ function parse(text: string): Raw | null {
   }
 }
 
+/** Reads one stored layer. The root of an artboard has no parent. */
+export function parseLayer(item: unknown, dropped: string[] = []): LayerNode | null {
+  if (!isObject(item) || !isId(item.id) || typeof item.tag !== "string" || !isAllowedTag(item.tag)) {
+    dropped.push("stored layer: not readable");
+    return null;
+  }
+  const name = cleanName(typeof item.name === "string" ? item.name : "") || item.tag;
+  return {
+    id: item.id, tag: item.tag, name, parentId: isId(item.parentId) ? item.parentId : null,
+    children: Array.isArray(item.children) ? item.children.filter(isId) : [],
+    styles: mergeRecord({}, sanitizeStyles(item.styles as never, dropped, `"${name}"`)),
+    attrs: mergeRecord({}, sanitizeAttrs(item.tag, item.attrs as never, dropped, `"${name}"`)),
+    ...(typeof item.text === "string" && !isVoidTag(item.tag) ? { text: cleanText(item.text) } : {}),
+    ...(item.hidden === true ? { hidden: true } : {}),
+    ...(item.locked === true ? { locked: true } : {}),
+    ...parseLinks(item),
+    ...(typeof item.moves === "number" && item.moves > 0 ? { moves: Math.trunc(number(item.moves, 0)) } : {}),
+    ...parseEdits(item.edits),
+  };
+}
+
+/** Reads the place and the size of a stored artboard. */
+export function parsePlace(raw: unknown): ArtboardFrame | null {
+  if (!isObject(raw) || !isId(raw.id) || !isId(raw.pageId)) return null;
+  const restoredFrom = typeof raw.restoredFrom === "string" && /^conflict\/canvas\/frame\/[A-Za-z0-9_-]{1,64}\/\d+$/.test(raw.restoredFrom) ? raw.restoredFrom : undefined;
+  return {
+    id: raw.id, pageId: raw.pageId, x: number(raw.x, 0), y: number(raw.y, 0), width: size(raw.width, 1440),
+    height: size(raw.height, 900), rev: Math.max(0, Math.trunc(number(raw.rev, 0))),
+    ...(restoredFrom ? { restoredFrom } : {}),
+  };
+}
+
 /** Reads a stored artboard. Stored text is as untrusted as pasted text, so each layer passes the sanitizer again. */
 export function parseFrame(text: string, dropped: string[] = []): FrameRecord | null {
   const raw = parse(text);
-  if (!raw || !isObject(raw.frame) || !isId(raw.frame.id) || !isId(raw.frame.pageId) || !Array.isArray(raw.nodes)) return null;
+  const frame = raw && parsePlace(raw.frame);
+  if (!frame || !Array.isArray(raw.nodes)) return null;
   // Two artboards that merge can pass the limit of the patch engine a little. Cutting the list would lose layers.
   if (raw.nodes.length > MAX_LAYERS * 4) return null;
-  const id = raw.frame.id;
+  const { id } = frame;
   const nodes: Record<string, LayerNode> = {};
   for (const item of raw.nodes) {
-    if (!isObject(item) || !isId(item.id) || nodes[item.id] || typeof item.tag !== "string" || !isAllowedTag(item.tag)) {
-      dropped.push("stored layer: not readable");
-      continue;
-    }
-    const isRoot = item.id === id;
-    if (isRoot ? !isContainerTag(item.tag) : !isId(item.parentId)) continue;
-    const name = cleanName(typeof item.name === "string" ? item.name : "") || item.tag;
-    nodes[item.id] = {
-      id: item.id, tag: item.tag, name, parentId: isRoot ? null : (item.parentId as string),
-      children: Array.isArray(item.children) ? item.children.filter(isId) : [],
-      styles: mergeRecord({}, sanitizeStyles(item.styles as never, dropped, `"${name}"`)),
-      attrs: mergeRecord({}, sanitizeAttrs(item.tag, item.attrs as never, dropped, `"${name}"`)),
-      ...(typeof item.text === "string" && !isVoidTag(item.tag) ? { text: cleanText(item.text) } : {}),
-      ...(item.hidden === true ? { hidden: true } : {}),
-      ...(item.locked === true ? { locked: true } : {}),
-      ...parseLinks(item),
-      ...(typeof item.moves === "number" && item.moves > 0 ? { moves: Math.trunc(number(item.moves, 0)) } : {}),
-      ...parseEdits(item.edits),
-    };
+    const node = parseLayer(item, dropped);
+    if (!node || nodes[node.id] || (node.id === id ? !isContainerTag(node.tag) : node.parentId === null)) continue;
+    nodes[node.id] = node.id === id ? { ...node, parentId: null } : node;
   }
   if (!nodes[id]) return null;
   for (const node of Object.values(nodes)) {
@@ -105,17 +124,10 @@ export function parseFrame(text: string, dropped: string[] = []): FrameRecord | 
       delete nodes[node.id];
     }
   }
-  const restoredFrom = typeof raw.frame.restoredFrom === "string" && /^conflict\/canvas\/frame\/[A-Za-z0-9_-]{1,64}\/\d+$/.test(raw.frame.restoredFrom)
-    ? raw.frame.restoredFrom : undefined;
-  const frame: ArtboardFrame = {
-    id, pageId: raw.frame.pageId, x: number(raw.frame.x, 0), y: number(raw.frame.y, 0), width: size(raw.frame.width, 1440),
-    height: size(raw.frame.height, 900), rev: Math.max(0, Math.trunc(number(raw.frame.rev, 0))),
-    ...(restoredFrom ? { restoredFrom } : {}),
-  };
   const whole = repairTree({ ...createDoc(), pages: [{ id: frame.pageId, name: "", frameIds: [id] }], frames: { [id]: frame }, nodes });
   if (!whole.frames[id]) return null;
   const gone = isObject(raw.gone) ? Object.entries(raw.gone).filter((item): item is [string, number] => isId(item[0]) && Number.isSafeInteger(item[1])).slice(-GONE_LAYERS) : [];
-  return { frame, nodes: checkedRoles(whole, id), ...(gone.length > 0 ? { gone: Object.fromEntries(gone) } : {}) };
+  return { frame, nodes: checkedRoles(whole, id), ...(gone.length > 0 ? { gone: Object.fromEntries(gone) } : {}), ...(isId(raw.turn) ? { turn: raw.turn } : {}) };
 }
 
 export function parseIndex(text: string): IndexRecord | null {

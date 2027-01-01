@@ -305,6 +305,31 @@ describe("a person's unsaved edits and a newer stored version", () => {
     expect([fresh.editor.state.doc.frames.hero, fresh.editor.state.doc.nodes.title]).toEqual([undefined, expect.objectContaining({ parentId: "side", text: "My words" })]);
   });
 
+  it.each<[string, LayerPatchOp[], (doc: CanvasDoc) => unknown, unknown]>([
+    ["a new order", [move("b", "row", 0)], (doc) => doc.nodes.row!.children, ["b", "a"]],
+    ["a name", [rename("title", "Mine")], (doc) => doc.nodes.title!.name, "Mine"],
+    ["a deletion", [{ op: "delete", nodeId: "row" }], (doc) => doc.nodes.row, undefined],
+    ["a deleted artboard", [{ op: "delete", nodeId: "side" }], (doc) => doc.frames.side, undefined],
+  ])("are stored without a copy when the newer version has a new revision only: %s", async (_name, mine, value, shown) => {
+    const cells = new MemoryCells();
+    const [one, other] = [await openPage(cells, "one"), memoryStorage(cells, "two")];
+    const again = async (key: string) => {
+      const there = await other.getWithRev(key);
+      if (there) await other.set(key, there.value);
+    };
+    // The revision changes right before the save arrives, once for each record.
+    const done = new Set<string>();
+    const first = async (key: string) => void (!done.has(key) && done.add(key) && (await again(key)));
+    const { set, delete: remove } = one.storage;
+    vi.spyOn(one.storage, "set").mockImplementation((key, next, options) => first(key).then(() => set(key, next, options)));
+    vi.spyOn(one.storage, "delete").mockImplementation((key, options) => first(key).then(() => remove(key, options)));
+    one.editor.edit(mine, "Mine");
+    await finish(one.sync.flush());
+    const fresh = await openPage(cells, "fresh");
+    for (const { editor } of [one, fresh]) expect(value(editor.state.doc)).toEqual(shown);
+    expect([copiesIn(cells), one.editor.state.conflicts, one.editor.state.status]).toEqual([[], [], { state: "saved" }]);
+  });
+
   it("do not take away with undo what someone else has set to the same value", async () => {
     const { two, doc } = await meet([text("title", "Same"), style("title", { color: "#ff0000" })], [text("title", "Same"), style("title", { color: "#0000ff" })]);
     expect(doc.nodes.title).toMatchObject({ text: "Same", styles: { color: "#0000ff" } });

@@ -3,7 +3,7 @@ import {
   type Slot, type Survey, surveyOf, tokenConflict,
 } from "./syncRecords.ts";
 import { unlikeMaster } from "../core/components.ts";
-import { diffDocs, repairTree, type Replaced } from "../core/history.ts";
+import { diffDocs, type HistoryEntry, repairTree, type Replaced } from "../core/history.ts";
 import {
   COMMENT_PREFIX, FRAME_PREFIX, type FrameRecord, GONE_LAYERS, INDEX_KEY, type IndexRecord, mergePageLists, mergeTokens, parseComment, parseFrame, parseIndex,
   serializeComment, serializeFrame, serializeIndex,
@@ -16,9 +16,10 @@ import { ConflictCopies, THEIRS, withTimeout } from "./conflictCopies.ts";
 import { completeRestore } from "./restore.ts";
 import { lookOf, type RestoreConflictResult } from "./conflicts.ts";
 import { followLayers, joinEdits } from "./join.ts";
+import { packSteps, unpackSteps, withoutHalf } from "./repair.ts";
 import { ANSWER_MS, ATTEMPTS, type Call, type Change, REFUSALS, Rejected, SENDS, StoreError } from "./transaction.ts";
 import { type Sent, stepOf, traceOf } from "./trace.ts";
-import { Occupied, Turn } from "./turn.ts";
+import { GONE_MS, Occupied, type Plan, Turn, TURN_KEY } from "./turn.ts";
 import { type CanvasStorage, conflictError, errorCode, type StorageChange } from "./types.ts";
 
 export type SaveState = "saved" | "saving" | "unsaved" | "error";
@@ -59,6 +60,8 @@ const RETRY_MS = 5_000;
 const TURN_MS = 120;
 /** The source of a notice that this window has given itself, because it does not know what is stored. */
 const UNCLEAR = "unclear";
+/** Another agent has taken the turn over, because this window was too slow. It takes back what this one has written. */
+const LOST = Symbol("lost");
 
 /** The local version of an artboard for a conflict copy: what a person sees, without guests. */
 const serializeOwn = (doc: CanvasDoc, key: string) => serializeFrame(doc, key.slice(FRAME_PREFIX.length));
@@ -83,6 +86,10 @@ interface Run<T> {
   readonly written: Map<string, Sent & { readonly sure: boolean }>;
   /** For each artboard written so far the layers that came into it from another one, as they were there. */
   readonly moved: Map<string, readonly LayerNode[]>;
+  /** The change as it was when this run has begun, and each time it was made anew. */
+  readonly steps: HistoryEntry[];
+  /** Whether this run holds the turn. */
+  inTurn: boolean;
 }
 
 /** Whether someone has deleted the layer from this artboard, in the place where `node` has it. */
@@ -120,6 +127,7 @@ export class DocSync {
   private chain: Promise<void> = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private due = 0;
+  private watch: ReturnType<typeof setTimeout> | undefined;
   /** No save starts by itself before this time, because the budget is used up or the storage asked for a pause. */
   private notBefore = 0;
   private writes: number[] = [];
@@ -164,6 +172,10 @@ export class DocSync {
     // Listening starts before reading, so that a change in between is not missed.
     this.stopListening();
     this.stopListening = this.storage.onChange((event) => {
+      if (event.key === TURN_KEY && event.op === "set") {
+        this.turn.notice(event.rev);
+        this.watchTurn();
+      }
       if (!event.key.startsWith("canvas/")) return;
       // Notices can arrive out of order. An older one must not hide a newer one.
       if ((this.news.get(event.key)?.rev ?? 0) <= event.rev) {
@@ -184,6 +196,9 @@ export class DocSync {
   start(): void {
     this.started = true;
     this.host.adopt({ ...this.host.getDoc(), author: this.author }, []);
+    void this.enqueue(async () => {
+      if (this.storage.optimistic && (await this.turn.look()) !== "free") this.watchTurn();
+    });
     if (this.news.size > 0) void this.enqueue(() => this.readNews());
     if (this.pending().length === 0) this.report();
     else this.noteChange();
@@ -192,6 +207,7 @@ export class DocSync {
   stop(): void {
     this.stopped = true;
     clearTimeout(this.timer);
+    clearTimeout(this.watch);
     this.stopListening();
   }
 
@@ -306,7 +322,66 @@ export class DocSync {
       } catch (error) {
         if (!(error instanceof Occupied)) throw error;
       }
-      await new Promise((resolve) => setTimeout(resolve, TURN_MS));
+      let found: Awaited<ReturnType<Turn["look"]>>;
+      do {
+        await new Promise((resolve) => setTimeout(resolve, TURN_MS));
+        found = await this.turn.look().catch(() => "held");
+        if (found === "gone") await this.enqueue(() => this.repair());
+      } while (found !== "free" && call.open && !this.stopped);
+    }
+  }
+
+  /** Someone has taken the turn. If nothing more is heard of them, this window takes their change back, also if it has no agent. */
+  private watchTurn(): void {
+    if (this.stopped || !this.storage.optimistic) return;
+    clearTimeout(this.watch);
+    this.watch = setTimeout(() => void this.enqueue(async () => {
+      const found = await this.turn.look();
+      if (found === "gone") await this.repair();
+      if (found !== "free" && !this.turn.isHeld) this.watchTurn();
+    }), GONE_MS + 100);
+  }
+
+  /** Takes over the turn of a holder that is gone. If only a part of its change is stored, that is taken back. */
+  private async repair(): Promise<void> {
+    const plan = await this.turn.takeOver();
+    if (!plan) return;
+    try {
+      // The holder can wake up at any time. None of its writes fits any more once its records have a new revision.
+      for (const key of plan.keys) await this.moveOn(key);
+      const steps = unpackSteps(plan.steps);
+      const call: Call = { open: true, sent: false, losses: 0 };
+      await this.attempt(async (doc) => {
+        const { doc: next, changed } = withoutHalf(doc, steps, (id) => this.wasWritten(id, plan.turn));
+        return { value: null, label: "", doc: next, keys: [], ids: [], fixed: [], objection: () => null, publish: (done) => void (done && this.host.adopt(done, changed)) };
+      }, call);
+      await this.turn.give();
+    } catch (error) {
+      // The record stays, so that this is tried again, here or in another window.
+      this.turn.drop();
+      if (!(error instanceof StoreError || error instanceof Rejected || error instanceof Occupied)) throw error;
+    }
+  }
+
+  /** Whether an artboard was written in this turn. One that is gone was deleted in it if the page list still names it, because a person stores that first. */
+  private wasWritten(id: string, turn: string): boolean {
+    const slot = this.slots.get(FRAME_PREFIX + id);
+    return slot?.record ? slot.record.turn === turn : Boolean(this.index?.pages.some(({ frameIds }) => frameIds.includes(id)));
+  }
+
+  /** Gives a record a new revision and leaves it as it is. */
+  private async moveOn(key: string): Promise<void> {
+    for (let tries = 0; tries < SENDS; tries += 1) {
+      const there = await withTimeout(this.storage.getWithRev(key));
+      this.askAgain(key);
+      if (!there) return;
+      try {
+        await this.write(key, there.value, there.rev);
+        return;
+      } catch (error) {
+        // Whoever was faster has given it a new revision. That can have been the old holder, so it is looked at once more.
+        if (errorCode(error) !== "conflict") throw error;
+      }
     }
   }
 
@@ -387,8 +462,12 @@ export class DocSync {
     if (newer) return { newer };
     if (change.keys.some((key) => this.slots.get(key)?.ref !== this.recordOf(screen, key))) throw new StoreError("refused", "not_complete");
     // What looks as if it were done already can be half of a change that is taken back a moment later.
-    if (this.storage.optimistic && !(await this.turn.isFree())) throw new Occupied();
+    if (this.storage.optimistic && !this.turn.isHeld) await this.whenFree();
     return { value: change.value };
+  }
+
+  private async whenFree(): Promise<void> {
+    if ((await this.turn.look()) !== "free") throw new Occupied();
   }
 
   /** Brings the status and the timer in step after a change for a caller. */
@@ -410,7 +489,7 @@ export class DocSync {
    */
   private async storeAll<T>(prepare: Prepare<T>, call: Call, change: Change<T>, screen: CanvasDoc): Promise<End<T>> {
     const origin = { slots: this.slots, index: this.index, indexRef: this.indexRef };
-    const run: Run<T> = { screen, base: screen, change, slots: this.slots, others: new Set(), joined: new Map(), changed: new Set(), written: new Map(), moved: new Map() };
+    const run: Run<T> = { screen, base: screen, change, slots: this.slots, others: new Set(), joined: new Map(), changed: new Set(), written: new Map(), moved: new Map(), steps: [], inTurn: false };
     const restore = (unknown: Iterable<string>) => {
       this.announcesDeletes = true;
       this.settled = null;
@@ -423,18 +502,38 @@ export class DocSync {
     this.slots = new Map(origin.slots);
     this.announcesDeletes = false;
     run.others = this.othersIn(run);
-    let obstacle: StorageChange | Error | null;
+    const giveWay = async (): Promise<never> => {
+      await this.removeNew(run);
+      this.agent = createAuthor();
+      restore(run.written.keys());
+      call.losses += 1;
+      throw new Occupied();
+    };
+    let obstacle: Awaited<ReturnType<DocSync["writeAll"]>>;
     try {
       obstacle = await this.writeAll(run, prepare, call);
+      if (obstacle === null && run.inTurn) {
+        // Only now the change counts. Until then the next one in turn would have taken it back.
+        const end = await this.turn.give();
+        if (end === "unknown") throw new StoreError("unconfirmed");
+        if (end === "lost") obstacle = LOST;
+      }
     } catch (error) {
       restore(run.written.keys());
       this.expect(run);
-      void this.turn.give();
+      // Nobody knows how much of it is stored. The record of the turn stays, so that no half of it is left.
+      if (run.inTurn && run.written.size > 0) this.turn.drop();
+      else if (run.inTurn) void this.turn.give();
       throw error;
     }
+    if (obstacle === LOST) return giveWay();
     if (obstacle) {
+      if (run.inTurn && run.written.size > 0 && !(await this.turn.keep())) return giveWay();
       const left = run.written.size > 0 ? await this.takeBack(run, call, origin.slots) : { stuck: [], named: [] };
-      void this.turn.give();
+      if (run.inTurn && (await this.turn.give()) === "lost" && run.written.size > 0) {
+        restore(left.stuck);
+        throw new StoreError("unconfirmed");
+      }
       // Someone can have seen what was there for a moment. The next change must not pass for that one.
       if (run.written.size > 0) this.agent = createAuthor();
       restore(left.stuck);
@@ -443,7 +542,6 @@ export class DocSync {
       if (obstacle instanceof Error) throw obstacle;
       return { newer: obstacle };
     }
-    void this.turn.give();
     if (this.host.getDoc() === screen && !this.disturbs(run.change.doc)) {
       this.announcesDeletes = true;
       this.settled = null;
@@ -558,7 +656,7 @@ export class DocSync {
       // back to its old count of moves, so that it is shown wherever else it was stored.
       const guests = (run.moved.get(key) ?? []).filter((node) => !deleted.has(node.id));
       // Without leftovers of layers that are shown in another artboard. If that is deleted meanwhile, they would appear here.
-      const clean = old && key.startsWith(FRAME_PREFIX) && old.ref === this.recordOf(run.base, key) ? serializeFrame(run.base, key.slice(FRAME_PREFIX.length), before.guests.get(key), old.record?.gone) : null;
+      const clean = old && key.startsWith(FRAME_PREFIX) && old.ref === this.recordOf(run.base, key) ? serializeFrame(run.base, key.slice(FRAME_PREFIX.length), before.guests.get(key), old.record) : null;
       const value = guests.length > 0 ? serializeFrame(run.base, key.slice(FRAME_PREFIX.length), guests) : clean ?? old?.value ?? null;
       const possible = sent.sure && !needed.has(key) && (guests.length === 0 || value !== null);
       const put = possible ? await this.put(call, key, value, this.slots.get(key)?.rev ?? 0).catch(() => null) : null;
@@ -649,14 +747,19 @@ export class DocSync {
   }
 
   /** Answers null once all of the change is stored and still fits, or with what stands in its way. Throws when nobody knows. */
-  private async writeAll<T>(run: Run<T>, prepare: Prepare<T>, call: Call): Promise<StorageChange | Error | null> {
+  private async writeAll<T>(run: Run<T>, prepare: Prepare<T>, call: Call): Promise<StorageChange | Error | typeof LOST | null> {
     const { written } = run;
     const open = (survey: Survey) => this.pending(survey).filter((item) => !run.others.has(item));
     // Several keys cannot be written at once. Looking at all of them first leaves only a moment for someone to come in between.
     const keys = open(surveyOf(run.change.doc, this.slots));
     if (this.waitForBudget() > 0) return new StoreError("busy", "rate_limited");
     const first = [...new Set([...keys, ...run.change.keys])];
-    if (this.storage.optimistic && !(first.length > 1 ? await this.takeTurn(keys, run.change.doc) : await this.turn.isFree())) throw new Occupied();
+    if (this.storage.optimistic && !this.turn.isHeld) {
+      if (first.length > 1) await this.takeTurn(run, keys);
+      else await this.whenFree();
+    }
+    // Whatever an earlier run of this call has left when it lost its turn was taken back before the turn was free again.
+    call.sent = false;
     const ahead = first.length > 1 ? await this.newest(first) : null;
     if (ahead) return ahead;
     for (let guard = 0; guard < 2000; guard += 1) {
@@ -680,6 +783,7 @@ export class DocSync {
         continue;
       }
       const was = before ? before.was : run.slots.get(key)?.value ?? null;
+      if (this.turn.isHeld && !(await this.turn.keep())) return LOST;
       this.host.onStatus({ state: "saving" });
       call.sent = true;
       let put: Awaited<ReturnType<DocSync["put"]>>;
@@ -693,9 +797,11 @@ export class DocSync {
       if ("newer" in put) {
         // Before the first write everything simply starts again. Later the same operations run on the newer version, and what
         // is stored already is only written again if they come to something else.
+        if (run.inTurn && !(await this.turn.isMine())) return LOST;
         if (written.size === 0 || call.losses + 1 >= ATTEMPTS) return put.newer;
         try {
           if (!(await this.runAgain(run, key, prepare))) return put.newer;
+          if (run.inTurn && !(await this.turn.change(this.planOf(run, open(surveyOf(run.change.doc, this.slots)))))) return LOST;
         } catch (error) {
           if (error instanceof Rejected) return error;
           throw error;
@@ -714,14 +820,30 @@ export class DocSync {
     return objection && new Rejected(objection);
   }
 
-  /** Answers false if another agent has the turn. */
-  private async takeTurn(keys: readonly string[], next: CanvasDoc): Promise<boolean> {
+  private async takeTurn<T>(run: Run<T>, keys: readonly string[]): Promise<void> {
     try {
-      return await this.turn.take();
+      run.inTurn = await this.turn.take(this.planOf(run, keys));
     } catch (error) {
       // Deleting must work in a full storage too.
-      if (FULL.has(errorCode(error)) && keys.every((key) => key === INDEX_KEY || !this.recordOf(next, key))) return true;
+      if (FULL.has(errorCode(error)) && keys.every((key) => key === INDEX_KEY || !this.recordOf(run.change.doc, key))) return this.whenFree();
       throw new StoreError("refused", errorCode(error));
+    }
+    if (!run.inTurn) throw new Occupied();
+  }
+
+  /** What the next one in turn needs to take this change back. */
+  private planOf<T>({ base, change, written, steps }: Run<T>, keys: readonly string[]): Plan {
+    const step = diffDocs(base, change.doc, change.label);
+    if (step) steps.push(step);
+    // Some of them are written only when others are stored, so not all are open yet.
+    const frames = Object.keys({ ...base.frames, ...change.doc.frames }).filter((id) => base.frames[id] !== change.doc.frames[id]).map((id) => FRAME_PREFIX + id);
+    return { keys: [...new Set([...written.keys(), ...keys, ...frames, ...(base.pages === change.doc.pages ? [] : [INDEX_KEY])])], steps: packSteps(steps) };
+  }
+
+  /** Removes the records that this run has made although its turn was over. Nobody else knows of them. */
+  private async removeNew<T>({ written }: Run<T>): Promise<void> {
+    for (const [key, { was, sure }] of written) {
+      if (was === null && sure) await this.write(key, null, this.slots.get(key)?.rev ?? 0).catch(() => undefined);
     }
   }
 
@@ -985,7 +1107,11 @@ export class DocSync {
 
   private valueOf(doc: CanvasDoc, key: string, survey = surveyOf(doc, this.slots)): string | null {
     if (key === INDEX_KEY) return serializeIndex(this.indexFor(doc, survey));
-    if (key.startsWith(FRAME_PREFIX)) return serializeFrame(doc, key.slice(FRAME_PREFIX.length), survey.guests.get(key), this.goneFrom(key, survey));
+    if (key.startsWith(FRAME_PREFIX)) {
+      // A save of the person keeps the note of the last turn, also while this window holds a turn itself.
+      const turn = (this.announcesDeletes ? undefined : this.turn.name) ?? this.slots.get(key)?.record?.turn;
+      return serializeFrame(doc, key.slice(FRAME_PREFIX.length), survey.guests.get(key), { gone: this.goneFrom(key, survey), turn });
+    }
     const comment = doc.comments[key.slice(COMMENT_PREFIX.length)];
     return comment ? serializeComment(comment) : null;
   }
@@ -1113,6 +1239,12 @@ export class DocSync {
     const { doc } = survey;
     const remote = await withTimeout(this.storage.getWithRev(key));
     const theirs = remote?.value ?? null;
+    const known = this.slots.get(key);
+    if (remote && known && theirs === known.value) {
+      // Only the revision is new. Nobody has changed anything.
+      known.rev = remote.rev;
+      return;
+    }
     if (theirs === mine) {
       this.copies.finish([key]);
       this.noteMoves(key, mine);

@@ -104,7 +104,22 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("what agents hear is
     return slow(5, 160, () => random(1000) / 1000)({ ...storage, set: (key, value, options) => write(() => storage.set(key, value, options)), delete: (key, options) => write(() => storage.delete(key, options)) });
   };
   const pages: Page[] = [];
-  for (const name of ["one", "two", "three"]) pages.push(await openPage(cells, name, unreliable, busyDoc));
+  /** The window that vanishes in this round, and how many more writes to the document it gets through. */
+  let fading: { readonly page: number; left: number } | null = null;
+  /** A window that has vanished gets no answer any more, and nothing that it sends arrives. */
+  const mortal = (i: number) => (storage: CanvasStorage): CanvasStorage => {
+    const inner = unreliable(storage);
+    const mine = { dead: false };
+    const alive = <T>(key: string, work: () => Promise<T>, writes = false): Promise<T> => {
+      if (writes && fading?.page === i && key.startsWith("canvas/") && (fading.left -= 1) < 0) mine.dead = true;
+      return mine.dead ? new Promise<T>(() => {}) : work().then((value) => (mine.dead ? new Promise<T>(() => {}) : value));
+    };
+    return {
+      ...inner, getWithRev: (key) => alive(key, () => inner.getWithRev(key)), keys: (prefix) => alive(prefix, () => inner.keys(prefix)),
+      set: (key, value, options) => alive(key, () => inner.set(key, value, options), true), delete: (key, options) => alive(key, () => inner.delete(key, options), true),
+    };
+  };
+  for (const [i, name] of ["one", "two", "three"].entries()) pages.push(await openPage(cells, name, mortal(i), busyDoc));
   let applied = 0;
   for (let round = 0; round < ROUNDS; round += 1) {
     await vi.advanceTimersByTimeAsync(5000);
@@ -152,6 +167,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("what agents hear is
       return { who, ops, named, answer };
     };
     rough = true;
+    // The window of the person stays. What they have done and not stored yet would be gone with it.
+    fading = random(5) === 0 ? { page: 1 + random(2), left: random(5) } : null;
     const colour = `#${(0x100000 + round * 4096 + seed).toString(16)}`;
     // A person saves one artboard at a time. So an instance can keep a layer that leaves its master at the same moment.
     const withInstance = new Set(Object.keys(frames).filter((id) => subtreeIds(nodes, id).some((layer) => nodes[layer]!.instanceOf || nodes[layer]!.component)).flatMap((id) => subtreeIds(nodes, id)));
@@ -169,15 +186,22 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("what agents hear is
     const all = await finish(Promise.all(calls), 600_000);
     const person = await finish(painting);
     rough = false;
+    if (fading) {
+      const { page } = fading;
+      pages[page]!.sync.stop();
+      fading = null;
+      await vi.advanceTimersByTimeAsync(20_000);
+      pages[page] = await openPage(cells, "abc"[page]! + round, mortal(page));
+    }
     await vi.advanceTimersByTimeAsync(30_000);
     const after = (await openPage(cells, "after")).editor.state.doc;
     const story = () => JSON.stringify(all.map(({ who, ops, named, answer }) => ({ who, ops, guarded: named.size > 0, answer: answer.ok ? "applied" : answer.code + ": " + answer.message })), null, 1) + (person ? JSON.stringify(person.ops) : "");
     for (const { answer } of all) expect(["conflict", "not_saved", "unconfirmed", "partly_saved", "not_found", "invalid_target", "invalid_args", "id_in_use", undefined], JSON.stringify(answer)).toContain(answer.code);
     const open = all.filter(({ answer }) => answer.code === "unconfirmed" || answer.code === "partly_saved");
     applied += all.filter(({ answer }) => answer.ok).length;
-    // If someone deletes the layer that the person colours, either can happen. If nobody knows what became of a change, or the answer
-    // says that it stayed in part, the document need not hold it as a whole.
-    if (!all.some(({ answer, ops }) => answer.code === "partly_saved" || (answer.code === "unconfirmed" && ops.length > 1))) {
+    // If someone deletes the layer that the person colours, either can happen. If nobody knows what became of a change, the document
+    // holds all of it or nothing. Only if the answer says that it stayed in part it need not be there as a whole.
+    if (!all.some(({ answer }) => answer.code === "partly_saved")) {
       const possible = outcomes(before, all.filter(({ answer }) => answer.ok), [...open, ...(person ? [person] : [])], round);
       expect(possible.includes(look(after, round)), `round ${round}: no order of the calls leads to this\n${difference(possible[0], look(after, round))}\n${story()}`).toBe(true);
     }
