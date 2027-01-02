@@ -247,6 +247,11 @@ export function moveLayerPatches(doc: CanvasDoc, moves: readonly { readonly id: 
     return Object.keys(styles).length > 0 ? [{ op: "update_style", nodeId: id, styles }] : [];
   });
 }
+/** Whether a layer can be moved on this axis by changing its styles. A layer that stands where a transform puts it cannot, without a place in px. */
+export function canMove(doc: CanvasDoc, id: string, axis: Axis, options: GeometryOptions = {}): boolean {
+  const rect = layerRect(doc, id, options);
+  return rect !== null && isFree(doc, id) && shift(doc, id, axis, 1, rect, options) !== null;
+}
 /** The box that a layer on its own lines up with, or null when its place cannot be told. */
 export function areaAround(doc: CanvasDoc, id: string, options: GeometryOptions = {}): Rect | null {
   const holder = Object.hasOwn(doc.nodes, id) ? holderOf(doc, id) : null;
