@@ -98,6 +98,14 @@ describe("document files of the server", () => {
     twice.comments.push(twice.comments[0]);
     await writeFile(path, JSON.stringify(twice));
     await expect(openFileHost(path, false)).rejects.toThrow(/damaged: a comment/);
+    const odd = JSON.parse(exportCanvasFile(createDemoDoc()));
+    odd.frames[0].nodes.find((node: { text?: unknown }) => node.text).text = { words: "x" };
+    await writeFile(path, JSON.stringify(odd));
+    await expect(openFileHost(path, false)).rejects.toThrow(/its text is not readable/);
+    for (const comments of ["none", { a: 1 }]) {
+      await writeFile(path, JSON.stringify({ ...JSON.parse(exportCanvasFile(doc)), comments }));
+      await expect(openFileHost(path, false)).rejects.toThrow(/damaged: the comments/);
+    }
   });
 
   it("are never written in a way that could not be opened again", async () => {

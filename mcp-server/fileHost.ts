@@ -38,6 +38,7 @@ const sizeOf = (value: unknown) => (typeof value === "object" && value ? Object.
 function lostParts({ index, frames, comments, tokens = index?.tokens }: Parts, doc: CanvasDoc, dropped: readonly string[]): string[] {
   const pages = new Set(doc.pages.map((page) => page.id));
   // The app, too, leaves out a comment whose page is gone.
+  if (comments !== undefined && comments !== null && !Array.isArray(comments)) return ["the comments"];
   const told = ((comments ?? []) as { comment?: { id?: string; pageId?: string; messages?: unknown } }[]).filter((item) => typeof item?.comment?.pageId !== "string" || pages.has(item.comment.pageId));
   return [
     ...dropped.filter((line) => / without a valid place$|^stored layer/.test(line)),
