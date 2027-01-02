@@ -1,5 +1,5 @@
 import { nextFrameRevision } from "./frameRevision.ts";
-import { mergeRecord, parsePx, sanitizeStyles } from "./css.ts";
+import { mergeRecord, parsePx, sanitizeStyles, toKebab } from "./css.ts";
 import { containsComponent, detachInstance, insideMaster, instanceRoot, isTransition, localEdit, MAX_LAYERS, reconcileComponents, remapLinks } from "./components.ts";
 import { holdsContent, layersIn, matchLayers, pathOf, scopeOf } from "./find.ts";
 import { createId, isId } from "./ids.ts";
@@ -602,8 +602,13 @@ function resetOverrides(context: Context, op: LoosePatchOp, nodeId: string): voi
   const { nodes } = context.draft;
   const node = nodeAt(context, nodeId);
   if (!node.instanceOf && !node.sourceId) fail(context, "invalid_target", `"${node.name}" is not an instance and not a layer of one`);
-  const isMeant = (field: string) => !op.fields || op.fields.some((wanted) => field === wanted || field.startsWith(`${wanted}.`));
-  for (const id of node.instanceOf ? subtreeIds(nodes, node.id) : [node.id]) {
+  // A link and its transition are one change.
+  const wanted = op.fields?.flatMap((field) => (field === "linkToArtboardId" || field === "transition" ? ["linkToArtboardId", "transition"] : field.startsWith("styles.") ? [`styles.${toKebab(field.slice(7))}`] : [field]));
+  const isMeant = (field: string) => !wanted || wanted.some((name) => field === name || field.startsWith(`${name}.`));
+  const ids = node.instanceOf ? subtreeIds(nodes, node.id) : [node.id];
+  const own = ids.flatMap((id) => nodes[id]!.overrides ?? []);
+  if (op.fields && !own.some(isMeant)) fail(context, "invalid_op", `"${node.name}" has no change of its own in ${op.fields.slice(0, 5).join(", ")}`, { changed: [...new Set(own)].slice(0, 20) });
+  for (const id of ids) {
     const layer = nodes[id]!;
     if (layer.overrides?.some(isMeant)) nodes[id] = withOverrides(layer, layer.overrides.filter((field) => !isMeant(field)));
   }

@@ -176,7 +176,8 @@ export function applyTransparentIsolation(doc: CanvasDoc, rootEl: Element, frame
       const isAncestor = isInside(doc, targetId, layerId);
       if (el instanceof HTMLElement || el instanceof SVGElement) {
         if (inTarget) {
-          el.style.visibility = "visible";
+          // Layers inside follow it, unless the design hides them.
+          if (layerId === targetId && !el.style.visibility) el.style.visibility = "visible";
         } else if (isAncestor) {
           el.style.visibility = "hidden";
         } else {

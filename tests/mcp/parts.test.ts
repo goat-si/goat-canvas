@@ -38,6 +38,14 @@ describe("components", () => {
     expect(node(word).text).toBe("Everywhere");
     expect(await fail("reset_instance_overrides", { nodeId: chip })).toMatchObject({ code: "invalid_target" });
     expect(await fail("patch_layers", { ops: [{ op: "reset_overrides", nodeId: copy }] })).toMatchObject({ code: "invalid_args" });
+
+    // A field that changes nothing is a mistake, and names are taken in both spellings.
+    await call("patch_layers", { ops: [{ op: "update", nodeId: word, styles: { "font-weight": 700 }, linkToArtboardId: "demo-hero" }] });
+    for (const fields of [["color"], ["bogus"], ["text"]]) expect(await fail("reset_instance_overrides", { nodeId: copy, fields })).toMatchObject({ code: "invalid_op", details: { changed: ["linkToArtboardId", "styles.font-weight", "transition"] } });
+    await call("reset_instance_overrides", { nodeId: copy, fields: ["styles.fontWeight"] });
+    expect(node(word).overrides).toEqual(["linkToArtboardId", "transition"]);
+    await call("reset_instance_overrides", { nodeId: copy, fields: ["linkToArtboardId"] });
+    expect(node(word).overrides).toBeUndefined();
   });
 });
 
@@ -62,13 +70,32 @@ describe("arrange_layers", () => {
     expect([a, b, c].map((id) => host.getDoc().nodes[id]!.styles.left)).toEqual(["10px", "155px", "300px"]);
     expect(await fail("arrange_layers", { nodeIds: [a, text], mode: "align-left" })).toMatchObject({ code: "invalid_target", details: { nodeIds: [text] } });
   });
+
+  it("does not move layers by a guess where nothing is drawn", async () => {
+    const { host, call, fail } = await demo();
+    const layer = (id: string, styles: Record<string, unknown>, children: unknown[] = []) => ({ id, tag: "div", styles: { position: "absolute", ...styles }, children });
+    await call("patch_layers", { ops: [{ op: "insert", parentId: "page-1", node: { id: "stage", tag: "div", styles: { width: 400, height: 300 }, children: [
+      layer("px", { left: 10, top: 10, width: 40, height: 20 }), layer("half", { left: "50%", top: 10, width: 40, height: 20 }), layer("words", { left: 10, top: 90 }),
+      layer("outer", { left: 200, top: 100, width: 100, height: 100 }, [layer("inner", { left: 5, top: 5, width: 10, height: 10 })]), layer("turned", { left: 0, top: 200, width: 50, height: 50, rotate: "20deg" }, [layer("t1", { left: 0, top: 0, width: 5, height: 5 }), layer("t2", { left: 20, top: 9, width: 5, height: 5 })]),
+    ] } }] });
+    const before = host.getDoc();
+    for (const [nodeIds, lost] of [[["px", "half"], ["half"]], [["px", "words"], ["words"]], [["t1", "t2"], ["t1", "t2"]]]) for (const mode of ["align-left", "tidy"]) {
+      expect(await fail("arrange_layers", { nodeIds, mode })).toMatchObject({ code: "invalid_target", details: { nodeIds: lost } });
+    }
+    expect(host.getDoc()).toBe(before);
+    // What moves with its parent is not moved a second time.
+    await call("arrange_layers", { nodeIds: ["px", "outer", "inner"], mode: "tidy", gap: 30 });
+    expect(host.getDoc().nodes.inner!.styles).toMatchObject({ left: "5px", top: "5px" });
+    await call("arrange_layers", { nodeIds: ["px"], mode: "align-right" });
+    expect(host.getDoc().nodes.px!.styles.left).toBe("360px");
+  });
 });
 
 describe("exports for a conversation", () => {
   it("gives small vector drawings, prototypes and documents, and refuses large ones with their size", async () => {
     const { call, fail } = await demo();
     const svg = await call("read_asset", { id: "demo-mobile", format: "svg" });
-    expect(svg).toMatchObject({ mimeType: "image/svg+xml", chars: svg.content.length });
+    expect(svg).toMatchObject({ mimeType: "image/svg+xml", chars: svg.content.length, estimated: true });
     expect(svg.content).toMatch(/^<svg [^]*<\/svg>\s*$/);
     expect((await call("read_asset", { id: "page-1", format: "prototype-html" })).content).toMatch(/^<!doctype html>/);
     await call("patch_layers", { ops: [{ op: "delete", nodeIds: ["demo-hero", "demo-pricing"] }] });

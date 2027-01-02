@@ -56,9 +56,12 @@ export async function chromePicture(doc: CanvasDoc, request: PictureRequest): Pr
       const id = request.ids[i]!;
       const isBoard = id === boards[i]!.id;
       // Everything around the layer keeps its room and is not drawn.
-      const only = !clear ? "" : isBoard ? `<style>[data-node-id="${id}"]{background:transparent!important}</style>` : `<style>[data-node-id="${boards[i]!.id}"],[data-node-id="${boards[i]!.id}"] *{visibility:hidden}[data-node-id="${id}"],[data-node-id="${id}"] *{visibility:visible!important}</style>`;
+      // The rules hold only in this tile, because another one can show the same artboard. What the design itself hides stays hidden.
+      const at = (layer: string) => `#t${i} [data-node-id="${layer}"]`;
+      const only = !clear ? "" : isBoard ? `<style>${at(id)}{background:transparent!important}</style>`
+        : `<style>${at(boards[i]!.id)},${at(boards[i]!.id)} *:not(${at(id)},${at(id)} *){visibility:hidden!important}${at(id)}{visibility:visible}</style>`;
       const label = isSheet ? `<div class="l" style="left:${tile.x}px;top:${tile.y - LABEL}px;width:${tile.width}px">${i + 1}. ${escapeText(doc.nodes[request.ids[i]!]!.name)}</div>` : "";
-      return `${label}<div class="t" style="left:${tile.x}px;top:${tile.y}px;width:${tile.width}px;height:${tile.height}px"><div class="i" style="left:${-box.x * plan.scale}px;top:${-box.y * plan.scale}px;width:${boards[i]!.width}px;height:${boards[i]!.height}px;transform:scale(${plan.scale})">${only}${exportInlineHtml(doc, boards[i]!.id, { includeNodeIds: clear })}</div></div>`;
+      return `${label}<div class="t" id="t${i}" style="left:${tile.x}px;top:${tile.y}px;width:${tile.width}px;height:${tile.height}px"><div class="i" style="left:${-box.x * plan.scale}px;top:${-box.y * plan.scale}px;width:${boards[i]!.width}px;height:${boards[i]!.height}px;transform:scale(${plan.scale})">${only}${exportInlineHtml(doc, boards[i]!.id, { includeNodeIds: clear })}</div></div>`;
     });
     await writeFile(file, page(`body{background:${clear ? "transparent" : isSheet ? SHEET_BACKGROUND : "#ffffff"}}.t,.i,.l{position:absolute}.t{overflow:hidden;background:${clear ? "transparent" : "#ffffff"}}.i{transform-origin:0 0}.l{font:12px/${LABEL}px system-ui,sans-serif;color:#111827;white-space:nowrap;overflow:hidden}`, tiles.join("")));
     const picture = join(folder, "picture.png");
