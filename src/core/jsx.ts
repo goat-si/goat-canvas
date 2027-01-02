@@ -170,14 +170,27 @@ function beginning(source: string): number {
   }
 }
 
-/** Whether a comment, script or the like stays open at the end of written-out HTML. Then it would take in what follows its element. */
+/** Whether a tag, comment, script or the like stays open at the end of written-out HTML. Then it would take in what follows its element. */
 function reachesOut(html: string): boolean {
-  const OPENING = /<!--|<(script|style|textarea|title|xmp|iframe|noembed|noframes|plaintext)\b/gi;
+  const OPENING = /<!--|<\/?([a-z][a-z0-9]*)/gi;
   for (let match = OPENING.exec(html); match; match = OPENING.exec(html)) {
-    const close = match[1] ? new RegExp(`</${match[1]}\\s*>`, "gi") : /-->/g;
-    close.lastIndex = OPENING.lastIndex;
-    if (!close.test(html)) return true;
-    OPENING.lastIndex = close.lastIndex;
+    let end = OPENING.lastIndex;
+    if (match[1] === undefined) end = html.indexOf("-->", end) + 3;
+    else {
+      // To the end of the tag, over the texts of its attributes.
+      for (let quote = ""; end < html.length && (quote !== "" || html[end] !== ">"); end += 1) {
+        if (quote !== "") quote = html[end] === quote ? "" : quote;
+        else if (html[end] === '"' || html[end] === "'") quote = html[end]!;
+      }
+      end += 1;
+      if (/^(?:script|style|textarea|title|xmp|iframe|noembed|noframes|plaintext)$/i.test(match[1]) && html[match.index + 1] !== "/") {
+        const close = new RegExp(`</${match[1]}\\s*>`, "gi");
+        close.lastIndex = end;
+        end = close.test(html) ? close.lastIndex : html.length + 1;
+      }
+    }
+    if (end > html.length || end < match.index + 3) return true;
+    OPENING.lastIndex = end;
   }
   return false;
 }
@@ -190,11 +203,14 @@ const FILE = [
 /** How smaller pieces of code begin. The words of a page can begin like that, too. */
 const PIECE = [
   String.raw`(?:const|let|var)\s+(?:[\w$]+|[[{][^=\n]*[\]}])\s*(?::[^=\n]*)?=`, String.raw`return\b\s*\(?\s*(?:<|\/[/*])`, String.raw`return\b[^<>\n]*(?:&&|\|\||\?)\s*\(?\s*<`, String.raw`if\s*\(`,
-  String.raw`\(\s*<[A-Za-z>]`, String.raw`(?:\([^()\n]*\)|[\w$]+)\s*=>`, String.raw`[\w$.]+(?:\([^()\n]*\))?\.render\s*\(`,
+  String.raw`\(\s*<[A-Za-z>]`, String.raw`(?:\([^()\n]*\)|[\w$]+)\s*=>`, String.raw`[\w$.]+(?:\((?:[^()\n]|\([^()\n]*\))*\))?\.render\s*\(`,
 ].join("|");
 const [IS_FILE, IS_PIECE] = [new RegExp(`^(?:${FILE})`), new RegExp(`^(?:${PIECE})`)];
-/** How the next statement begins after one that ended with its line. */
-const STATEMENT = new RegExp(`^(?:${FILE}|${PIECE}|(?:if|for|while|switch)\\s*\\(|(?:return|throw|try|break|case|default)\\b|[\\w$.]+\\s*(?:\\(|=(?![=>])))`);
+/** How a statement begins that follows one in a smaller piece of code. Words that only go on must not look like one. */
+const STATEMENT = new RegExp(`^(?:${[
+  FILE, PIECE, String.raw`(?:for|while|switch)\s*\(`, String.raw`return\b\s*(?:;|$|[([{<"'\d!]|[\w$.]+\s*(?:;|\(|\n|$))`, String.raw`throw\s+new\b`, String.raw`try\s*\{`, String.raw`(?:break|continue)\s*;`, String.raw`(?:case\b[^\n]*|default\s*):`,
+  String.raw`[\w$]+(?:\.[\w$]+)*(?:\(|\s*=(?![=>]))`,
+].join("|")})`);
 /** Names of attributes that only JSX writes like that. */
 const JSX_NAMES = /<[A-Za-z][^<>]*\s(?:className|htmlFor|tabIndex|stroke(?:Width|Linecap|Linejoin|Dasharray|Opacity)|(?:fill|clip)Rule|fillOpacity)=/;
 
@@ -219,18 +235,22 @@ export function guessJsx(source: string): "certain" | "possible" | "none" {
 /** Calls that give back the element they are given, or that of the function they are given. */
 const KEEPERS = /^(?:memo|forwardRef|observer|render)$/;
 /** How a message shows the signs that decide about an element. */
-const DECIDERS: Readonly<Record<string, string>> = { "?": "... ? ... : ...", ":": "... ? ... : ...", "&": "... && ...", "|": "... || ...", ",": "[...]" };
+const DECIDERS: Readonly<Record<string, string>> = { "?": "... ? ... : ...", ":": "...: ...", "&": "... && ...", "|": "... || ...", ",": "[...]" };
 interface Place {
   readonly index: number;
   /** What hands the element on: nothing in the way, or the piece of code that decides about it. */
   readonly by: string | null;
+  /** Whether it stands in a call that passes it on. Then a comma may follow. */
+  readonly inCall: boolean;
 }
 /**
  * The next element in JavaScript from `from` on. It stands alone if it is returned, given a name, or given to a call that only
  * passes it on. In a list, in a condition or in any other call the program decides what becomes of it.
  */
 function nextElement(source: string, from: number): Place | null {
-  const open: { readonly by: string | null }[] = [];
+  const open: { readonly by: string | null; readonly isCall?: boolean }[] = [];
+  /** The types that are given to a call stand between its name and its bracket. */
+  let typed = { end: -1, name: "" };
   /** Whether the last sign was the end of an arrow, or an equals sign that gives a name. */
   let hands = false;
   let found: Place | null = null;
@@ -241,11 +261,17 @@ function nextElement(source: string, from: number): Place | null {
     if (char === "<" && !afterValue && /[A-Za-z>]/.test(source[i + 1] ?? "") && !/^<[A-Z]\w*\s*(?:,|extends\b)/.test(source.slice(i, i + 80))) {
       // What a function in a call gives back belongs to the call, whatever is around it.
       const by = open.findLast((item) => item.by !== null)?.by ?? inGroup;
-      found = { index: i, by: by === null ? null : DECIDERS[by] ?? by };
+      found = { index: i, by: by === null ? null : DECIDERS[by] ?? by, inCall: open.some((item) => item.isCall) };
       return true;
     }
+    if (char === "<" && afterValue) {
+      const types = /^<[^<>()=;]*(?:<[^<>()=;]*>[^<>()=;]*)*>(?=\()/.exec(source.slice(i, i + 200))?.[0];
+      if (types) typed = { end: i + types.length, name: before };
+    }
     hands = char === ">" ? source[i - 1] === "=" : char === "=" && !/[=!<>]/.test(source[i - 1] ?? "");
-    if (char === "(") open.push({ by: afterValue ? (KEEPERS.test(before) ? null : `${before}(...)`) : inGroup });
+    const callee = typed.end === i ? typed.name : afterValue ? before : null;
+    if (char === "(" && callee !== null) open.push(KEEPERS.test(callee) ? { by: null, isCall: true } : { by: `${/^[\w$]+$/.test(callee) ? callee : ""}(...)` });
+    else if (char === "(") open.push({ by: inGroup });
     else if (char === "[") open.push({ by: "[...]" });
     else if (char === "{") open.push({ by: null });
     else if (/[)\]}]/.test(char)) open.pop();
@@ -499,7 +525,12 @@ export function jsxToHtml(source: string): string {
   const rest = /^(?:\s|\)|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/.exec(source.slice(at))![0];
   const after = source.slice(at + rest.length, at + rest.length + 2000);
   if (/^(?:&&|\|\||[?:])/.test(after)) fail("the program decides what becomes of the element", "value", DECIDERS[after[0]!]!);
-  if (after !== "" && !/^[;},]/.test(after) && !(rest.includes("\n") && STATEMENT.test(after))) fail("the code does not go on after the element");
+  // In a file all of it is code. What only begins like code can be the words of a page, and none of them may get lost.
+  const isFile = IS_FILE.test(source.slice(beginning(source), beginning(source) + 2000));
+  const goesOn = (code: string): boolean => code === "" || code[0] === "}" || isFile || STATEMENT.test(code);
+  const isCode = after[0] === ";" ? goesOn(after.slice(1).replace(/^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)+/, "")) : after[0] === "," ? isFile || place.inCall
+    : after === "" || after[0] === "}" || (rest.includes("\n") && goesOn(after)) || (isFile && /^(?:as|satisfies)\b/.test(after));
+  if (!isCode) fail("the code does not go on after the element");
   const second = nextElement(source, end);
   if (second) {
     at = second.index;
