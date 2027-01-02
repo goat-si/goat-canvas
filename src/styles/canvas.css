@@ -84,6 +84,7 @@
 .tools, .selection-bar { max-width: calc(100% - 12px); }
 
 .selection-bar { position: absolute; left: 50%; bottom: 62px; z-index: 11; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 9px; background: var(--overlay); box-shadow: var(--shadow-pop); translate: -50% 0; }
+.workspace[data-layout="rail"] .selection-bar { bottom: 12px; }
 .selection-bar .button { margin-right: 2px; padding: 4px 9px; font-size: 12px; }
 .selection-bar-delete { margin-left: 12px; }
 .selection-bar-delete::before { content: ""; position: absolute; left: -6px; top: 6px; bottom: 6px; width: var(--hairline-width); background: var(--line-strong); pointer-events: none; }
