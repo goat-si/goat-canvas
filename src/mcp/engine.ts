@@ -392,10 +392,12 @@ function receipts(before: CanvasDoc, ops: readonly LoosePatchOp[], { doc, found 
     };
   };
   const isCopy = (op: number) => ops[op]?.op === "duplicate" || ops[op]?.op === "instantiate_component";
-  const wanted = copies.filter(({ op, ids }) => isCopy(op) && (ids.size <= SHORT_COPY || ops[op]?.copiedIds === true));
+  const wanted = copies.filter(({ op, ids }) => isCopy(op) && (ids.size <= SHORT_COPY || ops[op]?.copiedIds === true))
+    .map(({ op, ids }) => ({ op, ids: Object.fromEntries([...ids].filter(([, copy]) => doc.nodes[copy])) }));
   return {
     ...(found.length > 0 ? { found: found.slice(0, MANY).map(({ op, ids, similar }) => shown(op, ids, similar)), ...(found.length > MANY ? { foundTotal: found.length } : {}) } : {}),
-    ...(wanted.length > 0 ? { copiedIds: Object.assign({}, ...wanted.map(({ ids }) => Object.fromEntries(ids))) as Record<string, string> } : {}),
+    // One copy is a plain map. Several can have the same originals.
+    ...(wanted.length === 1 ? { copiedIds: wanted[0]!.ids } : wanted.length > 1 ? { copiedIds: wanted } : {}),
     ...(notes.length > 0 ? { notes: notes.slice(0, MANY) } : {}),
   };
 }
@@ -412,7 +414,7 @@ async function patch(host: McpHost, ops: readonly (LayerPatchOp | LoosePatchOp)[
     const { doc, created, changed, dropped, frames } = result;
     // The operands include deleted artboards and unchanged masters. Propagation can
     // also change an existing artboard that wasn't named anywhere in the request.
-    const indirect = frames.filter((id) => before.frames[id] && !direct.includes(id));
+    const indirect = [...frames, ...Object.keys(before.frames).filter((id) => !doc.frames[id])].filter((id) => before.frames[id] && !direct.includes(id));
     if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev);
     await host.commit(result, label);
     return {
@@ -528,7 +530,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       });
     }
     const head = { ...freshnessMeta(doc, pageId === "all" ? host.getPageId() : pageId), pages: describePages(doc, host.getPageId()) };
-    return listFrames(doc, head, pages.flatMap((page) => page.frameIds), (id) => describeFrame(doc, id), cursor, full === true);
+    return listFrames(doc, head, pages.flatMap((page) => page.frameIds), pages.length > 1, (id) => describeFrame(doc, id), cursor, full === true);
   },
   read_layers(host, { id, format, depth, styles, drawings, cursor, maxChars }) {
     const doc = host.getDoc();
@@ -775,7 +777,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       rev: Object.fromEntries(settled.frames.map((id) => [id, doc.frames[id]!.rev])),
       count: Object.keys(doc.tokens ?? {}).length,
       contentHash: { tokens: tokenContentHash(doc.tokens) },
-      ...(sizeOf(doc.tokens ?? {}) <= DEFAULT_CHARS / 2 ? { tokens: doc.tokens ?? {} } : {}),
+      ...(sizeOf(doc.tokens ?? {}) <= DEFAULT_CHARS / 2 ? { tokens: doc.tokens ?? {} } : { hint: "Too many tokens to repeat them here. Use list_tokens" }),
     };
   },
   read_styles(host, { ids, properties }) {
@@ -932,7 +934,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       requested.push({ family, available, source });
     }
 
-    return {
+    const answer = {
       runtimeFontsAvailable: hasDocumentFonts,
       loadedFamilies: [...loadedFonts].sort(),
       builtinStacks: BUILTIN_FONT_STACKS,
@@ -941,6 +943,12 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       ...(checkList.length > 0 ? { requested } : {}),
       missing,
     };
+    const families = answer.documentFamilies.map(({ family, count }) => ({ family, count }));
+    return firstThatFits([
+      () => answer,
+      () => ({ ...answer, documentFamilies: families, truncated: true, hint: "Without the IDs of the layers. Find them with find_layers and styleFilters" }),
+      () => ({ ...answer, loadedFamilies: answer.loadedFamilies.slice(0, 40), documentFamilies: families.slice(0, 20), truncated: true, hint: "Pass familyNames to check the ones you mean" }),
+    ]);
   },
   async patch_pages(host, { ops, expectedRev, label }) {
     validatePageOps(ops);
@@ -1063,7 +1071,10 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     };
   },
   async comments(host, { action = "list", commentId, id, body, author = "Agent", pageId, includeResolved = false }) {
-    if (action === "list") return { comments: visibleComments(host.getDoc(), pageId).filter((comment) => includeResolved || !comment.resolved).map(describeComment) };
+    if (action === "list") {
+      const all = visibleComments(host.getDoc(), pageId).filter((comment) => includeResolved || !comment.resolved).map(describeComment);
+      return asManyAsFit(all, (shown) => (shown.length === all.length ? { comments: shown } : { comments: shown, total: all.length, truncated: true, hint: "Pass pageId for the comments of one page, or resolve those that are done" }));
+    }
     if (action === "add" || action === "reply") {
       if (!String(body ?? "").trim()) throw new ToolError("invalid_args", "body is missing", { path: "comments.body", field: "body" });
     }

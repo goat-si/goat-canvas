@@ -67,7 +67,8 @@ describe("layers named by what they show", () => {
     expect(changed.toSorted()).toEqual(["a", "b"]);
     expect(Object.keys(apply(doc, [{ op: "delete", nodeIds: ["row", "a", "b"] }]).doc.nodes)).toEqual(["hero", "title", "side"]);
     expect(framesTouchedBy(doc, [{ op: "toggle", nodeIds: ["a", "side"], hidden: true }]).toSorted()).toEqual(["hero", "side"]);
-    expect(refusal(doc, [{ op: "toggle", nodeIds: ["a", "gone"], hidden: true }]).code).toBe("not_found");
+    for (const op of ["toggle", "replace"] as const) for (const nodeIds of [["a", "gone"], ["gone"]]) expect(refusal(doc, [{ op, nodeIds, hidden: true, node: { tag: "p" } }]).code).toBe("not_found");
+    expect(refusal(doc, [{ op: "replace", nodeId: "gone", node: { tag: "p" } }]).code).toBe("not_found");
     expect(refusal(doc, [{ op: "toggle", nodeIds: ["a"], find: "B", hidden: true }]).code).toBe("invalid_op");
   });
 
@@ -313,6 +314,83 @@ describe("what must not get lost or mixed up", () => {
     const { doc, dropped, created } = applyLayerPatches(sampleDoc(), [{ op: "insert", parentId: "side", node: { html: '<div><use-layer text="Hello"></use-layer></div>' } }]);
     expect(dropped.join()).toContain("turned into a box");
     expect(JSON.stringify(created.map((id) => doc.nodes[doc.nodes[id]!.children[0]!]))).not.toContain("Hello");
+  });
+});
+
+describe("what an independent review found", () => {
+  it("compares deep layers without growing with every level", () => {
+    const deep = `${"<div>".repeat(40)}<p>hi</p>${"</div>".repeat(40)}`;
+    const doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { html: `<div data-name="Tiny"><p>hi</p></div>${deep}` } }]).doc;
+    const tiny = doc.nodes.side!.children[0]!;
+    expect(apply(doc, [{ op: "update_style", find: { like: tiny }, all: true, styles: { color: "#ff0000" } }]).found![0]!.ids).toHaveLength(2);
+  });
+
+  it("goes on with the same layers when a row is taken out or the order changes", () => {
+    const nav = apply(sampleDoc(), [
+      { op: "insert", parentId: "side", node: { html: `<nav>${["Inbox", "Settings", "Debug", "Help"].map((name) => `<a>${name}</a>`).join("")}</nav>` }, as: "nav" },
+      { op: "set_link", find: { text: "Settings", in: "@nav" }, linkToArtboardId: "hero" }, { op: "toggle", find: { text: "Debug", in: "@nav" }, hidden: true },
+    ]);
+    const [id] = nav.created as [string];
+    const [inbox, settings, debug, help] = nav.doc.nodes[id]!.children as [string, string, string, string];
+    const after = (...names: string[]) => apply(nav.doc, [{ op: "replace", nodeId: id, node: { html: `<nav>${names.map((name) => `<a>${name}</a>`).join("")}</nav>` } }]).doc.nodes[id]!.children;
+    expect(after("Settings", "Debug", "Help")).toEqual([settings, debug, help]);
+    expect(after("Help", "Inbox", "Settings")).toEqual([help, inbox, settings]);
+    const [, added] = after("Inbox", "New", "Settings", "Debug", "Help");
+    expect([inbox, settings, debug, help]).not.toContain(added);
+  });
+
+  it("does the same to every copy, and moves a list in its order", () => {
+    const { doc, created } = apply(sampleDoc(), [{ op: "duplicate", nodeIds: ["a", "b"], name: "Copy", text: "New", styles: { opacity: 0.5 } }]);
+    expect(created.map((id) => doc.nodes[id])).toMatchObject([{ name: "Copy", text: "New", styles: { opacity: "0.5" } }, { name: "Copy", text: "New", styles: { opacity: "0.5" } }]);
+    const list = apply(doc, [{ op: "move", nodeIds: [...created, "title"], parentId: "row", index: 0 }]).doc;
+    expect(list.nodes.row!.children.slice(0, 3)).toEqual([...created, "title"]);
+  });
+
+  it("can make all drawings like one of them, and move a reference while it replaces", () => {
+    const icons = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { html: `<div data-name="One">${ICON}</div><div data-name="Two"><p>x</p></div>${ICON.replace("8px", "9px")}` } }]).doc;
+    const [one, two, third] = icons.nodes.side!.children as [string, string, string];
+    const source = icons.nodes[one]!.children[0]!;
+    const all = apply(icons, [{ op: "replace", nodeIds: [source, third, "a"], node: { html: `<use-layer id="${source}"/>` } }]).doc;
+    expect(all.nodes[one]!.children).toEqual([source]);
+    expect(html(all, all.nodes.side!.children[2]!)).toBe(html(all, source));
+    expect(html(all, all.nodes.row!.children[0]!)).toBe(html(all, source));
+    const brief = exportBriefHtml(apply(icons, [{ op: "insert", parentId: "side", node: { id: "box", tag: "div" } }, { op: "move", nodeIds: [one, two], parentId: "box" }]).doc, "box");
+    const boxed = apply(icons, [{ op: "insert", parentId: "side", node: { id: "box", tag: "div" } }, { op: "move", nodeIds: [one, two], parentId: "box" }]).doc;
+    const drawing = `<use-layer id="${icons.nodes[source]!.children[0]!}"/>`;
+    const other = brief.replace(drawing, "").replace("<p>x</p>", drawing);
+    const swapped = apply(boxed, [{ op: "replace", nodeId: "box", node: { html: other } }]).doc;
+    expect(swapped.nodes[source]!.children).toEqual([]);
+    expect(swapped.nodes[two]!.children.map((id) => [swapped.nodes[id]!.tag, swapped.nodes[id]!.children.length])).toEqual([["svg", 2]]);
+  });
+
+  it("keeps line breaks, blanks and given names on the way out and back", () => {
+    const doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { id: "box", tag: "div", children: [
+      { tag: "p", name: "Address", text: "Street 1\nBerlin  \"Mitte\" <b>", styles: { "white-space": "pre-line" } }, { tag: "p", name: "Total", text: "Total: $40" }, { tag: "p", text: "Plain & simple" }, { tag: "span", text: " blank " },
+    ] } }]).doc;
+    expect(apply(doc, [{ op: "replace", nodeId: "box", node: { html: exportBriefHtml(doc, "box") } }]).doc.nodes).toEqual(doc.nodes);
+  });
+
+  it("leaves the state and the link with the place, also for another tag", () => {
+    const doc = apply(sampleDoc(), [{ op: "toggle", nodeId: "a", hidden: true, locked: true }, { op: "set_link", nodeId: "a", linkToArtboardId: "side", transition: "fade" }]).doc;
+    const { doc: next, created } = apply(doc, [{ op: "replace", nodeId: "a", node: { html: "<a>Go</a>" } }]);
+    expect(next.nodes[created[0]!]).toMatchObject({ tag: "a", hidden: true, locked: true, linkToArtboardId: "side", transition: "fade" });
+  });
+
+  it("refuses an ID that is given twice, and a list that is replaced in itself", () => {
+    expect(refusal(sampleDoc(), [{ op: "insert", parentId: "side", node: { tag: "div", children: [{ id: "dup", tag: "p" }, { id: "dup", tag: "p" }] } }]).code).toBe("id_in_use");
+    const card = '<section data-name="Card"><p>Outer</p><section data-name="Card"><p>Inner</p></section></section>';
+    const doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { html: card } }]).doc;
+    const { doc: next } = apply(doc, [{ op: "replace", find: { name: "Card" }, all: true, node: { html: "<section><h2>Head</h2></section>" } }]);
+    expect(next.nodes.side!.children).toHaveLength(1);
+    expect(next.nodes[next.nodes.side!.children[0]!]!.children.map((id) => next.nodes[id]!.tag)).toEqual(["h2"]);
+  });
+
+  it("limits the copies and changes of one batch", () => {
+    const doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { id: "z", tag: "div", children: [{ tag: "p" }] } }]).doc;
+    const double = Array.from({ length: 20 }, (): LoosePatchOp[] => [{ op: "duplicate", nodeId: "z", as: "b" }, { op: "move", nodeId: "@b", parentId: "z" }]).flat();
+    expect(refusal(doc, double).message).toContain("at most 100000 layers");
+    expect(refusal(doc, [{ op: "insert", parentId: "side", node: { html: `<div><use-layer id="row">${'<set name="A">x</set>'.repeat(1500)}</use-layer></div>` } }]).message).toContain("at most 1000 layers");
+    for (const set of ["x", [1], [{}]]) expect(refusal(doc, [{ op: "insert", parentId: "side", node: { tag: "div", children: [{ use: "Row", set } as never] } }]).code).toBe("invalid_op");
   });
 });
 

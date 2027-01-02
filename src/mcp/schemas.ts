@@ -55,7 +55,7 @@ const recordMap = (valueSchema: Schema, description: string): Schema => ({
 const target = text("Artboard or layer ID");
 
 const expectedRev: Schema = {
-  description: "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing",
+  description: "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing",
 };
 const expectedTokenHash: Schema = text("Optional contentHash.tokens from list_tokens or list_frames for optimistic concurrency control");
 const index: Schema = { type: "integer", description: "Place among the parent's children, counted without the moved layer" };

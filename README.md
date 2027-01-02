@@ -3,7 +3,7 @@
 Clean-room MIT HTML/CSS visual UI design canvas — runs standalone in any modern browser or inside **GOAT** (`minGoatVersion: 0.1.5`) as a Level 1 sandboxed app with optimistic revision sync, composer chips, and Everywhere ACP/MCP tools.
 
 - **Real HTML & CSS artboards.** Every artboard renders inside its own Shadow DOM root and exports cleanly to React + Tailwind or inline-CSS HTML.
-- **People and agents edit together.** 18 typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, draw, export code, and comment live with visual pulse feedback. Reads answer in at most 4,000 characters unless asked for more.
+- **People and agents edit together.** 18 typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, draw, export code, and comment live with visual pulse feedback. Reads that name no size answer in at most 4,000 characters. Only code exports are always whole.
 - **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create) with `keepConflict: true` preserves competing HTTP 409 writes under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
 - **Zero network, single-file bundle.** `vite build` inlines all JS/CSS into a single `dist/index.html` (< 2 MiB, well under GOAT's 32 MiB cap) that runs under strict CSP (`default-src 'none'`).
 

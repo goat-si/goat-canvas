@@ -99,6 +99,7 @@ export function pictureKeys(doc: CanvasDoc, { ids, ...rest }: PictureRequest): s
     const frameId = rootIdOf(doc, id)!;
     const { width, height } = doc.frames[frameId]!;
     if (!boards.has(frameId)) boards.set(frameId, hash(exportInlineHtml(doc, frameId)));
-    return hash(JSON.stringify([PAINTER, boards.get(frameId), width, height, id, rest]));
+    // On a sheet everything is smaller the more there is on it.
+    return hash(JSON.stringify([PAINTER, boards.get(frameId), width, height, id, rest, ids.length]));
   });
 }

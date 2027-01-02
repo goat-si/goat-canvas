@@ -28,10 +28,11 @@ function closest(layers: readonly LayerNode[], wanted: string, whole: boolean, f
 /** Attributes that only say how large or in which color something is, or how it is called. */
 const LOOKS = new Set("id class title role alt width height fill stroke stroke-width stroke-linecap stroke-linejoin stroke-opacity fill-opacity opacity color".split(" "));
 /** What a layer holds, without its own size, colors and name, so that one drawing is the same everywhere. */
-function content(doc: CanvasDoc, node: LayerNode, isTop = true): string {
+const content = (doc: CanvasDoc, node: LayerNode): string => JSON.stringify(partsOf(doc, node, true));
+function partsOf(doc: CanvasDoc, node: LayerNode, isTop: boolean): unknown {
   const attrs = isTop ? Object.entries(node.attrs).filter(([name]) => !LOOKS.has(name) && !name.startsWith("aria-")) : Object.entries(node.attrs);
   const own = isTop ? [node.tag, attrs, node.text] : [node.tag, attrs, node.styles, node.text, node.hidden];
-  return JSON.stringify([own, node.children.map((id) => content(doc, doc.nodes[id]!, false))]);
+  return [own, node.children.map((id) => partsOf(doc, doc.nodes[id]!, false))];
 }
 /** Whether a layer holds anything that others can hold too. Two empty boxes are not alike, they are only both empty. */
 export const holdsContent = (node: LayerNode): boolean => node.children.length > 0 || Boolean(node.text?.trim()) || ["src", "d", "points"].some((name) => node.attrs[name]);

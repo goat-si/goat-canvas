@@ -1,4 +1,5 @@
 import { markOf } from "./find.ts";
+import { nameFromText } from "./sanitizer.ts";
 import type { CanvasDoc, LayerNode } from "./types.ts";
 
 export interface OutlineOptions {
@@ -37,6 +38,17 @@ export function weigh(json: string): number {
   return Math.max(json.length, Math.ceil((encoder.encode(json).length * 4) / 7));
 }
 
+/** The largest number up to `limit` that passes. Each smaller one passes too. */
+function most(limit: number, passes: (count: number) => boolean): number {
+  let [good, bad] = [0, limit + 1];
+  while (bad - good > 1) {
+    const middle = Math.floor((good + bad) / 2);
+    if (passes(middle)) good = middle;
+    else bad = middle;
+  }
+  return good;
+}
+
 interface Row {
   readonly id: string;
   readonly head: string;
@@ -69,12 +81,12 @@ function preview(doc: CanvasDoc, node: LayerNode, limit: number): string {
  */
 function toRow(doc: CanvasDoc, node: LayerNode, level: number, folded: number, styles: boolean, previews: number): Row {
   const text = node.text?.trim() ? node.text : undefined;
-  const isEcho = text !== undefined && text.replace(/\s+/g, " ").trim().startsWith(node.name);
+  const isEcho = text !== undefined && nameFromText(text) === node.name;
   const frame = doc.frames[node.id];
   const first = folded > 0 ? preview(doc, node, previews) : "";
   const flags = [
     node.tag === "svg" && node.name === "Drawing" && node.children.length > 0 ? `@${markOf(doc, node)}` : "",
-    folded > 0 ? `+${folded}` : "", node.component ? "!component" : "", node.instanceOf ? `!instance:${node.instanceOf}` : "", node.hidden ? "!hidden" : "", node.locked ? "!locked" : "",
+    folded > 0 ? `+${folded}` : "", node.component ? "!component" : "", node.instanceOf ? `!instance:${node.instanceOf}` : "", node.linkToArtboardId ? `!opens:${node.linkToArtboardId}` : "", node.hidden ? "!hidden" : "", node.locked ? "!locked" : "",
   ].join("");
   return {
     id: node.id,
@@ -142,11 +154,12 @@ export function outline(doc: CanvasDoc, roots: readonly string[], options: Outli
         return fits(list((id) => open.has(id)));
       })!;
       // Several artboards are all shown to the same depth. Inside one, the room that is left goes to what still fits.
-      if (roots.length === 1) for (const id of next) {
-        open.add(id);
-        if (!fits(list((item) => open.has(item)))) open.delete(id);
-      }
-      return finish(list((id) => open.has(id)));
+      if (roots.length > 1) return finish(list((id) => open.has(id)));
+      const upTo = (count: number) => {
+        const some = new Set([...open, ...next.slice(0, count)]);
+        return list((id) => some.has(id));
+      };
+      return finish(upTo(most(next.length, (count) => fits(upTo(count)))));
     }
     depth = fits(list(() => false)) ? 1 : 0;
   }
@@ -155,12 +168,7 @@ export function outline(doc: CanvasDoc, roots: readonly string[], options: Outli
   const start = from === undefined ? 0 : rows.findIndex((row) => row.id === from);
   if (start < 0) return { text: "", shown: 0, total };
   // At least one line, so that going on always gets further.
-  let [end, tooMany] = [start + 1, rows.length + 1];
-  while (tooMany - end > 1) {
-    const middle = Math.floor((end + tooMany) / 2);
-    if (fits(rows.slice(start, middle))) end = middle;
-    else tooMany = middle;
-  }
+  const end = start + Math.max(1, most(rows.length - start, (count) => fits(rows.slice(start, start + count))));
   return { ...finish(rows.slice(start, end)), ...(end < rows.length ? { nextCursor: `${depth}:${rows[end]!.id}` } : {}) };
 
   function finish(shownRows: readonly Row[]): Outline {

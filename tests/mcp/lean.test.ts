@@ -128,6 +128,16 @@ describe("edits without a read before them", () => {
     expect((await call("patch_layers", { ops, expectedRev: all(1) })).rev).toEqual(all(2));
   });
 
+  it("asks for the revision of an artboard that a name in the batch deletes", async () => {
+    const { host, call, fail, screens: [a, b] } = await inbox();
+    await call("patch_layers", { ops: [{ op: "rename", nodeId: a, name: "Login" }, { op: "rename", nodeId: b, name: "Login" }] });
+    const ops = [{ op: "rename", nodeId: a, name: "Login v2" }, { op: "delete", find: { name: "Login", nth: 2 } }];
+    const before = host.getDoc();
+    expect(await fail("patch_layers", { ops, expectedRev: { [a!]: 2 } })).toMatchObject({ code: "invalid_args", details: { missing: [b] } });
+    expect(host.getDoc()).toBe(before);
+    expect((await call("patch_layers", { ops, expectedRev: { [a!]: 2, [b!]: 2 } })).found[0]).toMatchObject({ id: b, name: "Login", removed: true });
+  });
+
   it("answers a large copy in few words, and with all IDs if asked", async () => {
     const { call, host, screens: [id] } = await inbox();
     const copy = await call("patch_layers", { ops: [{ op: "duplicate", nodeId: id }] });
@@ -138,6 +148,9 @@ describe("edits without a read before them", () => {
     expect(copiedIds[id!]).toBe(created[0]);
     expect(Object.keys(copiedIds)).toHaveLength(278);
     for (const [old, now] of Object.entries(copiedIds) as [string, string][]) expect(host.getDoc().nodes[now]!.tag).toBe(host.getDoc().nodes[old]!.tag);
+    const twice = await call("patch_layers", { ops: [1, 2].map((i) => ({ op: "duplicate", find: { name: "Composer bar", in: "Inbox" }, as: `c${i}`, name: `Copy ${i}` })).concat({ op: "delete", find: { name: "Send", in: "@c1" } } as never) });
+    expect(twice.copiedIds.map((copy: { op: number }) => copy.op)).toEqual([0, 1]);
+    for (const { ids } of twice.copiedIds) for (const now of Object.values(ids) as string[]) expect(host.getDoc().nodes[now]).toBeDefined();
     const title = (await call("find_layers", { query: "Row 1", frameId: id, limit: 1 })).layers[0].id;
     expect(Object.keys((await call("patch_layers", { ops: [{ op: "duplicate", nodeId: title }] })).copiedIds)).toContain(title);
   });
@@ -173,6 +186,9 @@ describe("pictures that cost less", () => {
     const again = await call("screenshot", { id: "page-1", maxWidth: 1000, unless: sheet.key });
     expect(again).toMatchObject({ ids: [screens[3]], unchangedIds: screens.filter((_, i) => i !== 3) });
     expect(asked).toHaveLength(4);
+    // On a sheet it was too small to know what it looks like.
+    expect(await call("screenshot", { id: screens[2], unless: sheet.key })).not.toHaveProperty("unchanged");
+    expect(asked).toHaveLength(5);
     for (const args of [{}, { id: screens[0], ids: screens }, { ids: screens, region: { x: 0, y: 0, width: 9, height: 9 } }, { id: screens[0], scale: 4 }]) expect(await fail("screenshot", args)).toMatchObject({ code: "invalid_args" });
     expect(await fail("screenshot", { ids: ["gone"] })).toMatchObject({ code: "not_found" });
   });

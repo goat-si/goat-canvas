@@ -75,7 +75,7 @@ With changes inside the copy, by name, text or the ID in the original:
 
 ## Change one drawing everywhere
 \`{"op":"replace","find":{"like":"<ID of one of them>"},"all":true,"node":{"html":"<svg ...>...</svg>"}}\`
-\`like\` finds the same drawing in any size or color. Outlines mark drawings without a name, such as \`svg@e8b8\`: the same mark is the same drawing. A replaced layer keeps its ID and place.
+\`like\` finds the same drawing in any size or color. Outlines mark drawings without a name, such as \`svg@e8b8\`: the same mark is the same drawing. A replaced layer keeps its place, link and state, and its ID if the tag is the same.
 
 ## Rewrite a part
 \`read_layers({ id, format: "brief" })\` gives short HTML in which drawings and components are references. Change it and send it back with replace. Leave the references in their parent.
