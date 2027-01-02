@@ -1,5 +1,6 @@
 import { MAX_TEXT } from "../core/sanitizer.ts";
 import type { CanvasDoc, LayerNode } from "../core/types.ts";
+import type { Replaced } from "../core/history.ts";
 import { isSameEdit } from "../core/versions.ts";
 import type { Editor } from "../state/editor.ts";
 import { LEAVING_MS } from "../storage/sync.ts";
@@ -73,6 +74,15 @@ export class OpenText {
     if (keep) this.put(text, {});
     else this.takeBack();
     this.editor.noteTyping();
+  }
+
+  /** A save has put stored words on top of what others had set meanwhile. Escape leads back to that from here on. */
+  rebase(replaced: Replaced): void {
+    for (const { theirs, fields } of replaced) {
+      if (theirs.id !== this.id) continue;
+      if (this.hasStored && fields.includes("text")) this.first = theirs;
+      if (this.named && fields.includes("name")) this.named = { ...this.named, from: theirs };
+    }
   }
 
   /** Gives back the text and the name from before, if words were stored meanwhile. The notes tell whether someone has written one of them since, also if it is the same. */

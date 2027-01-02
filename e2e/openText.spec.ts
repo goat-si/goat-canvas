@@ -272,3 +272,28 @@ test("nothing is called saved while words fit neither into the document nor into
   await page.waitForTimeout(2000);
   expect(await status(page).textContent()).toBe("Text not saved.");
 });
+
+for (const what of ["layer", "group"]) {
+  test(`Hangul in composition on the canvas goes on when another window makes the ${what} invisible, and the words are stored`, async ({ page, context }) => {
+    await open(page);
+    const other = await context.newPage();
+    await open(other);
+    const { id } = await find(page, "Release notes, drafted");
+    const target = await PLACES.canvas!(page, id);
+    const nodeId = what === "layer" ? id : (await target.evaluate((element) => element.parentElement!.getAttribute("data-layer-id")))!;
+    await page.keyboard.press("ControlOrMeta+a");
+    const input = await context.newCDPSession(page);
+    await input.send("Input.imeSetComposition", { text: "한글", selectionStart: 2, selectionEnd: 2 });
+    await tool(other, "patch_layers", { ops: [{ op: "update_style", nodeId, styles: { visibility: "hidden" } }] });
+    await page.waitForTimeout(1500);
+    await expect(target, "the editor stays open").toBeFocused();
+    await expect(target).toHaveText("한글");
+    await expect(status(page)).toHaveText("Unsaved changes");
+    await input.send("Input.insertText", { text: "한글" });
+    await page.keyboard.press("Enter");
+    await expect(status(page)).toHaveText("Saved");
+    await expect.poll(() => textOf(other, id)).toBe("한글");
+    await expect(target, "the other window's change comes after that").toHaveCSS("visibility", "hidden");
+    await expect(page.getByTestId("conflict")).toHaveCount(0);
+  });
+}

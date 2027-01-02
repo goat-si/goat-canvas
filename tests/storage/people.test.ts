@@ -35,16 +35,125 @@ describe("what a person has done while someone else worked in the same artboard 
     expect(places).toContainEqual([1234, 77]);
   });
 
-  it("the deletion of a layer in a former instance that went to another artboard", async () => {
+  it.each([["the other one", true], ["whoever has moved it", false]])("the deletion of a layer in a former instance that went to another artboard, if %s saves first", async (_who, isOtherFirst) => {
     const { cells, mine, other } = await two(busyDoc);
     const { id } = Object.values(mine.editor.state.doc.nodes).find(({ instanceOf, parentId }) => instanceOf === "card" && parentId === "hero")!;
     const label = Object.values(mine.editor.state.doc.nodes).find(({ sourceId, parentId }) => sourceId === "label" && parentId === id)!.id;
     other.editor.edit([text("title", "Theirs")], "Theirs");
     mine.editor.edit([{ op: "detach_instance", nodeId: id }, { op: "move", nodeId: id, parentId: "third" }, { op: "delete", nodeId: label }], "Mine");
+    await settle(...(isOtherFirst ? [other, mine] : [mine, other]));
+    const fresh = await openPage(cells, "fresh");
+    const shown = [Object.keys(fresh.editor.state.doc.nodes), ...copiesIn(cells).map((key) => stored(cells, key).nodes.map((node: { id: string }) => node.id) as string[])];
+    expect(shown.some((layers) => layers.includes(id) && !layers.includes(label)), "the document or a copy shows the card without it").toBe(true);
+  });
+
+  it("the deletion of a layer in a group that is on its way to another artboard, if someone else has saved the old one first", async () => {
+    const { cells, mine, other } = await two(busyDoc);
+    other.editor.edit([text("title", "Theirs")], "Theirs");
+    mine.editor.edit([{ op: "move", nodeId: "row", parentId: "side" }], "Move");
+    mine.editor.edit([{ op: "delete", nodeId: "c" }], "Delete");
     await settle(other, mine);
     const fresh = await openPage(cells, "fresh");
-    const copies = copiesIn(cells).map((key) => stored(cells, key).nodes.map((node: { id: string }) => node.id) as string[]);
-    expect(!fresh.editor.state.doc.nodes[label] || copies.some((layers) => !layers.includes(label)), "the layer is gone, or a copy is without it").toBe(true);
+    const shown = [Object.keys(fresh.editor.state.doc.nodes), ...copiesIn(cells).map((key) => stored(cells, key).nodes.map((node: { id: string }) => node.id) as string[])];
+    expect(shown.some((layers) => layers.includes("row") && !layers.includes("c")), "the document or a copy shows the group without it").toBe(true);
+  });
+
+  it("the deletion of a layer in a group that is on its way to another artboard, after a conflict about the old one is settled", async () => {
+    let isFull = true;
+    const { cells, mine, other } = await two(busyDoc, (storage) => ({
+      ...storage, set: (key, value, options) => (isFull && key === "canvas/frame/side" ? Promise.reject(new Error("quota_exceeded")) : storage.set(key, value, options)),
+    }));
+    other.editor.edit([text("title", "Theirs")], "Theirs");
+    mine.editor.edit([{ op: "move", nodeId: "row", parentId: "side" }], "Move");
+    await settle(other, mine);
+    // The old artboard is as it is stored now, and the new one waits.
+    mine.editor.edit([{ op: "delete", nodeId: "c" }], "Delete");
+    other.editor.edit([text("title", "Theirs again")], "Theirs");
+    await settle(other, mine);
+    isFull = false;
+    await settle(mine);
+    await vi.advanceTimersByTimeAsync(20_000);
+    const fresh = await openPage(cells, "fresh");
+    const shown = [Object.keys(fresh.editor.state.doc.nodes), ...copiesIn(cells).map((key) => stored(cells, key).nodes.map((node: { id: string }) => node.id) as string[])];
+    expect(shown.some((layers) => layers.includes("row") && !layers.includes("c")), "the document or a copy shows the group without it").toBe(true);
+    expect(mine.editor.state.status).toEqual({ state: "saved" });
+  });
+
+  it("the place of a layer that two people have moved at the same moment, although it is deleted at the other place before both have heard of it", async () => {
+    const cells = new MemoryCells();
+    const late = (ms: number) => (storage: CanvasStorage): CanvasStorage => ({ ...storage, onChange: (callback) => storage.onChange((event) => void setTimeout(() => callback(event), ms)) });
+    const [first, second, third] = [await openPage(cells, "first", late(5000), busyDoc), await openPage(cells, "second", late(1000)), await openPage(cells, "third")];
+    first.editor.edit([{ op: "move", nodeId: "note", parentId: "side" }], "First");
+    second.editor.edit([{ op: "move", nodeId: "note", parentId: "row" }], "Second");
+    await finish(first.sync.flush());
+    await finish(second.sync.flush());
+    await vi.advanceTimersByTimeAsync(100);
+    expect(third.editor.state.doc.nodes.note!.parentId).toBe("row");
+    third.editor.edit([{ op: "delete", nodeId: "row" }], "Third");
+    await finish(third.sync.flush());
+    await vi.advanceTimersByTimeAsync(20_000);
+    const places = copiesIn(cells).map((key) => stored(cells, key).nodes.find((node: { id: string }) => node.id === "note")?.parentId);
+    expect(places).toContain("side");
+  });
+
+  it.each([["has not stored that yet", false], ["has stored that already", true]])("the place that a person has given a layer in its list, if someone else takes it to another artboard at the same moment, and the person %s", async (_when, isStored) => {
+    const late = (storage: CanvasStorage): CanvasStorage => ({ ...storage, onChange: (callback) => storage.onChange((event) => void setTimeout(() => callback(event), 1000)) });
+    const cells = new MemoryCells();
+    const [other, mine] = [await openPage(cells, "other", isStored ? late : undefined, busyDoc), await openPage(cells, "mine")];
+    const reorder = () => mine.editor.edit([{ op: "move", nodeId: "a", parentId: "row", index: 3 }], "Mine");
+    if (isStored) {
+      other.editor.edit([{ op: "move", nodeId: "a", parentId: "side" }], "Theirs");
+      reorder();
+      await settle(mine, other);
+    } else {
+      // The new artboard is heard of first.
+      const send = other.storage.set;
+      other.storage.set = async (key, ...rest) => {
+        const reply = await send(key, ...rest);
+        if (key === "canvas/frame/side") {
+          reorder();
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        return reply;
+      };
+      other.editor.edit([{ op: "move", nodeId: "a", parentId: "side" }], "Theirs");
+      await settle(other, mine);
+    }
+    await vi.advanceTimersByTimeAsync(10_000);
+    const fresh = await openPage(cells, "fresh");
+    expect(fresh.editor.state.doc.nodes.a!.parentId).toBe("side");
+    const lists = copiesIn(cells).map((key) => stored(cells, key).nodes.find((node: { id: string }) => node.id === "row")?.children);
+    expect(lists).toContainEqual(["b", "c", "d", "a"]);
+  });
+
+  it("the place of a layer that was taken out of a group right before someone moved that group, although a third window hears of the group first", async () => {
+    let isLate = false;
+    const { cells, mine, other } = await two(busyDoc, (storage) => ({
+      ...storage, onChange: (callback) => storage.onChange((event) => void (isLate && event.key === "canvas/frame/hero" ? setTimeout(() => callback(event), 5000) : callback(event))),
+    }));
+    // Of two places with the same count, the artboard with the smaller ID shows the layer.
+    await finish(other.byHand([{ op: "insert", parentId: "page-1", node: { id: "first", tag: "div" } }]));
+    await vi.advanceTimersByTimeAsync(2000);
+    isLate = true;
+    other.editor.edit([{ op: "move", nodeId: "c", parentId: "inner" }], "Theirs");
+    await finish(other.sync.flush());
+    other.editor.edit([{ op: "move", nodeId: "row", parentId: "first" }], "Theirs");
+    // With an unsaved edit here, this window takes the group over as it knows it, with the layer still in it.
+    mine.editor.edit([style("title", { color: "#ff0000" })], "Mine");
+    await finish(other.sync.flush());
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle(mine);
+    const fresh = await openPage(cells, "fresh");
+    expect([fresh, mine, other].map(({ editor }) => editor.state.doc.nodes.c!.parentId)).toEqual(["inner", "inner", "inner"]);
+  });
+
+  it("the same picture in every window when a layer becomes a component while someone moves it into another one", async () => {
+    const { cells, mine, other } = await two(busyDoc);
+    mine.editor.edit([{ op: "create_component", nodeId: "box" }], "Mine");
+    other.editor.edit([{ op: "move", nodeId: "box", parentId: "card" }], "Theirs");
+    await settle(other, mine);
+    const fresh = await openPage(cells, "fresh");
+    expect([fresh, mine, other].map(({ editor }) => [editor.state.doc.nodes.box!.parentId, editor.state.doc.nodes.box!.component])).toEqual(Array(3).fill(["card", undefined]));
   });
 
   it("the place of a layer that someone else has moved as well, if that is heard of too late", async () => {
@@ -139,6 +248,66 @@ describe("words that were stored while the page was hidden, and joined with some
     await settle(mine);
     expect(layersIn(cells).get("title").text).toBe("Draft and more");
     expect(copiesIn(cells)).toEqual([]);
+  });
+
+  it.each(["Escape", "typing back"])("lead back to the text of an agent that was stored just before them with %s", async (how) => {
+    const slow = (storage: CanvasStorage): CanvasStorage => ({
+      ...storage, set: async (key, value, options) => {
+        if (key === "canvas/frame/hero") await new Promise((resolve) => setTimeout(resolve, 40));
+        return storage.set(key, value, options);
+      },
+    });
+    const { cells, mine, other } = await two(undefined, slow);
+    const open = typeInto(mine, "title");
+    open.write("Draft");
+    open.hide();
+    const saving = mine.sync.flush();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await finish(other.patch([text("title", "Agent")]))).toMatchObject({ ok: true });
+    await finish(saving);
+    await settle(mine);
+    expect(layersIn(cells).get("title").text).toBe("Draft");
+    if (how === "Escape") open.escape();
+    else {
+      open.write("Hello");
+      open.finish();
+    }
+    await settle(mine);
+    expect([layersIn(cells).get("title").text, copiesIn(cells)]).toEqual(["Agent", []]);
+    mine.editor.undo();
+    await settle(mine);
+    expect(layersIn(cells).get("title").text, "the draft is one step back").toBe("Draft");
+  });
+});
+
+describe("finished words in a layer whose name follows its text", () => {
+  it.each<[string, LayerPatchOp, string, string]>([
+    ["a style elsewhere", style("title", { color: "#ff0000" }), "Written", "Plain"],
+    ["the same text", text("p", "Agent"), "Written", "Agent"],
+    ["the name", { op: "rename", nodeId: "p", name: "Intro" }, "Intro", "Plain"],
+  ])("go on top of what an agent stores before they are saved, if that is %s", async (_what, op, name, before) => {
+    const { cells, mine, other } = await two();
+    await finish(other.byHand([{ op: "insert", parentId: "hero", node: { id: "p", tag: "p", text: "Plain" } }]));
+    await vi.advanceTimersByTimeAsync(2000);
+    const open = typeInto(mine, "p");
+    open.write("Written");
+    open.finish();
+    expect(await finish(other.patch([op]))).toMatchObject({ ok: true });
+    await settle(mine);
+    expect([layersIn(cells).get("p").text, layersIn(cells).get("p").name, copiesIn(cells)]).toEqual(["Written", name, []]);
+    mine.editor.undo();
+    await settle(mine);
+    expect([layersIn(cells).get("p").text, layersIn(cells).get("p").name]).toEqual([before, name === "Intro" ? "Intro" : before]);
+  });
+
+  it("make a copy if another person has finished other words there first", async () => {
+    const { cells, mine, other } = await two();
+    await finish(other.byHand([{ op: "insert", parentId: "hero", node: { id: "p", tag: "p", text: "Plain" } }]));
+    await vi.advanceTimersByTimeAsync(2000);
+    mine.editor.edit([text("p", "Mine")], "Mine");
+    other.editor.edit([text("p", "Theirs")], "Theirs");
+    await settle(other, mine);
+    expect([layersIn(cells).get("p").text, copiesIn(cells).map((key) => stored(cells, key).nodes.find((node: { id: string }) => node.id === "p").text)]).toEqual(["Theirs", ["Mine"]]);
   });
 });
 

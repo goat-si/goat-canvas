@@ -55,18 +55,21 @@ describe("an open text editor", () => {
     expect(mine.editor.state.status).toEqual({ state: "saved" });
   });
 
-  it.each([["hidden", { op: "toggle", nodeId: "row", hidden: true }], ["not displayed", { op: "update_style", nodeId: "row", styles: { display: "none" } }]] as const)("on the canvas stays in sight when its group is %s, and the words are saved there", async (_how, op) => {
+  it.each([
+    ["hidden", { op: "toggle", nodeId: "row", hidden: true }], ["not displayed", { op: "update_style", nodeId: "row", styles: { display: "none" } }],
+    ["invisible", { op: "update_style", nodeId: "row", styles: { visibility: "hidden" } }],
+  ] as const)("on the canvas stays in sight when its group is %s, and the words are saved there", async (_how, op) => {
     const { cells, other, mine, view, settle } = await open();
     expect(view.editText("a")).toBe(true);
     const element = view.stage.elementOf("a") as HTMLElement;
     element.innerText = "한글";
     other.editor.edit([op], "Hide");
     await settle(other);
-    expect([view.text.active, element.closest("[data-goat-hidden]"), getComputedStyle(element.parentElement!).display]).toEqual([true, null, "flex"]);
+    expect([view.text.active, element.closest("[data-goat-hidden]"), getComputedStyle(element.parentElement!).display, element.parentElement!.style.visibility]).toEqual([true, null, "flex", ""]);
     view.text.finish();
     await settle(mine);
     expect(layersIn(cells).get("a").text).toBe("한글");
-    for (const { editor } of [mine, other]) expect(editor.state.doc.nodes.row!.hidden || editor.state.doc.nodes.row!.styles.display === "none").toBe(true);
+    for (const { editor } of [mine, other]) expect(editor.state.doc.nodes.row).toMatchObject(op.op === "toggle" ? { hidden: true } : { styles: op.styles });
     expect(copiesIn(cells)).toEqual([]);
   });
 

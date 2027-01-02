@@ -1,18 +1,19 @@
 import { baseOf, type Built, composeUpdate, type Entry, followFrames, inIndexOrder, isNewerPlace, nodeTokens, readDocument, type Refusal, retainTokens, type Slot, type Survey, surveyOf, tokenConflict } from "./syncRecords.ts";
 import { followsMaster } from "../core/components.ts";
+import { movedItems } from "../core/clash.ts";
 import { repairTree, type Replaced } from "../core/history.ts";
 import {
   COMMENT_PREFIX, dropFrame, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, mergePageLists, mergeTokens, parseComment, parseFrame, parseIndex,
-  serializeComment, serializeFrame, serializeIndex,
+  serializeComment, serializeFrame, serializeIndex, versionIn,
 } from "../core/records.ts";
 import { MAX_TOKENS } from "../core/tokens.ts";
 import { orderBack, rootIdOf, sameNode, shallowEqual, subtreeIds } from "../core/tree.ts";
-import { changedFields, createAgent, createAuthor, lastAuthor, losesOrder, lostEdits, mergeVersions, read, same, sameEdits } from "../core/versions.ts";
+import { changedFields, createAgent, createAuthor, isAgents, lastAuthor, losesOrder, lostEdits, mergeVersions, read, same, sameEdits } from "../core/versions.ts";
 import type { CanvasDoc, CanvasPage, LayerNode } from "../core/types.ts";
 import { ConflictCopies, THEIRS, withTimeout } from "./conflictCopies.ts";
 import { completeRestore } from "./restore.ts";
 import { lookOf, type RestoreConflictResult } from "./conflicts.ts";
-import { followLayers, isUnedited, joinEdits } from "./join.ts";
+import { followLayers, isNamedByText, isUnedited, joinEdits } from "./join.ts";
 import { AgentWrite, ANSWER_MS, type Prepare, Rejected, REFUSALS, type Stored } from "./agentWrite.ts";
 import { holdsAll, type Sent, traceOf } from "./trace.ts";
 import { type CanvasStorage, conflictError, errorCode, type StorageChange } from "./types.ts";
@@ -56,6 +57,12 @@ const RETRY_MS = 5_000;
 export const LEAVING_MS = 5_000;
 /** The part of the shared writes of a minute that agents leave to people. */
 const KEPT_FOR_PEOPLE = 40;
+/** And of those that a window allows itself. */
+const KEPT_IN_WINDOW = 30;
+/** How long a write without an answer can still arrive, as far as a caller who reads has to be told of it. */
+const UNSURE_MS = 60_000;
+/** How long such a caller waits for the storage. */
+const CATCH_UP_MS = 4_000;
 /** The source of a notice that this window has given itself, because it does not know what is stored. */
 const UNCLEAR = "unclear";
 /** The local version of an artboard for a conflict copy: what a person sees, without guests. */
@@ -128,7 +135,9 @@ export class DocSync {
   /** Whether a save has dropped the second stored version of a layer. What came from it is still on screen. */
   private dropped = false;
   /** Writes of agents that nobody knows the outcome of. When one of them turns up it gets its undo step. */
-  private unknown: readonly { readonly key: string; readonly sent: Sent; readonly publish: () => void }[] = [];
+  private unknown: readonly { readonly key: string; readonly sent: Sent; readonly at: number; readonly publish: () => void }[] = [];
+  /** Calls that were answered before they had ended. */
+  private readonly late = new Set<AgentWrite<unknown>>();
 
   constructor(storage: CanvasStorage, host: SyncHost) {
     this.storage = storage;
@@ -357,7 +366,7 @@ export class DocSync {
    */
   transact<T>(prepare: Prepare<T>): Promise<AgentWrite<T>> {
     const write = (from: Stored) => new AgentWrite<T>({
-      storage: this.storage, author: this.agent, isSpent: () => this.waitForBudget() > 0 || this.isCrowded(),
+      storage: this.storage, author: this.agent, isSpent: () => this.isSpent(),
       isDeletedByOthers: (key, rev) => {
         const last = this.lastWrites.get(key);
         return last?.op === "delete" && last.rev > rev && this.ownSource !== null && last.source !== this.ownSource;
@@ -400,7 +409,32 @@ export class DocSync {
     });
     const job = this.agents.then(work);
     this.agents = job.catch(() => undefined);
-    return Promise.race([job, limit]).finally(() => clearTimeout(timer));
+    return Promise.race([job, limit]).finally(() => {
+      clearTimeout(timer);
+      if (!isLate || !run) return;
+      const ended = run;
+      this.late.add(ended);
+      void job.catch(() => undefined).finally(() => void this.late.delete(ended));
+    });
+  }
+
+  /**
+   * For a caller who reads after an answer that was not sure. Waits a moment for what is still on its way, and looks at the storage. Answers
+   * the records of which nobody can tell yet, because what is on screen says nothing about them.
+   */
+  async catchUp(): Promise<readonly string[]> {
+    const open = () => this.unknown.filter(({ at }) => Date.now() - at < UNSURE_MS);
+    if (this.late.size === 0 && open().length === 0) return [];
+    const work = async () => {
+      await this.agents;
+      for (const key of new Set(open().map((item) => item.key))) await this.enqueue(async () => void (await this.receive({ key, rev: 0, op: "set", source: UNCLEAR })));
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<void>((resolve) => void (timer = setTimeout(resolve, CATCH_UP_MS)));
+    await Promise.race([work().catch(() => undefined), limit]);
+    clearTimeout(timer);
+    const sent = [...this.late].flatMap(({ outcomes }) => [...outcomes].filter(([, outcome]) => outcome === "unknown").map(([key]) => key));
+    return [...new Set([...open().map(({ key }) => key), ...sent])];
   }
 
   /** Brings what an agent has stored, and what it has met on the way, to the screen. The window takes it like a change from elsewhere. */
@@ -430,8 +464,14 @@ export class DocSync {
     };
     publish([...run.outcomes].filter(([, outcome]) => outcome === "stored").map(([key]) => key));
     const unknown = [...run.outcomes].filter(([key, outcome]) => outcome === "unknown" && !key.startsWith(COMMENT_PREFIX));
-    this.unknown = [...this.unknown, ...unknown.map(([key]) => ({ key, sent: run.sent.get(key)!, publish: () => publish([key]) }))].slice(-20);
-    for (const [key] of unknown) this.turnedUp(key, this.slots.get(key)?.value ?? null);
+    this.unknown = [...this.unknown, ...unknown.map(([key]) => ({ key, sent: run.sent.get(key)!, at: Date.now(), publish: () => publish([key]) }))].slice(-20);
+    for (const [key] of unknown) {
+      const sent = run.sent.get(key);
+      this.turnedUp(key, this.slots.get(key)?.value ?? null);
+      // It has arrived after all, and the caller has no answer yet.
+      if (!this.unknown.some((item) => item.sent === sent)) run.outcomes.set(key, "stored");
+    }
+    if ([...run.outcomes.values()].every((outcome) => outcome === "stored") && unknown.length > 0) run.code = undefined;
   }
 
   /** Whether the storage has told of a newer version than the one that a call has stored. */
@@ -657,6 +697,12 @@ export class DocSync {
     const now = Date.now();
     this.writes = this.writes.filter((at) => now - at < 60_000);
     return this.writes.length < this.storage.writesPerMinute ? 0 : this.writes[0]! + 60_000 - now;
+  }
+
+  /** Whether agents have to wait, so that there is still room for what the person does in this window and in others. */
+  private isSpent(): boolean {
+    const { writesPerMinute } = this.storage;
+    return this.waitForBudget() > 0 || this.writes.length >= writesPerMinute - Math.min(KEPT_IN_WINDOW, writesPerMinute / 4) || this.isCrowded();
   }
 
   private async write(key: string, value: string | null, expectedRev: number | undefined): Promise<number> {
@@ -900,8 +946,9 @@ export class DocSync {
     const inside = new Set(subtreeIds(shown, record.frame.id));
     const nodes = { ...record.nodes };
     for (const [other, slot] of this.slots) {
-      if (other === key) continue;
-      for (const node of Object.values(slot.record?.nodes ?? {})) {
+      if (other === key || !slot.record) continue;
+      for (const id in slot.record.nodes) {
+        const node = versionIn(slot.record, id);
         const here = nodes[node.id];
         if (shown[node.id] && lostEdits(node, shown[node.id]!).length > 0) continue;
         if (here) nodes[node.id] = mergeVersions(here, node);
@@ -946,18 +993,27 @@ export class DocSync {
    */
   private atRisk(next: CanvasDoc, base?: FrameRecord, from = this.host.getDoc()): string[] {
     const { doc, homes } = surveyOf(from, this.slots);
+    // Someone else can take a layer out of the list in which the person has just given it another place.
+    const losesPlaceIn = (node: LayerNode, home: string) => {
+      const slot = this.slots.get(FRAME_PREFIX + home);
+      const was = slot?.ref === doc.frames[home] ? undefined : slot?.record?.nodes[node.id];
+      return was !== undefined && !node.sourceId && !node.instanceOf && was.children !== node.children && movedItems(was.children, node.children).some((id) => next.nodes[id]?.parentId !== node.id);
+    };
     const lost = (node: LayerNode) => {
       const now = next.nodes[node.id];
       const home = homes.get(node.id);
       if (!home) return false;
       if (!now) return home !== base?.frame.id && this.isOpenEdit(node, home, doc);
       const was = home === base?.frame.id ? base.nodes[node.id] : undefined;
-      const counts = (field: string) => !was || node.edits?.[field] === was.edits?.[field] || !same(read(node, field), read(was, field));
-      return lostEdits(node, now, this.authors).some(counts) || losesOrder(node, now, this.authors) || (now.parentId !== node.parentId && this.isOpenMove(node, now, home));
+      const counts = (field: string) => (!was || node.edits?.[field] === was.edits?.[field] || !same(read(node, field), read(was, field))) && !(field === "name" && isNamedByText(node) && now.text === node.text);
+      return lostEdits(node, now, this.authors).some(counts) || losesOrder(node, now, this.authors) || losesPlaceIn(node, home) || (now.parentId !== node.parentId && this.isOpenMove(node, now, home));
     };
-    // What the person has deleted, and what is not stored yet, can come back with a second stored version.
-    const back = [...this.slots].filter(([, { record, ref }]) => record && record.frame.id !== base?.frame.id && doc.frames[record.frame.id] && ref !== doc.frames[record.frame.id] &&
-      Object.keys(record.nodes).some((id) => !doc.nodes[id] && next.nodes[id] && !followsMaster(doc, record.nodes, id))).map(([key]) => key);
+    // What the person has deleted, and what is not stored yet, can come back with a second stored version. If the group around it was taken
+    // to another artboard before that, only that one shows the group without it.
+    const isOpen = (id: string | undefined) => id !== undefined && doc.frames[id] !== undefined && this.slots.get(FRAME_PREFIX + id)?.ref !== doc.frames[id];
+    const back = [...this.slots.values()].flatMap(({ record }) => (!record || record.frame.id === base?.frame.id ? [] : Object.values(record.nodes)
+      .filter(({ id }) => !doc.nodes[id] && next.nodes[id] && !followsMaster(doc, record.nodes, id))
+      .flatMap(({ parentId }) => [record.frame.id, homes.get(parentId ?? "")].filter(isOpen).map((id) => FRAME_PREFIX + id!))));
     return [...new Set([...Object.values(doc.nodes).filter(lost).map((node) => FRAME_PREFIX + homes.get(node.id)!), ...back])];
   }
 
@@ -1070,7 +1126,14 @@ export class DocSync {
       if (!mine || !now || !home) return false;
       const isOpen = this.isOpenEdit(mine, home, doc);
       const before = known?.[node.id];
+      // They have given a layer another place in this list, and the person has taken it out of it without knowing that.
+      const isTakenOut = (id: string) => doc.nodes[id] !== undefined && doc.nodes[id].parentId !== node.id && next.nodes[id]?.parentId !== node.id && (this.ownMoves.has(id) || this.isOpenEdit(doc.nodes[id], homes.get(id)!, doc));
+      if (before && !node.sourceId && !node.instanceOf && !isAgents(node, "children") && movedItems(before.children, node.children).some(isTakenOut)) return true;
       if (isOpen && !before && !node.sourceId && now.parentId !== node.parentId) return true;
+      // The person's move can be stored already, and someone else has moved the layer as often to another place. They may hear of it too late
+      // to keep that themselves.
+      const own = this.ownMoves.get(node.id);
+      if (own && !before && own.to === now.parentId && now.parentId !== node.parentId && own.moves === (node.moves ?? 0)) return true;
       const lost = lostEdits(node, now).filter((field) => !same(read(node, field), read(now, field)));
       return lost.some((field) => (isOpen || this.authors.has(lastAuthor(now, field) ?? "")) && (!before || lostEdits(node, before).includes(field)));
     });

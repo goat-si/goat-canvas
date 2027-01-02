@@ -18,7 +18,7 @@ const PLACE = ["pageId", "x", "y", "width", "height"] as const;
 const edits = (a: LayerNode, b: LayerNode): string[] => [...changedFields(a, b).filter((field) => field !== "children"), ...(a.parentId === b.parentId ? [] : ["place"])];
 
 /** The items that can have been moved to get from `was` to `next`. If two have changed places, it can have been either of them. */
-function movedItems(was: readonly string[], next: readonly string[]): string[] {
+export function movedItems(was: readonly string[], next: readonly string[]): string[] {
   const place = new Map(was.map((id, i) => [id, i]));
   const ids = next.filter((id) => place.has(id));
   const at = ids.map((id) => place.get(id)!);
@@ -50,10 +50,16 @@ function movedTwice(theirs: Span, ours: Span, id: string): string | undefined {
 export function findClash(theirs: Span, ours: Span): Clash | null {
   const clash = (id: string, fields: readonly string[]): Clash => ({ id, name: (theirs[1].nodes[id] ?? theirs[0].nodes[id] ?? ours[1].nodes[id])?.name ?? id, fields });
   const removed = ([before, after]: Span, id: string | null) => id !== null && Boolean(before.nodes[id]) && !after.nodes[id];
+  /** Whether they have given the layer another place in the list out of which ours takes it. */
+  const placed = (list: string | null | undefined, id: string) => {
+    const [old, now] = [theirs[0].nodes[list ?? ""], theirs[1].nodes[list ?? ""]];
+    return old !== undefined && now !== undefined && old !== now && movedItems(old.children, now.children).includes(id);
+  };
   for (const id of changedNodes(ours[0].nodes, ours[1].nodes)) {
     const [was, next] = [ours[0].nodes[id], ours[1].nodes[id]];
     const [old, now] = [theirs[0].nodes[id], theirs[1].nodes[id]];
     if (next && next.parentId !== was?.parentId && removed(theirs, next.parentId)) return clash(next.parentId!, ["deleted"]);
+    if (was && next?.parentId !== was.parentId && !(was.parentId && removed(ours, was.parentId)) && placed(was.parentId, id)) return clash(id, [next ? "place" : "deleted"]);
     if (!next) {
       if (now && (!old || edits(old, now).length > 0 || movedItems(old.children, now.children).length > 0)) return clash(id, ["deleted"]);
     } else if (!was) {

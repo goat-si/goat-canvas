@@ -2,7 +2,7 @@ import { nextFrameRevision } from "./frameRevision.ts";
 import { mergeRecord, parsePx, sanitizeStyles } from "./css.ts";
 import { containsComponent, detachInstance, insideMaster, instanceRoot, isTransition, localEdit, MAX_LAYERS, reconcileComponents, remapLinks } from "./components.ts";
 import { createId, isId } from "./ids.ts";
-import { type CleanNode, cleanName, isContainerTag, isVoidTag, sanitizeAttrs, sanitizeInput, takeText } from "./sanitizer.ts";
+import { type CleanNode, cleanName, isContainerTag, isVoidTag, nameOfText, sanitizeAttrs, sanitizeInput, takeText } from "./sanitizer.ts";
 import { changedNodes, isInside, rootIdOf, shallowEqual, subtreeIds } from "./tree.ts";
 import { createAuthor, noteEdits } from "./versions.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode, LayerPatchOp, PatchResult, StyleInput } from "./types.ts";
@@ -298,9 +298,9 @@ function applyOp(context: Context, op: LayerPatchOp): void {
       if (typeof op.text !== "string") fail(context, "invalid_op", "text is missing");
       if (node.children.length > 0) fail(context, "invalid_target", `"${node.name}" holds layers. Change the text of a layer inside it`);
       if (isVoidTag(node.tag) || node.tag === "svg") fail(context, "invalid_target", `<${node.tag}> has no text`);
-      const autoNamed = node.text !== undefined && node.name === cleanName(node.text).slice(0, 32);
+      const autoNamed = node.text !== undefined && node.name === nameOfText(node.text);
       const text = takeText(op.text, context.dropped, `"${node.name}"`);
-      draft.nodes[node.id] = { ...node, text, ...(autoNamed && text.trim() ? { name: cleanName(text).slice(0, 32) } : {}) };
+      draft.nodes[node.id] = { ...node, text, ...(autoNamed && text.trim() ? { name: nameOfText(text) } : {}) };
       return;
     }
     case "update_attrs": {

@@ -185,14 +185,15 @@ function hintFor(doc: CanvasDoc, id: unknown): string {
 function ownIds(host: McpHost, ops: readonly LayerPatchOp[]): { ops: readonly LayerPatchOp[]; ids: Record<string, string> } {
   const ids: Record<string, string> = {};
   if (!host.newId) return { ops, ids };
-  const { nodes } = host.getDoc();
+  const { nodes, pages } = host.getDoc();
   const before = host.pin?.ids ?? {};
   /** Layers that this call deletes. A new one under the same ID is another layer. */
   const gone = new Set<string>();
   const own = (index: number, node: LayerNodeInput): LayerNodeInput => {
-    if ("html" in node || typeof node !== "object" || node === null) return node;
+    // What is no layer at all, and the ID of a page, are looked at by the operation itself.
+    if (typeof node !== "object" || node === null || "html" in node) return node;
     const { id } = node;
-    if (isId(id) && (!nodes[id] || gone.has(id) || Object.hasOwn(before, id))) {
+    if (isId(id) && !pages.some((page) => page.id === id) && (!nodes[id] || gone.has(id) || Object.hasOwn(before, id))) {
       if (Object.hasOwn(ids, id)) throw new ToolError("id_in_use", `ID ${id} is already in use. Nothing was applied`, { opIndex: index });
       ids[id] = before[id] ?? host.newId!(startOf(id), index, id);
     }
@@ -273,6 +274,8 @@ async function patch(host: McpHost, wanted: readonly LayerPatchOp[], expectedRev
   try {
     const result = applyLayerPatches(before, ops, host.newId ? { newId: (prefix, index, of) => host.newId!(prefix, index, of) } : {});
     const { doc, created, changed, dropped, frames } = result;
+    // A layer that is not allowed gets no ID. One that the same call has deleted again keeps it, because instances can hold copies of it.
+    const known = Object.fromEntries(Object.entries(ids).filter(([, id]) => doc.nodes[id] || ops.some(({ op }) => op === "delete")));
     // The operands include deleted artboards and unchanged masters. Propagation can
     // also change an existing artboard that wasn't named anywhere in the request.
     const indirect = frames.filter((id) => before.frames[id] && !direct.includes(id));
@@ -280,7 +283,7 @@ async function patch(host: McpHost, wanted: readonly LayerPatchOp[], expectedRev
     const links = ops.flatMap((op) => (op.op === "set_link" && op.linkToArtboardId ? [op.linkToArtboardId] : []));
     await host.commit(result, label, [...new Set([...direct, ...links.filter((id) => before.frames[id]), ...(isPlainObject(expectedRev) ? Object.keys(expectedRev) : [])])]);
     return {
-      applied: ops.length, created, createdIds: created, ...(Object.keys(ids).length > 0 ? { ids } : {}), changed, dropped, frames,
+      applied: ops.length, created, createdIds: created, ...(Object.keys(known).length > 0 ? { ids: known } : {}), changed, dropped, frames,
       rev: Object.fromEntries(frames.map((id) => [id, doc.frames[id]!.rev])),
       summary: `Applied ${ops.length} op${ops.length === 1 ? "" : "s"} (${created.length} created, ${dropped.length} dropped)`,
     };

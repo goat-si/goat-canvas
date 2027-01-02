@@ -66,11 +66,12 @@ storage. If someone else stored first, the same operations run again on the newe
 - **Use the IDs from the answer.** An ID that an agent chooses for a new layer gets a random ending, so that two agents never
   choose the same one. `ids` leads from the chosen IDs to the real ones. Within the same call the chosen ID works.
 - **Each artboard is saved on its own.** What is saved stays. If not all of a change could be saved, the answer is `partly_saved`, and
-  `artboards` names each one as `stored`, `conflict`, `unknown`, `refused` or `not_tried`. The operations for `not_tried` can be sent again.
+  `artboards` names each one as `stored`, `conflict`, `unknown`, `refused` or `not_tried`. The operations for `not_tried` can be sent again,
+  with the IDs from the answer.
 - **`conflict`** carries `currentRev` and means that nothing was applied. A named revision no longer holds, the layer is gone, or
   someone else has just changed the same thing.
 - **`unconfirmed`** comes when the storage has not confirmed a write within 10 seconds. Read the artboard once more before you send
-  the change again.
+  the change again. If that answer has a `warning`, the storage is still not sure, so read again a little later.
 - **`split_needed`** means that artboards need each other, for example two new ones with links to each other. Nothing was applied, and
   the answer says how to split the change.
 

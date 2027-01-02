@@ -61,7 +61,8 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
         newId(prefix, index, of) {
           const count = counts.get(index) ?? 0;
           if (of === undefined) counts.set(index, count + 1);
-          const name = `${index}/${prefix}/${of ?? count}`;
+          // A layer in the document can have a number as its ID.
+          const name = `${index}/${prefix}/${of === undefined ? count : "of " + of}`;
           const id = made.get(name) ?? createId(prefix);
           made.set(name, id);
           return id;
@@ -110,16 +111,17 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
     const parts = [
       ...(stored ? [`Saved: ${stored}`] : []),
       ...(conflict ? [`Someone else has changed ${conflict} at the same time, and nothing of your change is in there. Read that again, then patch it`] : []),
-      ...(unknown ? [`The storage has not confirmed ${unknown} yet, and it may still be saved. Find out by reading it once more with ${frames.length > 0 ? "read_layers or list_frames" : "comments"}: if your change is there, it was saved. Do not send it again before that`] : []),
+      ...(unknown ? [`The storage has not confirmed ${unknown} yet, and it may still be saved. Find out by reading it once more with ${frames.length > 0 ? "read_layers or list_frames" : "comments"}: if your change is there, it was saved. If the answer has a warning, read again a little later. Do not send it again before that`] : []),
       ...(refused ? [`Not saved: ${refused}. ${why}`] : []),
       ...(placeOnly ? [frames.every(([id]) => !after.frames[id]) ? "The artboards are deleted, only the page list still names them. There is nothing left to do"
         : "The artboards are saved, only their place in the page is not. Do not insert them again. Move them if the place matters"]
-        : rest ? [`Not tried: ${rest}. You can send exactly the operations for these again`] : []),
+        : rest ? [`Not tried: ${rest}. You can send exactly the operations for these again${ids ? ", with the IDs from this answer" : ""}`] : []),
     ];
     if (unknown) return new ToolError("unconfirmed", parts.join(". "), details);
     if (stored) return new ToolError("partly_saved", `Only a part of the change was saved, and it stays. ${parts.join(". ")}`, details);
     if (conflict) return new ToolError("conflict", "Others kept changing the same artboard while this was being saved. Read it again, then patch. Nothing was applied", details);
-    return new ToolError("not_saved", `${why}. Nothing was applied. Try again in a moment`, { ...details, reason });
+    const advice = reason === "value_too_large" ? "Make it smaller first" : REASONS[reason] && reason !== "rate_limited" ? "A person has to make room first" : "Try again in a moment";
+    return new ToolError("not_saved", `${why}. Nothing was applied. ${advice}`, { ...details, reason });
   }
 
   async function store<T>(work: (on?: McpHost) => Promise<T>, guarded: boolean): Promise<T> {
@@ -180,7 +182,9 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
       if (Object.keys(artboards).length === 0) return run.change.value;
       const { frames } = run.change.doc;
       const rev = Object.fromEntries(Object.keys(artboards).filter((id) => frames[id]).map((id) => [id, frames[id]!.rev]));
-      return { ...run.change.value, rev, artboards };
+      if (run.cut.size === 0) return { ...run.change.value, rev, artboards };
+      const names = [...run.cut].map((key) => nameOf([editor.state.doc, run.change!.doc], key.slice(FRAME_PREFIX.length))).join(", ");
+      return { ...run.change.value, rev, artboards, warning: `All of it is saved. But someone else has put a link or an instance into ${names} at the same time that leads to something you have deleted. Read that again and repair it` };
     } catch (error) {
       if (error instanceof Tangled) {
         const names = error.frames.map((id) => nameOf([editor.state.doc], id)).join(", ");
@@ -196,7 +200,14 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
   return {
     ...live,
     async exclusive(writes, work, guarded) {
-      if (!writes) return work(live);
+      if (!writes) {
+        const open = await sync.catchUp();
+        if (open.length === 0) return work(live);
+        const note = "The storage has not confirmed an earlier change yet. If it is missing here, it can still have been saved. Read again a little later before you send it again";
+        const unconfirmed = open.map((key) => (key === INDEX_KEY ? "page list" : key.slice((key.startsWith(COMMENT_PREFIX) ? COMMENT_PREFIX : FRAME_PREFIX).length)));
+        const value = await work(live).catch((error: unknown) => Promise.reject(error instanceof ToolError && error.code === "not_found" ? new ToolError(error.code, `${error.message}. ${note}`, { ...error.details, unconfirmed }) : error));
+        return { ...value, warning: note, unconfirmed };
+      }
       const value = await store(work, guarded);
       const { kind, optimistic } = sync.storage;
       if (kind !== "memory" && optimistic) return value;

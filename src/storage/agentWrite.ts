@@ -102,6 +102,8 @@ export class AgentWrite<T> {
   readonly sent = new Map<string, Sent>();
   /** Records of which this call has seen a newer version than the window had. */
   readonly seen = new Set<string>();
+  /** Artboards of this change into which someone else has put a link or an instance that leads to what the change has deleted. */
+  readonly cut = new Set<string>();
   change: Change<T> | null = null;
   /** Why the storage has not taken a record. */
   code: string | undefined;
@@ -354,6 +356,8 @@ export class AgentWrite<T> {
           unclear = true;
         }
       }
+      // Refused because of a newer version, and never sent before: nothing of it can be stored.
+      if (!unclear) this.outcomes.set(key, "conflict");
       const there = await this.read(key).catch(() => undefined);
       if (there === undefined) return unclear ? "unknown" : "conflict";
       // The record is gone, but someone else has deleted it. There is nothing left to do here, and nothing to undo.
@@ -370,6 +374,7 @@ export class AgentWrite<T> {
       }
       await new Promise((resolve) => setTimeout(resolve, RESEND_MS));
       if (!this.isOpen) return unclear ? "unknown" : "conflict";
+      this.outcomes.set(key, "unknown");
     }
   }
 
@@ -405,14 +410,17 @@ export class AgentWrite<T> {
     const isCut = ({ linkToArtboardId: link, instanceOf: master }: LayerNode) =>
       Boolean((link && before.frames[link] && !doc.frames[link]) || (master && before.nodes[master]?.component && !doc.nodes[master]?.component));
     if (deleted.length > 0) {
-      const keys = (await withTimeout(this.access.storage.keys(FRAME_PREFIX)).catch(() => [])).filter((key) => !this.outcomes.has(key));
+      const keys = (await withTimeout(this.access.storage.keys(FRAME_PREFIX)).catch(() => [])).filter((key) => doc.frames[idOf(key)] || !this.outcomes.has(key));
       await Promise.all(keys.map(async (key) => {
         const there = await this.read(key).catch(() => null);
-        if ((there?.rev ?? 0) === (this.base.slots.get(key)?.rev ?? 0)) return;
+        const sent = this.sent.get(key);
+        if ((there?.rev ?? 0) === (sent?.rev ?? this.base.slots.get(key)?.rev ?? 0)) return;
         const nodes = (there && parseFrame(there.value)?.nodes) ?? {};
-        if (!deleted.some(({ id, moves = 0 }) => nodes[id] && (nodes[id].moves ?? 0) > moves) && !Object.values(nodes).some(isCut)) return;
+        const leadsNowhere = Object.values(nodes).some(isCut);
+        if (!leadsNowhere && (sent || !deleted.some(({ id, moves = 0 }) => nodes[id] && (nodes[id].moves ?? 0) > moves))) return;
         this.seen.add(key);
-        this.outcomes.set(key, "conflict");
+        if (sent) this.cut.add(key);
+        else this.outcomes.set(key, "conflict");
       }));
     }
     const written = [...this.outcomes.keys()].map(idOf).filter((id) => doc.frames[id]);

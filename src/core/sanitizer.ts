@@ -149,8 +149,11 @@ export function cleanName(name: string): string {
   return name.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 }
 
+/** The name of a text layer that nobody has named. */
+export const nameOfText = (text: string): string => cleanName(text).slice(0, 32);
+
 function defaultName(tag: string, text: string | undefined, styles: Readonly<Record<string, string>>): string {
-  if (text?.trim()) return cleanName(text).slice(0, 32);
+  if (text?.trim()) return nameOfText(text);
   if (NAMES[tag]) return NAMES[tag];
   if (styles.display?.includes("flex")) return styles["flex-direction"]?.startsWith("column") ? "Stack" : "Row";
   return isSvgTag(tag) ? tag : "Box";

@@ -53,13 +53,8 @@ export function parseLinks(raw: Record<string, unknown>): Partial<LayerNode> {
   };
 }
 
-/**
- * Validate roles against the repaired parent tree. A missing external master can still arrive in another record. With `guests`, a layer
- * of an instance that has gone to another artboard ahead of it stays one. It hangs from the artboard, where no such layer can be else.
- */
-export function checkedRoles(doc: CanvasDoc, frameId: string, guests = false): CanvasDoc["nodes"] {
-  if (!Object.values(doc.nodes).some((node) => node.instanceOf || node.sourceId || node.component)) return doc.nodes;
-  const nodes = { ...doc.nodes };
+/** Takes the role from a component or an instance that two windows have put into another one between them, as nobody could alone. */
+export function dropNested(nodes: Record<string, LayerNode>, frameId: string, guests = false): void {
   const linked = new Map<string, "master" | "instance">();
   for (const id of subtreeIds(nodes, frameId)) {
     const node = nodes[id]!;
@@ -72,6 +67,16 @@ export function checkedRoles(doc: CanvasDoc, frameId: string, guests = false): C
     else if (node.component) linked.set(id, "master");
     else if (node.instanceOf) linked.set(id, "instance");
   }
+}
+
+/**
+ * Validate roles against the repaired parent tree. A missing external master can still arrive in another record. With `guests`, a layer
+ * of an instance that has gone to another artboard ahead of it stays one. It hangs from the artboard, where no such layer can be else.
+ */
+export function checkedRoles(doc: CanvasDoc, frameId: string, guests = false): CanvasDoc["nodes"] {
+  if (!Object.values(doc.nodes).some((node) => node.instanceOf || node.sourceId || node.component)) return doc.nodes;
+  const nodes = { ...doc.nodes };
+  dropNested(nodes, frameId, guests);
   for (const node of Object.values(nodes)) {
     if (!node.instanceOf) continue;
     const master = nodes[node.instanceOf];

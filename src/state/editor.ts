@@ -166,6 +166,7 @@ export class Editor {
   }
 
   adopt(doc: CanvasDoc, changed: readonly string[], replaced?: Replaced): void {
+    if (replaced) this.openText?.rebase(replaced);
     this.setDoc(doc, "remote", replaced ? { history: rebaseHistory(this.state.history, replaced, doc) } : {});
     if (changed.length === 0) return;
     this.onPulse(changed);

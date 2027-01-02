@@ -117,6 +117,13 @@ const sameFrame = (a: ArtboardFrame, b: ArtboardFrame) => a.pageId === b.pageId 
 
 export type ReplayResult = { readonly doc: CanvasDoc; readonly changed: readonly string[] } | { readonly doc: null; readonly reason: string };
 
+/**
+ * A layer that was deleted, and that is there again. In an instance it can have come back from the component alone. Then it has lost what was
+ * set in the instance. Whatever someone has set there since stays.
+ */
+const regained = (current: LayerNode, to: LayerNode): LayerNode => (to.sourceId && to.overrides && current.sourceId === to.sourceId && !current.overrides &&
+  !Object.keys(current.edits ?? {}).some((field) => field.startsWith("overrides.")) ? withOverrides(applyOverrides(current, to), to.overrides) : current);
+
 /** Undoes (`back`) or repeats (`forward`) one step on a document that may have moved on since. */
 export function replay(doc: CanvasDoc, entry: HistoryEntry, direction: "back" | "forward"): ReplayResult {
   const order = <T,>([before, after]: Pair<T>) => (direction === "back" ? ([before, after] as const) : ([after, before] as const));
@@ -137,7 +144,7 @@ export function replay(doc: CanvasDoc, entry: HistoryEntry, direction: "back" | 
       return { doc: null, reason: "the detached layers have been rearranged since" };
     }
     if (to === undefined) delete nodes[id];
-    else if (from === undefined) nodes[id] = current ?? to;
+    else if (from === undefined) nodes[id] = current ? regained(current, to) : to;
     else if (current) nodes[id] = sameNode(current, from) ? to : mergeLayer(to, from, current);
   }
   for (const [id, pair] of entry.frames) {

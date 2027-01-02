@@ -2,6 +2,7 @@ import { followsMaster, reconcileComponents } from "../core/components.ts";
 import type { Replaced } from "../core/history.ts";
 import type { FrameRecord } from "../core/records.ts";
 import { settle } from "../core/patch.ts";
+import { nameOfText } from "../core/sanitizer.ts";
 import { ancestorsOf, rootIdOf, sameList, subtreeIds } from "../core/tree.ts";
 import type { CanvasDoc, LayerNode } from "../core/types.ts";
 import { changedFields, createAuthor, editCount, isAgents, isOnlyCarried, lostEdits, read, same, setLast } from "../core/versions.ts";
@@ -22,6 +23,8 @@ export interface Joined {
 const PLACE = ["x", "y", "width", "height"] as const;
 const JOINS = /^(text$|styles\.|attrs\.)/;
 const isLinked = (node: LayerNode) => Boolean(node.instanceOf || node.sourceId);
+/** Whether nobody has named the layer, so that its name follows its text. Then a new name with a new text is no edit of its own. */
+export const isNamedByText = ({ name, text }: LayerNode): boolean => text !== undefined && name === nameOfText(text);
 
 /**
  * The edits in an artboard since `base`, or null if one of them is of another kind than text, styles, attributes and new layers.
@@ -67,7 +70,7 @@ function editsOf(doc: CanvasDoc, base: FrameRecord, storedAt: StoredAt): Edits |
     if (!sameList(both(node.children, was.children), both(was.children, node.children))) return null;
     for (const field of changed) {
       if (field === "children") continue;
-      if (!JOINS.test(field)) return null;
+      if (!JOINS.test(field) && !(field === "name" && changed.includes("text") && isNamedByText(was) && isNamedByText(node))) return null;
       fields.push({ id: layer, field });
     }
   }
@@ -102,6 +105,8 @@ function setFields(nodes: Record<string, LayerNode>, edits: Edits["fields"], sho
     const [was, mine, theirs] = [baseOf(id), shown.nodes[id]!, theirsOf(id)];
     if (!was || !theirs || !nodes[id] || theirs.tag !== mine.tag || isLinked(theirs) || (field === "text" && nodes[id].children.length > 0)) return null;
     const equal = same(read(mine, field), read(theirs, field));
+    // Someone has given the layer a name of its own since.
+    if (field === "name" && !isNamedByText(theirs)) continue;
     // Whoever has set it there has seen this edit, because a save without an answer did arrive. So theirs is the later one.
     if (!equal && mine.edits?.[field] && !lostEdits(mine, theirs).includes(field) && editCount(theirs, field) > editCount(mine, field)) continue;
     if (theirs.edits?.[field] !== was.edits?.[field] || !same(read(was, field), read(theirs, field))) {
@@ -135,9 +140,10 @@ export function followLayers(shown: CanvasDoc, newer: CanvasDoc, layers: readonl
   for (const node of layers) {
     const was = baseOf(node.id);
     if (!was || isLinked(node)) return null;
-    for (const field of changedFields(was, node)) {
+    const changed = changedFields(was, node);
+    for (const field of changed) {
       if (field === "children") continue;
-      if (!JOINS.test(field)) return null;
+      if (!JOINS.test(field) && !(field === "name" && changed.includes("text") && isNamedByText(was) && isNamedByText(node))) return null;
       fields.push({ id: node.id, field });
     }
   }

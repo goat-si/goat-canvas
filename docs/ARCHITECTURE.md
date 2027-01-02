@@ -141,6 +141,7 @@ another. Its rules:
 - If another person has set the same field, that is in doubt. Undo lives in one window only, so it is no place for the words of
   someone else.
 - Everything else is in doubt: an order, a move, a name, a deletion, the place or size of an artboard, and an edit in an instance.
+  The name of a text layer that nobody has named follows its text, so it is no edit of its own.
   Then the local artboard is stored under `conflict/<key>/<ts>` first. After that the remote one is taken over, and a notice offers
   to restore the copy. Nothing that a person does in an artboard is lost without a word. It is in
   the document or in a copy, or the window says that it is not saved.
@@ -151,7 +152,7 @@ another. Its rules:
   revisions and edit notes do not count.
 - While a person types in a layer, on the canvas or in the inspector, changes of others come in around it. The renderer never
   takes the element out of the page. A change that would take its place away (a deletion, a move to another parent, artboard or
-  page, hiding it, detaching its instance) waits until the person has finished (`typingGuard`, `held`). Finished words go into the document like any other edit. If
+  page, hiding it, making it invisible, detaching its instance) waits until the person has finished (`typingGuard`, `held`). Finished words go into the document like any other edit. If
   the layer is gone by then, they are kept in a copy, and the window says so. A failed write keeps the draft visible for retry.
   If the page goes away while a change waits like that, the version on screen becomes a copy at once (`keepHeld`), with the words
   and with everything else that could not be saved meanwhile.
@@ -189,7 +190,8 @@ another. Its rules:
 - If a deleted layer is stored in two artboards, its older version is saved away first, before the page list and the artboard that
   had the newer one. Otherwise other windows would show the older version for a moment and could store it as their own.
 - Saves are coalesced and stay below the host's budget of 240 writes a minute for all windows. Deletes come first, because they
-  make room. Every window hears of every write, and agents stop at 200 of them, so that a person's save still finds room.
+  make room. Every window hears of every write, and agents stop at 200 of them. In their own window,
+  which allows itself 110, they stop after about 80. So a person's save still finds room.
 
 `tests/storage/sync.random.test.ts` plays three people and a watcher with late and lost answers, with and without a
 size limit, against these rules. `SYNC_SEEDS=2000 pnpm exec vitest run tests/storage/sync.random.test.ts` looks wider.
@@ -240,13 +242,13 @@ On a host without revisions nothing would stop the two from overlapping. There t
 |---|---|
 | `stored` | It is in the shared storage and stays |
 | `conflict` | Someone else has changed it, and nothing of this change is in it. Or it was deleted or changed while the change relied on it |
-| `unknown` | It was sent, and the storage has not confirmed it. Read the artboard once more. If the change is there, it was saved |
+| `unknown` | It was sent, and the storage has not confirmed it. Read the artboard once more. If the change is there, it was saved. A tool that reads waits up to 4 seconds for the storage then. If it still cannot tell, its answer has a `warning` |
 | `refused` | The storage does not take it. It is full, the writes of this minute are used up, or the artboard is too large |
-| `not_tried` | It was never sent. The agent can send exactly these operations again |
+| `not_tried` | It was never sent. The agent can send exactly these operations again, with the IDs from the answer |
 
 | Answer | Meaning |
 |---|---|
-| result | Every artboard is stored. `artboards` and `rev` name them |
+| result | Every artboard is stored. `artboards` and `rev` name them. A `warning` names an artboard of the change into which someone else has just put a link or an instance that leads to something the change has deleted |
 | `conflict` | Nothing was applied. `currentRev` names the present revisions, `null` for an artboard that is gone |
 | `split_needed` | Nothing was applied. The artboards need each other, and the answer says how to split the change |
 | `not_saved` | Nothing was applied. `reason` says why the storage did not take it |
@@ -277,7 +279,8 @@ Everything within one artboard works in one call, and so do several new artboard
 
 A layer that moves to another artboard is stored there first. Until the old artboard is stored as well, both hold it. It is shown
 once, in the new artboard, where its count of moves is higher. If the window vanishes in between, it stays like that, and the next
-save of the old artboard takes the layer out.
+save of the old artboard takes the layer out. A layer that only goes along with the group around it gives way to someone who has moved
+it on purpose at the same moment.
 
 **IDs.** Two agents can choose the same ID at the same moment, each for a layer in another artboard. The document would take them
 for one layer. So an ID that an agent chooses gets a random ending, and the chosen part stays readable in front. `ids` in the answer

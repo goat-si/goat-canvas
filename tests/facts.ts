@@ -1,4 +1,5 @@
 import { type FrameRecord, parseFrame } from "../src/core/records.ts";
+import { nameOfText } from "../src/core/sanitizer.ts";
 import { rootIdOf } from "../src/core/tree.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode } from "../src/core/types.ts";
 import { changedFields, read, same } from "../src/core/versions.ts";
@@ -6,10 +7,13 @@ import type { DocSync } from "../src/storage/sync.ts";
 import { apply, sampleDoc } from "./helpers.ts";
 
 /** Something that shows layers: a whole document, or one artboard in a conflict copy. */
+export type Places = ReadonlyMap<string, ReadonlySet<string>>;
 export interface View {
   readonly nodes: Readonly<Record<string, LayerNode>>;
   readonly frames: Readonly<Record<string, ArtboardFrame>>;
   readonly pages?: readonly CanvasPage[];
+  /** If this is a copy, the layers and artboards that each layer was stored in at any time. */
+  readonly places?: Places;
 }
 /** One thing that a person has done, such that it can be seen whether it is still there. */
 export interface Fact {
@@ -18,14 +22,21 @@ export interface Fact {
   readonly id: string;
   /** The two layers of which it says which comes first. */
   readonly pair?: readonly [string, string];
-  /** The artboard from which a layer was deleted. */
+  /** The layer of which it says that it stands where it was put in its list. */
+  readonly place?: string;
+  /** The artboard from which a layer was deleted, and the layer that it was in. */
   readonly from?: string;
+  readonly within?: string;
   holds(view: View): boolean;
 }
 
-export function viewOfCopy(value: string): View {
+export function viewOfCopy(value: string, places?: Places): View {
   const record = parseFrame(value);
-  return record ? { nodes: record.nodes, frames: { [record.frame.id]: record.frame } } : { nodes: {}, frames: {} };
+  return record ? { nodes: record.nodes, frames: { [record.frame.id]: record.frame }, ...(places ? { places } : {}) } : { nodes: {}, frames: {} };
+}
+/** Notes where the layers of a stored artboard are. */
+export function notePlaces(places: Map<string, Set<string>>, value: string): void {
+  for (const { id, parentId } of Object.values(parseFrame(value)?.nodes ?? {})) if (parentId) places.set(id, (places.get(id) ?? new Set()).add(parentId));
 }
 /** All pairs that stand the other way round than before: each was put before the other by this step. */
 function turned(was: readonly string[], now: readonly string[]): (readonly [string, string])[] {
@@ -41,11 +52,11 @@ const inOrder = (list: readonly string[], [first, second]: readonly [string, str
 
 /**
  * What the step from `before` to `after` has done. The deletion of a whole artboard is not in it,
- * because that gives way to an edit on purpose. `homes` names the artboards in which each layer has been so far.
+ * because that gives way to an edit on purpose. `moved` is the layer that was moved. From the two lists alone nobody can tell.
  */
-export function factsOf(before: CanvasDoc, after: CanvasDoc, homes: ReadonlyMap<string, ReadonlySet<string>> = new Map()): Fact[] {
+export function factsOf(before: CanvasDoc, after: CanvasDoc, moved?: string): Fact[] {
   const facts: Fact[] = [];
-  const add = (id: string, name: string, holds: Fact["holds"], more: Pick<Fact, "pair" | "from"> = {}) => void facts.push({ id, name, holds, ...more });
+  const add = (id: string, name: string, holds: Fact["holds"], more: Pick<Fact, "pair" | "place" | "from" | "within"> = {}) => void facts.push({ id, name, holds, ...more });
   for (const id in { ...before.nodes, ...after.nodes }) {
     const [was, now] = [before.nodes[id], after.nodes[id]];
     if (was === now) continue;
@@ -56,8 +67,9 @@ export function factsOf(before: CanvasDoc, after: CanvasDoc, homes: ReadonlyMap<
     if (!now) {
       const frameId = rootIdOf(before, id)!;
       if (was.sourceId || !was.parentId || !after.nodes[was.parentId] || !after.frames[frameId]) continue;
-      // If someone else takes the layer to another place at the same moment, it stays there. Nothing is lost by that.
-      add(id, `delete ${id}`, ({ nodes, frames, pages }) => (nodes[id] ? (nodes[id]!.moves ?? 0) > (was.moves ?? 0) : Boolean(pages ?? frames[frameId] ?? Object.keys(frames).some((frame) => homes.get(id)?.has(frame)))), { from: frameId });
+      // If someone else takes the layer to another place at the same moment, it stays there. Nothing is lost by that. A copy has to show
+      // what the layer was in, or a place to which it came back. Without that it tells nothing about the deletion.
+      add(id, `delete ${id}`, ({ nodes, pages, places }) => (nodes[id] ? (nodes[id]!.moves ?? 0) > (was.moves ?? 0) : Boolean(pages ?? nodes[was.parentId!]) || [...(places?.get(id) ?? [])].some((place) => nodes[place])), { from: frameId, within: was.parentId });
       continue;
     }
     // A copy counts by what it shows. So a layer that looks the same can stand there under another ID.
@@ -67,6 +79,8 @@ export function factsOf(before: CanvasDoc, after: CanvasDoc, homes: ReadonlyMap<
     if (was.instanceOf && !now.instanceOf) add(id, `detach ${id}`, ({ nodes }) => Boolean(nodes[id]) && !nodes[id]!.instanceOf);
     for (const field of changedFields(was, now)) {
       if (field === "children") continue;
+      // The name of a layer that nobody has named follows its text.
+      if (field === "name" && [was, now].every(({ name, text }) => text !== undefined && name === nameOfText(text))) continue;
       // What an instance takes over is an edit of its master.
       if ((now.sourceId || now.instanceOf || was.sourceId || was.instanceOf) && !field.startsWith("overrides.") && !now.overrides?.includes(field)) continue;
       const value = read(now, field);
@@ -74,6 +88,12 @@ export function factsOf(before: CanvasDoc, after: CanvasDoc, homes: ReadonlyMap<
       const marks = field.startsWith("overrides.") && Boolean(value);
       add(id, `${field} ${id} = ${String(value).slice(0, 40)}`, ({ nodes }) => (nodes[id] ? same(read(nodes[id]!, field), value) || (marks && !nodes[id]!.sourceId && !nodes[id]!.instanceOf) : false) || (field === "component" && Boolean(nodes[id]) && isNested(nodes, id)) || (field === "text" && Boolean(value) && nodes[`${id}-text`]?.text === value));
     }
+  }
+  const list = before.nodes[moved ?? ""]?.parentId;
+  if (moved && list && after.nodes[moved]?.parentId === list && !after.nodes[moved]!.sourceId) {
+    // Someone else can take it out of the list at the same moment. Then this place has to be in a copy.
+    const pairs = turned(before.nodes[list]!.children, after.nodes[list]!.children).filter((pair) => pair.includes(moved));
+    if (pairs.length > 0) add(moved, `place ${moved} in ${list}`, ({ nodes }) => nodes[moved]?.parentId === list && pairs.some((pair) => inOrder(nodes[list]!.children, pair)), { place: moved });
   }
   for (const id in after.frames) {
     const [was, now] = [before.frames[id], after.frames[id]!];
@@ -102,6 +122,8 @@ export const stillOpen = (facts: readonly Fact[], before: CanvasDoc, after: Canv
   if (fact.holds(before) && together(before) && !together(after)) return false;
   // The deletion of a whole artboard gives way to someone else's edit in it. Then everything in it comes back.
   if (fact.from && before.frames[fact.from] && !after.frames[fact.from]) return false;
+  // Whoever deletes the group around a deleted layer has gone further. The deletion of the group counts from then on.
+  if (fact.within && fact.holds(before) && before.nodes[fact.within] && !after.nodes[fact.within]) return false;
   if (fact.holds(after)) return true;
   const deleted = Boolean(before.nodes[fact.id]) && !after.nodes[fact.id];
   return !fact.holds(before) && !(deleted && read.some((view) => fact.holds(view)));

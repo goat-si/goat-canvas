@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyLayerPatches } from "../../src/core/patch.ts";
-import { rootIdOf } from "../../src/core/tree.ts";
 import type { CanvasDoc, LayerNode, LayerPatchOp } from "../../src/core/types.ts";
 import { MemoryCells } from "../../src/storage/memory.ts";
 import { saveStatusOf } from "../../src/state/editor.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
 import { canEditText } from "../../src/interaction/textEdit.ts";
-import { busyDoc, type Fact, factsOf, readBy, stillOpen, type View, viewOfCopy } from "../facts.ts";
+import { busyDoc, type Fact, factsOf, notePlaces, readBy, stillOpen, type View, viewOfCopy } from "../facts.ts";
 import { treeProblems } from "../helpers.ts";
 import { type Answer, finish, openPage, type Page, slow, typeInto } from "../page.ts";
 import { generator } from "../storage/unreliable.ts";
@@ -112,13 +111,15 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
   }
   let facts: Fact[] = [];
   const gone = new Set<string>();
-  const homes = new Map<string, Set<string>>();
+  /** The layer that an agent is just moving in a window. */
+  const flying = new Map<Page, string>();
+  /** The window in which a person has done something, and the layer that they have moved by it. */
+  const madeIn = new Map<Fact, { readonly page: Page; readonly moved: string | undefined }>();
   /** Notes what a person does in this step. */
-  const asPerson = (page: Page, step: () => void) => {
+  const asPerson = (page: Page, step: () => void, moved?: string) => {
     const before = page.editor.state.doc;
     step();
     const after = page.editor.state.doc;
-    for (const doc of [before, after]) for (const id in doc.nodes) homes.set(id, (homes.get(id) ?? new Set()).add(rootIdOf(doc, id)!));
     for (const id in before.nodes) {
       if (after.nodes[id]) continue;
       gone.add(id);
@@ -127,7 +128,9 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
     }
     const read = readBy(page.sync);
     // An undo that leads back to what is stored leaves nothing to save.
-    facts = [...stillOpen(facts, before, after, read), ...factsOf(before, after, homes).filter((fact) => !read.some((view) => fact.holds(view)))];
+    const made = factsOf(before, after, moved).filter((fact) => !read.some((view) => fact.holds(view)));
+    for (const fact of made) madeIn.set(fact, { page, moved });
+    facts = [...stillOpen(facts, before, after, read), ...made];
   };
   const finishTyping = (page: Page, open: ReturnType<typeof typeInto>) => {
     typing.delete(page);
@@ -157,8 +160,11 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
       [{ op: "move", nodeId: pick(), parentId: pick(), index: random(3) }], [{ op: "update_style", nodeId: pick(), styles: { color: `#${100 + i}` } }], [{ ...marked, parentId: "page-1" }], [remove],
       [{ op: "update_text", nodeId: pick(), text: `agent ${id}` }], [reorder], [reorder], [{ op: "delete", nodeId: group }], [{ op: "update_text", nodeId: own, text: `own ${id}` }],
     ];
-    const ops = kinds[random(kinds.length)]!;
     const person = page !== pages[2] && random(3) === 0;
+    // Now and then a person moves the very layer that an agent in the same window is just moving.
+    const rival = person ? flying.get(page) ?? "" : "";
+    const places = layers[layers[rival]?.parentId ?? ""]?.children.length ?? 0;
+    const ops: LayerPatchOp[] = places > 1 && random(2) === 0 ? [{ op: "move", nodeId: rival, parentId: layers[rival]!.parentId!, index: random(places) }] : kinds[random(kinds.length)]!;
     const seen = textsOf(page);
     const open = typing.get(page);
     if (person && open) {
@@ -173,7 +179,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
       asPerson(page, () => {
         if (random(6) === 0) page.editor.undo();
         else if (page.editor.edit(ops, "Person") && taken) for (const layer of taken) deleted.add(layer);
-      });
+      }, first?.op === "move" ? first.nodeId : undefined);
       const now = textsOf(page);
       settleWords(seen, (word) => now.has(word));
     } else {
@@ -183,9 +189,12 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
       // What the agent could see when it called, and what it has made of that.
       const before = page.editor.state.doc;
       const known = readBy(page.sync);
+      const earlier = new Set(facts);
+      if (first?.op === "move") flying.set(page, first.nodeId);
       const [since, name] = [log.length, names[pages.indexOf(page)]!];
       calls.push(page.patch(ops).then((answer) => {
         answers.push({ id, ops, answer });
+        flying.delete(page);
         if (gone && (answer.ok || answer.code === "unconfirmed" || answer.code === "partly_saved")) for (const layer of [...gone, ...inside(target!)]) deleted.add(layer);
         const done = answer.ok || answer.code === "unconfirmed" || answer.code === "partly_saved";
         if (!done) return;
@@ -198,9 +207,14 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
           const now = value ? viewOfCopy(value) : null;
           return now && fact.holds(now) ? false : Boolean((was && fact.holds(viewOfCopy(was))) || now?.nodes[fact.id]);
         });
-        const isEnded = (fact: Fact) => fact.pair?.some((id) => moved.has(id)) && mine.some(({ was, value }) => Boolean(was && value) && fact.holds(viewOfCopy(was!)) && !fact.holds(viewOfCopy(value!)));
+        const isEnded = (fact: Fact) => (fact.pair?.some((id) => moved.has(id)) || moved.has(fact.place ?? "")) && mine.some(({ was, value }) => Boolean(was && value) && fact.holds(viewOfCopy(was!)) && !fact.holds(viewOfCopy(value!)));
+        // While it was on its way, a person has put another layer of the same list somewhere in this window. Both have moved then, and of two
+        // that were put at the same place only one can be the first.
+        const isBeside = (fact: Fact) => answer.ok && !earlier.has(fact) && madeIn.get(fact)?.page === page && !moved.has(madeIn.get(fact)!.moved ?? "") && (fact.pair?.filter((id) => moved.has(id)).length === 1);
+        // What a person has done in this window since the call is nothing that the agent could end, unless it leads back to what it saw.
+        const isLater = (fact: Fact) => !earlier.has(fact) && madeIn.get(fact)?.page === page && !fact.holds(before);
         const open = new Set(stillOpen(facts, before, after, known));
-        facts = facts.filter((fact) => (open.has(fact) || !isTaken(fact)) && !isEnded(fact));
+        facts = facts.filter((fact) => (open.has(fact) || !isTaken(fact) || isLater(fact)) && !isEnded(fact) && !isBeside(fact));
         settleWords(seen, (word, layer) => after.nodes[layer]?.text === word);
       }));
     }
@@ -232,9 +246,13 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
   expect(answers.filter(({ answer }) => answer.ok).length).toBeGreaterThan(5);
   const visible = [...Object.values(nodes).map(({ text }) => text), ...copies].join("\n");
   expect([...words].filter(([word]) => !visible.includes(word)), "lost words").toEqual([]);
-  const shownIn: View[] = [fresh.editor.state.doc, ...copies.map(viewOfCopy)];
+  const places = new Map<string, Set<string>>();
+  for (const { value } of log) if (value) notePlaces(places, value);
+  // Whoever takes a layer to another artboard after its new place in the list was stored has gone further, also without knowing of that.
+  const isStoredPlace = (fact: Fact) => fact.place !== undefined && log.some(({ value }) => value !== null && fact.holds(viewOfCopy(value)));
+  const shownIn: View[] = [fresh.editor.state.doc, ...copies.map((value) => viewOfCopy(value, places))];
   const cameBack = (fact: Fact) => fact.pair?.some((id) => gone.has(id) || deleted.has(id)) ?? false;
-  expect(facts.filter((fact) => !cameBack(fact) && !shownIn.some((view) => fact.holds(view))).map(({ name }) => name), "lost without a word").toEqual([]);
+  expect(facts.filter((fact) => !cameBack(fact) && !isStoredPlace(fact) && !shownIn.some((view) => fact.holds(view))).map(({ name }) => name), "lost without a word").toEqual([]);
   expect(pages[2]!.editor.state.conflicts, "copies in the window that only an agent uses").toEqual([]);
   for (const { editor } of pages) {
     expect(treeProblems(editor.state.doc)).toEqual([]);

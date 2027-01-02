@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { renamePage } from "../../src/core/pages.ts";
 import { applyLayerPatches } from "../../src/core/patch.ts";
-import { rootIdOf } from "../../src/core/tree.ts";
 import type { CanvasDoc, LayerPatchOp } from "../../src/core/types.ts";
 import { lookOf } from "../../src/storage/conflicts.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { DocSync, type SaveStatus } from "../../src/storage/sync.ts";
-import { busyDoc, type Fact, factsOf, readBy, stillOpen, type View, viewOfCopy } from "../facts.ts";
+import { busyDoc, type Fact, factsOf, notePlaces, readBy, stillOpen, type View, viewOfCopy } from "../facts.ts";
 import { treeProblems } from "../helpers.ts";
 import { generator, unreliable } from "./unreliable.ts";
 
@@ -41,7 +40,17 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
   const cells = new MemoryCells();
   let calm = false;
   let writes = 0;
-  cells.listeners.add(() => void (writes += 1));
+  let facts: Fact[] = [];
+  const places = new Map<string, Set<string>>();
+  /** New places in a list that were stored. Whoever takes the layer to another artboard after that has gone further, also without knowing. */
+  const storedPlaces = new Set<Fact>();
+  cells.listeners.add(({ key }) => {
+    writes += 1;
+    const value = cells.cells.get(key)?.value;
+    if (!value || !key.startsWith("canvas/frame/")) return;
+    notePlaces(places, value);
+    for (const fact of facts) if (fact.place && fact.holds(viewOfCopy(value))) storedPlaces.add(fact);
+  });
   const open = async (name: string): Promise<Client> => {
     const client: Client = { doc: busyDoc(), sync: null as unknown as DocSync, status: { state: "saved" } };
     client.sync = new DocSync(unreliable(memoryStorage(cells, name), random, () => calm), {
@@ -61,13 +70,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
     return client;
   };
   const people = [await open("one"), await open("two"), await open("three")];
-  let facts: Fact[] = [];
   const deleted = new Set<string>();
   const doneBy = new Map<string, Client[]>();
-  const homes = new Map<string, Set<string>>();
-  const noteHomes = (doc: CanvasDoc) => {
-    for (const id in doc.nodes) homes.set(id, (homes.get(id) ?? new Set()).add(rootIdOf(doc, id)!));
-  };
   const log: string[] = [];
   const edit = (client: Client, i: number) => {
     const { nodes, frames } = client.doc;
@@ -114,12 +118,10 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
     if (after === before) return;
     log.push(`${people.indexOf(client)}: ${JSON.stringify(op)}`);
     for (const id in before.nodes) if (!after.nodes[id]) deleted.add(id);
-    noteHomes(before);
-    noteHomes(after);
     // Someone else can have done and stored the very same just before, and this window has not heard of it. Then it is theirs, and
     // whoever has seen that may change it.
     const stored = [...cells.cells].flatMap(([key, { value }]) => (key.startsWith("canvas/frame/") && value !== null ? [viewOfCopy(value)] : []));
-    const made = factsOf(before, after, homes);
+    const made = factsOf(before, after, typeof op === "string" || op.op !== "move" ? undefined : op.nodeId);
     const read = readBy(client.sync);
     const isThere = (views: readonly View[], fact: Fact) => views.some((view) => view.nodes[fact.id] && fact.holds(view));
     // What leads back to the version that this window has read leaves nothing to save.
@@ -148,10 +150,10 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
   expect(writes - settled, "writes although nobody edits").toBe(0);
 
   const fresh = await open("fresh");
-  const all: View[] = [fresh.doc, ...[...cells.cells].flatMap(([key, { value }]) => (key.startsWith("conflict/") && value !== null ? [viewOfCopy(value)] : []))];
+  const all: View[] = [fresh.doc, ...[...cells.cells].flatMap(([key, { value }]) => (key.startsWith("conflict/") && value !== null ? [viewOfCopy(value, places)] : []))];
   // If one person deletes a layer while another takes its group to another artboard, the layer comes back and stands at the end.
   const cameBack = (fact: Fact) => fact.pair?.some((id) => deleted.has(id)) ?? false;
-  expect(facts.filter((fact) => !cameBack(fact) && !all.some((view) => fact.holds(view))).map(({ name }) => name), `lost without a word after\n${log.join("\n")}`).toEqual([]);
+  expect(facts.filter((fact) => !cameBack(fact) && !storedPlaces.has(fact) && !all.some((view) => fact.holds(view))).map(({ name }) => name), `lost without a word after\n${log.join("\n")}`).toEqual([]);
   const plain = ({ doc }: Client) => ({
     pages: doc.pages, frames: Object.fromEntries(Object.values(doc.frames).sort((a, b) => (a.id < b.id ? -1 : 1)).map((frame) => [frame.id, { ...frame, rev: 0 }])),
     nodes: Object.fromEntries(Object.entries(doc.nodes).sort(([a], [b]) => (a < b ? -1 : 1))),

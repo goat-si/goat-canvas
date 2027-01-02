@@ -1,7 +1,7 @@
 import { isProjectedRevision, passingRevision } from "./frameRevision.ts";
 import { MAX_STORED_MESSAGES } from "./comments.ts";
 import { createDoc } from "./pages.ts";
-import { checkedRoles, dropOrphans, parseLinks, reconcileComponents } from "./components.ts";
+import { checkedRoles, dropNested, dropOrphans, parseLinks, reconcileComponents } from "./components.ts";
 import { isId } from "./ids.ts";
 import { mergeRecord, sanitizeStyles } from "./css.ts";
 import { repairTree } from "./history.ts";
@@ -20,6 +20,11 @@ export const CONFLICT_PREFIX = "conflict/";
 export interface FrameRecord {
   readonly frame: ArtboardFrame;
   readonly nodes: Readonly<Record<string, LayerNode>>;
+  /**
+   * The layers that a list names as they were written, if one of them is not stored here. A group that waits here only until its new
+   * artboard has the newest version can stand alone, and the order of the layers in it can be what is newest.
+   */
+  readonly lists?: Readonly<Record<string, readonly string[]>>;
 }
 export interface IndexRecord {
   readonly tokens?: TokenMap;
@@ -122,7 +127,14 @@ export function parseFrame(text: string, dropped: string[] = [], guests = true):
   }
   const whole = repairTree({ ...createDoc(), pages: [{ id: frame.pageId, name: "", frameIds: [id] }], frames: { [id]: frame }, nodes });
   if (!whole.frames[id]) return null;
-  return { frame, nodes: checkedRoles(whole, id, guests) };
+  const lists = Object.values(nodes).filter(({ id: layer, children }) => whole.nodes[layer] && children.some((child) => !whole.nodes[child])).map(({ id: layer, children }) => [layer, children] as const);
+  return { frame, nodes: checkedRoles(whole, id, guests), ...(lists.length > 0 ? { lists: Object.fromEntries(lists) } : {}) };
+}
+
+/** A stored layer to be merged with other versions of it, with everything that its list names. */
+export function versionIn({ nodes, lists }: FrameRecord, id: string): LayerNode {
+  const list = lists && Object.hasOwn(lists, id) ? lists[id] : undefined;
+  return list ? { ...nodes[id]!, children: list } : nodes[id]!;
 }
 
 export function parseIndex(text: string): IndexRecord | null {
@@ -205,7 +217,7 @@ export function composeFrames(
     else shown.delete(node.id);
   };
   for (const id in doc.frames) if (!placed.has(id)) for (const layer of subtreeIds(doc.nodes, id)) offer(doc.nodes[layer]!, id, true);
-  for (const { frame, nodes: layers } of records) for (const layer in layers) if (!skip(layer, frame.id)) offer(layers[layer]!, frame.id);
+  for (const record of records) for (const layer in record.nodes) if (!skip(layer, record.frame.id)) offer(versionIn(record, layer), record.frame.id);
   for (const { node, frameId } of spares) offer(node, frameId);
   // What a layer has in an artboard that is about to be deleted says nothing about its place.
   for (const node of leftovers) if (nodes[node.id]) versions.get(node.id)!.push({ node, local: false });
@@ -225,6 +237,7 @@ export function composeFrames(
   const repaired = repairTree({ ...doc, nodes: sorted, frames });
   const whole = { ...repaired, nodes: { ...repaired.nodes } };
   dropOrphans(whole.nodes);
+  for (const id in whole.frames) dropNested(whole.nodes, id);
   for (const [layer, box] of splitTexts(whole.nodes)) {
     origin.set(layer, origin.get(box)!);
     if (shown.has(box)) shown.add(layer);

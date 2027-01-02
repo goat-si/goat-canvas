@@ -64,7 +64,12 @@ export class TextEditor {
       if (event.key === " " && !isImeKey(event)) event.preventDefault();
     };
     const onBlur = () => this.finish();
-    const read = () => element.innerText.replace(/\n$/, "");
+    // A browser gives no text for what is invisible. A style can make it so while the editor is open, and then the last words count.
+    let words = before;
+    const read = () => {
+      if (!/hidden|collapse/.test(getComputedStyle(element).visibility)) words = element.innerText.replace(/\n$/, "");
+      return words;
+    };
     // Also comes for each step of a composition.
     const onInput = () => {
       overlay.invalidate();

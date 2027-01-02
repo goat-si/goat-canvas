@@ -45,6 +45,8 @@ export function isInside(doc: CanvasDoc, nodeId: string, containerId: string): b
   return nodeId === containerId || ancestorsOf(doc, nodeId).some((node) => node.id === containerId);
 }
 
+const isUnseen = ({ hidden, styles }: LayerNode) => hidden === true || /^\s*none\b/i.test(styles.display ?? "") || /^\s*(hidden|collapse)\b/i.test(styles.visibility ?? "");
+
 /**
  * Whether `after` takes the place away that a text layer has in `before`: it is gone, holds no text any more, is somewhere else or
  * out of sight, or belongs to an instance only in one of the two, so that its text is edited in another way.
@@ -54,7 +56,7 @@ export function losesPlace(before: CanvasDoc, after: CanvasDoc, nodeId: string):
   if (!node || node.text === undefined || node.children.length > 0) return true;
   const chain = (doc: CanvasDoc) => (doc.nodes[nodeId] ? [doc.nodes[nodeId]!, ...ancestorsOf(doc, nodeId)] : []);
   const place = (doc: CanvasDoc) => [frameOf(doc, nodeId)?.pageId ?? "", doc.nodes[nodeId]?.tag ?? "", String(chain(doc).some((item) => item.instanceOf || item.sourceId)), ...chain(doc).map(({ id }) => id)];
-  const unseen = (doc: CanvasDoc) => chain(doc).filter((item) => item.hidden || item.styles.display === "none").map(({ id }) => id);
+  const unseen = (doc: CanvasDoc) => chain(doc).filter(isUnseen).map(({ id }) => id);
   const was = unseen(before);
   return !sameList(place(before), place(after)) || unseen(after).some((id) => !was.includes(id));
 }

@@ -1,5 +1,5 @@
 import { createDoc } from "../core/pages.ts";
-import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex, serializeFrame } from "../core/records.ts";
+import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex, serializeFrame, versionIn } from "../core/records.ts";
 import { isProjectedRevision } from "../core/frameRevision.ts";
 import { rootIdOf, sameNode, shallowEqual, subtreeIds } from "../core/tree.ts";
 import { resolveTokenValue, tokenAttribute, type TokenMap, usedTokens } from "../core/tokens.ts";
@@ -188,7 +188,7 @@ export function surveyOf(doc: CanvasDoc, slots: ReadonlyMap<string, Slot>): Surv
       if (!home || home === record.frame.id) continue;
       // Shown in another artboard, and what is stored there lacks the layer, or an edit or a move that is shown: until that is stored
       // too, this version is needed. An edit that is not shown either went away with something that was deleted here.
-      const node = record.nodes[layer]!;
+      const node = versionIn(record, layer);
       const there = slots.get(FRAME_PREFIX + home)?.record?.nodes[layer];
       const moved = there && (node.moves ?? 0) > (there.moves ?? 0) && (doc.nodes[layer]!.moves ?? 0) >= (node.moves ?? 0);
       if (!there || moved || (knowsMore(node, there) && !knowsMore(node, doc.nodes[layer]!))) guests.set(key, [...(guests.get(key) ?? []), node]);
@@ -250,17 +250,26 @@ function countStored(doc: CanvasDoc, slots: ReadonlyMap<string, Slot>, records: 
 }
 
 /**
- * The document without the layers that are missing in the new versions of `entries` and that it shows in another artboard only because a
- * group around them has gone there. Whoever has stored that has deleted them, or they are in an artboard that is still to be read.
+ * The document without the layers that it shows in another artboard only because a group around them has gone there, if the new versions
+ * of `entries` know better. Either they are missing there. Then whoever has stored that has deleted them, or they are in an artboard that
+ * is still to be read. Or someone has taken them out of the group.
  */
 function withoutCarried(doc: CanvasDoc, current: ReadonlyMap<string, Slot>, slots: ReadonlyMap<string, Slot>, entries: readonly Entry[]): CanvasDoc {
   const gone = new Set<string>();
   for (const { key } of entries) {
     const now = slots.get(key)?.record?.nodes ?? {};
-    for (const was of Object.values(current.get(key)?.record?.nodes ?? {})) {
+    const old = current.get(key)?.record?.nodes ?? {};
+    const isTaken = (id: string) => {
+      for (let at = now[id]; at; at = now[at.parentId ?? ""]) {
+        const was = old[at.id];
+        if (was && at.parentId !== was.parentId && (at.moves ?? 0) > (was.moves ?? 0)) return (at.moves ?? 0) >= (doc.nodes[at.id]?.moves ?? 0);
+      }
+      return false;
+    };
+    for (const was of Object.values(old)) {
       const shown = doc.nodes[was.id];
-      if (!shown || now[was.id] || was.sourceId || FRAME_PREFIX + rootIdOf(doc, was.id) === key || !isOnlyCarried(shown, was)) continue;
-      if (![...slots.values()].some(({ record }) => record?.nodes[was.id])) gone.add(was.id);
+      if (!shown || (now[was.id] && !isTaken(was.id)) || shown.sourceId || FRAME_PREFIX + rootIdOf(doc, was.id) === key || !isOnlyCarried(shown, was)) continue;
+      if (![...slots].some(([other, { record }]) => other !== key && record?.nodes[was.id])) gone.add(was.id);
     }
   }
   // A layer with something in it that stays is needed.
@@ -318,11 +327,11 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
     if (!record || composed.has(record.frame.id) || !doc.frames[record.frame.id]) return [];
     const { id: frameId } = record.frame;
     const own = new Set(subtreeIds(doc.nodes, frameId));
-    return Object.values(record.nodes).filter((node) => !own.has(node.id) && !skip(node.id, frameId) && !isDeleted(node)).map((node) => ({ node, frameId }));
+    return Object.values(record.nodes).filter((node) => !own.has(node.id) && !skip(node.id, frameId) && !isDeleted(node)).map(({ id }) => ({ node: versionIn(record, id), frameId }));
   });
   // A layer that has left an artboard in time can have its newest text only in the stored version there. If the artboard is deleted
   // here and that is not stored yet, the text must not go with it.
-  const leftovers = [...slots.values()].flatMap(({ record }) => (record && !doc.frames[record.frame.id] ? Object.values(record.nodes).filter((node) => before.nodes[node.id]) : []));
+  const leftovers = [...slots.values()].flatMap(({ record }) => (record && !doc.frames[record.frame.id] ? Object.keys(record.nodes).filter((id) => before.nodes[id]).map((id) => versionIn(record, id)) : []));
   const { doc: next, mixed } = composeFrames(doc, records, skip, spares, leftovers);
   const { doc: followed, changed } = followRemote(before, inIndexOrder(next, index, isStored));
   const settled = countStored(followed, slots, records);
