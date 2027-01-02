@@ -3,15 +3,16 @@ import type { OpenText } from "../interaction/openText.ts";
 import type { PaletteId } from "../styles/goat2Palettes.ts";
 import { readTheme, type Theme } from "../app/preferences.ts";
 import { addComment, type CommentAnchor, deleteComment, replyToComment, resolveComment } from "../core/comments.ts";
-import { diffDocs, EMPTY_HISTORY, type History, record, replay, step } from "../core/history.ts";
+import { diffDocs, EMPTY_HISTORY, type History, type HistoryEntry, rebaseHistory, record, replay, type Replaced, step } from "../core/history.ts";
 import { addPage, createDoc, deletePage, renameDoc, renamePage } from "../core/pages.ts";
 import { applyLayerPatches, PatchError, settle } from "../core/patch.ts";
 import { dismissConflictCopy, listConflictCopies, restoreConflictCopy } from "../storage/conflicts.ts";
 import { withTimeout } from "../storage/conflictCopies.ts";
-import { drawingRoot, isLocked, rootIdOf, shallowEqual } from "../core/tree.ts";
+import { errorCode } from "../storage/types.ts";
+import { isAgents, isSameEdit, withOverrides } from "../core/versions.ts";
+import { drawingRoot, losesPlace, rootIdOf, shallowEqual } from "../core/tree.ts";
 import { checkTokenLimit, sanitizeTokens, type TokenMap } from "../core/tokens.ts";
 import type { CanvasDoc, LayerNode, LayerPatchOp, PatchResult } from "../core/types.ts";
-import { withOverrides } from "../core/versions.ts";
 import type { WheelMode } from "../renderer/camera.ts";
 import type { CanvasStorage } from "../storage/types.ts";
 import type { ConflictNotice, DocSync, SaveStatus } from "../storage/sync.ts";
@@ -59,10 +60,18 @@ interface PendingDraft {
   readonly error?: string;
 }
 
+const DRAFT_RETRY_MS = 5000;
 const UNSAVED: SaveStatus = { state: "unsaved" };
-/** What the window says about saving. Words that are only in an open text editor, or in a copy that is not stored, are not saved. */
-export const saveStatusOf = ({ status, typed, drafts }: Pick<EditorState, "status" | "typed" | "drafts">): SaveStatus =>
-  (typed || drafts.length > 0) && status.state !== "error" ? UNSAVED : status;
+const KEEPING_TEXT: SaveStatus = { state: "saving" };
+const TEXT_NOT_SAVED: SaveStatus = { state: "error", detail: "Text not saved." };
+
+/** What the window says about saving. Words that are only in an open text editor, or that no copy could take yet, are not saved. */
+export const saveStatusOf = ({ status, typed, drafts }: Pick<EditorState, "status" | "typed" | "drafts">): SaveStatus => {
+  if (status.state === "error") return status;
+  if (drafts.some(({ error }) => error)) return TEXT_NOT_SAVED;
+  if (typed) return UNSAVED;
+  return drafts.length > 0 ? KEEPING_TEXT : status;
+};
 
 export interface EditorState {
   readonly drafts: readonly PendingDraft[];
@@ -71,6 +80,8 @@ export interface EditorState {
   readonly pageId: string;
   readonly selection: readonly string[];
   readonly editingId: string | null;
+  /** The layer whose text is open, on the canvas or in the inspector. */
+  readonly typingId: string | null;
   /** An open text editor holds words that are not in the document. */
   readonly typed: boolean;
   readonly tool: Tool;
@@ -117,7 +128,7 @@ export class Editor {
   constructor(doc: CanvasDoc = createDoc()) {
     const wide = typeof innerWidth === "number" ? innerWidth : 1440;
     this.state = {
-      phase: { name: "loading" }, doc, pageId: doc.pages[0]!.id, selection: [], editingId: null, typed: false, tool: "select", history: EMPTY_HISTORY, status: { state: "saved" }, storage: null,
+      phase: { name: "loading" }, doc, pageId: doc.pages[0]!.id, selection: [], editingId: null, typingId: null, typed: false, tool: "select", history: EMPTY_HISTORY, status: { state: "saved" }, storage: null,
       drafts: [], conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= NARROW, sheetStage: "half", wheelMode: "auto", dotGrid: false,
       palette: "stock", theme: typeof document === "undefined" ? "system" : readTheme(), dialog: null, modal: null, outside: null,
     };
@@ -158,8 +169,9 @@ export class Editor {
     this.setDoc(doc, "remote", { pageId: doc.pages[0]!.id, selection: [], history: EMPTY_HISTORY, phase: { name: "ready" } });
   }
 
-  adopt(doc: CanvasDoc, changed: readonly string[]): void {
-    this.setDoc(doc, "remote");
+  adopt(doc: CanvasDoc, changed: readonly string[], replaced?: Replaced): void {
+    if (replaced) this.openText?.rebase(replaced);
+    this.setDoc(doc, "remote", replaced ? { history: rebaseHistory(this.state.history, replaced, doc) } : {});
     if (changed.length === 0) return;
     this.onPulse(changed);
     this.set({ outside: { source: "remote", ids: changed } });
@@ -184,9 +196,46 @@ export class Editor {
     }
   }
 
+  /**
+   * Notes an agent's change that is stored and shown now as one undo step. It was made after the first `at` steps of the history. `earlier`
+   * is the step of a part of the same change, which this one replaces.
+   */
+  land(step: HistoryEntry, at: number, ids: readonly string[], earlier: HistoryEntry | null = null): void {
+    const { past, future } = this.state.history;
+    if (earlier && past.includes(earlier)) this.set({ history: { past: past.map((item) => (item === earlier ? step : item)), future } });
+    else {
+      const { past: noted } = record({ past: past.slice(0, at), future: [] }, step);
+      this.set({ history: { past: [...noted, ...past.slice(at)], future: [] } });
+    }
+    if (ids.length === 0) return;
+    this.onPulse(ids);
+    this.set({ outside: { source: "agent", ids } });
+  }
+
+  startTyping(open: OpenText): void {
+    this.openText = open;
+    this.set({ typingId: open.id });
+    this.noteTyping();
+  }
+  /** Call it before the words go into the document. Changes that had to wait come in right after them. */
+  stopTyping(open: OpenText): void {
+    if (this.openText !== open) return;
+    this.openText = null;
+    this.set({ typingId: null, typed: false });
+    this.sync?.resume();
+  }
   /** Call it after each key, and after each change of the document, because agents and other windows go on working. */
   noteTyping(): void {
     this.set({ typed: this.openText?.isTyped ?? false });
+  }
+  /** The layer with words of a person that are not in the document yet. */
+  typedLayer(): string | null {
+    return this.openText?.isTyped ? this.openText.id : null;
+  }
+  /** Tells whether a document would take the place away in which a person is typing. null if nobody is typing. */
+  typingGuard(): ((next: CanvasDoc) => boolean) | null {
+    const { openText, state: { doc } } = this;
+    return openText && ((next) => losesPlace(doc, next, openText.id));
   }
 
   /** Commits token and layer changes as one immutable, undoable transaction. */
@@ -373,17 +422,20 @@ export class Editor {
   addConflict(notice: ConflictNotice): void {
     this.set({ conflicts: [...this.state.conflicts.filter((item) => item.copyKey !== notice.copyKey), notice] });
   }
-  /** Whether nobody has changed the text since `start`. */
+  /** Whether finished words can go into the document. They replace what an agent has set since `start`, and give way to another person. */
   canCommitText(start: CanvasDoc, id: string): boolean {
     const [before, current] = [start.nodes[id]!, this.state.doc.nodes[id]];
-    return current !== undefined && current.text === before.text && current.edits?.text === before.edits?.text && !isLocked(this.state.doc, id);
+    if (current?.text === undefined || current.children.length > 0) return false;
+    if (current.edits?.text !== before.edits?.text) return isAgents(current, "text") || isSameEdit(current, before, "text");
+    // Without a new note the text follows from the component, or another program has written it.
+    return current.text === before.text || ((current.instanceOf ?? current.sourceId) !== undefined && !current.overrides?.includes("text"));
   }
-  /** Puts finished words into the document. If someone has changed the text since `start`, they go into a copy instead, and the answer is false. */
+  /**
+   * Puts finished words into the document. Undo leads back to the text of an agent that they have replaced. If they cannot go there, they
+   * are kept in a copy of the artboard, and the answer is false.
+   */
   commitText(start: CanvasDoc, id: string, text: string, { ticket = {}, edit }: { ticket?: object; edit?: object } = {}): boolean {
-    if (this.canCommitText(start, id)) {
-      this.edit([{ op: "update_text", nodeId: id, text }], "Edit text");
-      return true;
-    }
+    if (this.canCommitText(start, id) && this.edit([{ op: "update_text", nodeId: id, text }], "Edit text")) return true;
     void this.saveDraft({ doc: start, id, text, ticket, ...(edit ? { edit } : {}) });
     return false;
   }
@@ -404,8 +456,11 @@ export class Editor {
   dropDrafts(edit: object): void {
     if (this.state.drafts.some((item) => item.edit === edit)) this.set({ drafts: this.state.drafts.filter((item) => item.edit !== edit) });
   }
-  async saveDraft(draft: PendingDraft): Promise<void> {
-    const pending = { ...draft, error: undefined };
+
+  /** Keeps the words in a copy. If the storage does not take it, this is tried again until it does. */
+  async saveDraft(draft: PendingDraft, isRetry = false): Promise<void> {
+    // The buttons stay where they are while the window tries again by itself.
+    const pending = isRetry ? draft : { ...draft, error: undefined };
     // An earlier version of the same edit must not be tried again after a later one.
     this.set({ drafts: [...this.state.drafts.filter((item) => item !== draft && (!draft.edit || item.edit !== draft.edit)), pending] });
     try {
@@ -417,6 +472,7 @@ export class Editor {
     } catch (error) {
       const failed = { ...draft, error: error instanceof Error ? error.message : "Storage is unavailable" };
       this.set({ drafts: this.state.drafts.map((item) => item === pending ? failed : item) });
+      setTimeout(() => void (this.state.drafts.includes(failed) && this.saveDraft(failed, true)), DRAFT_RETRY_MS);
     }
   }
 
@@ -445,7 +501,10 @@ export class Editor {
         this.changePages(doc, "Restore version", { pageId: doc.frames[frameId]!.pageId, selection: [frameId] });
         await sync.finishRestore(result);
       } else {
-        await withTimeout(dismissConflictCopy(sync.storage, copyKey, copyRev));
+        // Another window can have taken the same copy for its own edits. Then it stays there, and only the notice goes away here.
+        await withTimeout(copyRev === undefined ? Promise.resolve(false) : dismissConflictCopy(sync.storage, copyKey, copyRev)).catch((error) => {
+          if (errorCode(error) !== "conflict") throw error;
+        });
       }
       this.set({ conflicts: this.state.conflicts.filter((item) => item.copyKey !== copyKey) });
     } catch (error) {

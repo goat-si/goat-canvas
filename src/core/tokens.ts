@@ -144,6 +144,20 @@ export function styleTokensToVars(styles: StyleMap, tokens: TokenMap = NONE): St
 }
 
 /** Names of the tokens that these values use, with the tokens those refer to. */
+/** The names of the tokens that are new or have another value. */
+export const setTokens = (before: TokenMap = NONE, after: TokenMap = NONE) => Object.keys(after).filter((name) => before[name] !== after[name]);
+/** The names of the tokens that are gone. */
+export const removedTokens = (before: TokenMap = NONE, after: TokenMap = NONE) => Object.keys(before).filter((name) => !Object.hasOwn(after, name));
+
+/** The tokens that a layer names itself, whether they exist or not. What they refer to in turn is a matter of the token list. */
+export function namedTokens({ styles, attrs }: { readonly styles: StyleMap; readonly attrs: StyleMap }): string[] {
+  const names: string[] = [];
+  for (const value of [...Object.values(styles), ...Object.entries(attrs).filter(([key]) => tokenAttribute(key)).map(([, text]) => text)]) {
+    if (value.includes("$")) replaceReferences(value, (name) => "$" + names[names.push(name) - 1]!);
+  }
+  return names;
+}
+
 export function usedTokens(values: Iterable<string>, tokens: TokenMap = NONE): string[] {
   const found = new Set<string>();
   const visit = (value: string) => {

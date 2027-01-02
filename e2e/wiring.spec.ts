@@ -1,8 +1,10 @@
-import { box, expect, find, layer, open, saved, test, tool } from "./support.ts";
+import { box, expect, find, layer, open, realId, saved, test, tool } from "./support.ts";
 
 for (const input of ["inline", "inspector"]) {
   for (const change of ["edit", "delete"]) {
-    test(`${input} text survives a competing ${change}, reload and restore`, async ({ page }) => {
+    test(`${input} text survives a competing ${change} in another window, reload and restore`, async ({ page, context }) => {
+      const other = await context.newPage();
+      await open(other);
       await open(page);
       const { id } = await find(page, "Choose Team", "button");
       const target = layer(page, id);
@@ -16,13 +18,25 @@ for (const input of ["inline", "inspector"]) {
       }
       await field.fill("Local draft");
       const op = change === "edit" ? { op: "update_text", nodeId: id, text: "Remote text" } : { op: "delete", nodeId: id };
-      await tool(page, "patch_layers", { ops: [op] });
+      await tool(other, "patch_layers", { ops: [op] });
+      // The editor stays as it is, also if its layer is gone in the other window.
+      await expect(layer(other, id)).toHaveCount(change === "edit" ? 1 : 0);
+      if (input === "inline") await expect(field).toHaveText("Local draft");
+      else await expect(field).toHaveValue("Local draft");
+      await field.press("Tab");
       if (change === "edit") {
-        if (input === "inline") await expect(field).toHaveText("Local draft");
-        else await expect(field).toHaveValue("Local draft");
-        await field.press("Tab");
+        await saved(page);
+        for (const window of [page, other]) await expect(layer(window, id)).toHaveText("Local draft");
+        await expect(page.getByTestId("conflict")).toHaveCount(0);
+        await target.press("ControlOrMeta+z");
         await expect(target).toHaveText("Remote text");
-      } else await expect(target).toHaveCount(0);
+        await target.press("ControlOrMeta+Shift+z");
+        await saved(page);
+        await page.reload();
+        await expect(target).toHaveText("Local draft");
+        return;
+      }
+      await expect(target).toHaveCount(0);
       await expect(page.getByTestId("conflict")).toBeVisible();
       await saved(page);
       await page.reload();
@@ -31,8 +45,7 @@ for (const input of ["inline", "inspector"]) {
       await saved(page);
       await page.reload();
       await expect(page.locator('button[data-layer-id]', { hasText: "Local draft" })).toHaveCount(1);
-      if (change === "edit") await expect(target).toHaveText("Remote text");
-      else await expect(target).toHaveCount(0);
+      await expect(target).toHaveCount(0);
       await expect(page.getByTestId("conflict")).toHaveCount(0);
     });
   }
@@ -121,7 +134,7 @@ test("deep selection and free placement keep SVG paths inside the drawing", asyn
   } }] });
   const shape = layer(page, "shape");
   await shape.click({ modifiers: ["ControlOrMeta"] });
-  expect((await tool(page, "read_selection")).selection[0]?.id).toBe("drawing");
+  expect((await tool(page, "read_selection")).selection[0]?.id).toBe(realId(page, "drawing"));
   const place = page.getByRole("group", { name: "Place" });
   await place.getByRole("button", { name: "In line" }).click();
   await place.getByRole("button", { name: "Free" }).click();

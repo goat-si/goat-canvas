@@ -1,12 +1,12 @@
-import { expect, layer, open, saved, stylesOf, test, tool } from "./support.ts";
+import { expect, layer, open, realId, row, saved, stylesOf, test, tool } from "./support.ts";
 
 const tidyItems = ["tidy-a", "tidy-b", "tidy-c"] as const;
 
 async function selectItems(page: import("@playwright/test").Page, query: string, ids: readonly string[]) {
   const search = page.getByRole("searchbox", { name: "Search layers" });
   await search.fill(query);
-  await page.locator(`[data-row="${ids[0]}"]`).click();
-  for (const id of ids.slice(1)) await page.locator(`[data-row="${id}"]`).click({ modifiers: ["ControlOrMeta"] });
+  await row(page, ids[0]!).click();
+  for (const id of ids.slice(1)) await row(page, id).click({ modifiers: ["ControlOrMeta"] });
   await search.fill("");
   await page.getByTestId("viewport").focus();
   await page.keyboard.press("Shift+2");
@@ -63,7 +63,7 @@ test("a complete flex group distributes and tidies through its parent", async ({
     ],
   } }] });
   await selectItems(page, "Flex", ["flex-a", "flex-b", "flex-c"]);
-  expect((await tool(page, "read_selection")).selection.map((item: { id: string }) => item.id)).toEqual(["flex-a", "flex-b", "flex-c"]);
+  expect((await tool(page, "read_selection")).selection.map((item: { id: string }) => item.id)).toEqual(["flex-a", "flex-b", "flex-c"].map((id) => realId(page, id)));
   const arrange = page.getByRole("toolbar", { name: "Arrange" });
   await arrange.getByRole("button", { name: "Distribute across" }).click();
   expect(await stylesOf(page, "flex-tidy")).toMatchObject({ "justify-content": "space-between" });
@@ -101,7 +101,7 @@ test("tidies a column in a master without detaching the linked instance", async 
     { op: "create_component", nodeId: "master-stack" },
     { op: "instantiate_component", nodeId: "master-stack", parentId: "demo-mobile" },
   ] });
-  const copy = result.created.find((id: string) => id !== "master-stack");
+  const copy = result.created.find((id: string) => id !== realId(page, "master-stack"));
   expect(copy).toBeTruthy();
   await selectItems(page, "item-", ids);
   const arrange = page.getByRole("toolbar", { name: "Arrange" });
@@ -111,5 +111,5 @@ test("tidies a column in a master without detaching the linked instance", async 
   await expect(layer(page, copy)).toHaveCSS("justify-content", "space-between");
   await page.keyboard.press("ControlOrMeta+z");
   await expect(layer(page, copy)).toHaveCSS("gap", "12px");
-  expect((await tool(page, "read_layers", { id: copy })).layer.instanceOf).toBe("master-stack");
+  expect((await tool(page, "read_layers", { id: copy })).layer.instanceOf).toBe(realId(page, "master-stack"));
 });

@@ -4,7 +4,7 @@ Clean-room MIT HTML/CSS visual UI design canvas — runs standalone in any moder
 
 - **Real HTML & CSS artboards.** Every artboard renders inside its own Shadow DOM root and exports cleanly to React + Tailwind or inline-CSS HTML.
 - **People and agents edit together.** Typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, draw, export code, and comment live with visual pulse feedback. Reads that name no size answer in at most 4,000 characters. Exports of code, and of tokens as CSS, are always whole.
-- **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create) with `keepConflict: true` preserves competing HTTP 409 writes under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
+- **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create). If two windows edit one artboard at the same time, text, styles, attributes and new layers of both stay. If an agent has set the same thing as a person, the person's value stays and undo leads back to the other one. For everything else, also if two people set the same thing, the person's version is kept under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
 - **Zero network, single-file bundle.** `vite build` inlines all JS/CSS into a single `dist/index.html` (< 2 MiB, well under GOAT's 32 MiB cap) that runs under strict CSP (`default-src 'none'`).
 
 ---
@@ -51,7 +51,9 @@ All tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mcp/s
 | `list_frames` | `true` | List pages and artboard frames with geometry, `rev`, and freshness hash | `pageId?` (`"all"` for every page), `cursor?`, `full?` |
 | `read_layers` | `true` | Read a page, artboard or layer. Large ones come as an `outline`, one line a layer | `id`, `format?` (`"outline"\|"brief"\|"tree"\|"html"`), `depth?` (`0–48`), `styles?`, `drawings?`, `maxChars?`, `cursor?` |
 | `find_layers` | `true` | Search layers by text/name, tag, same drawing, or resolved CSS styles with `byFrame` breakdown | `query?`, `tag?`, `like?`, `styleFilters?`, `frameId?`, `limit?` (`1–200`) |
-| `patch_layers` | `false` | Atomically apply patch ops as one undo step with optimistic `expectedRev` | `ops[]` ([16 operations](docs/M0-CONTRACTS.md#contract-3-layer-model--atomic-patch-ops-goat-canvas), optional `parseTailwind` on `insert`), `expectedRev?`, `label?` |
+| `patch_layers` | `false` | Apply patch ops as one undo step with optimistic `expectedRev`. Each artboard is saved as a whole or not at all | `ops[]` ([16 operations](docs/M0-CONTRACTS.md#contract-3-layer-model--atomic-patch-ops-goat-canvas), optional `parseTailwind` on `insert`), `expectedRev?`, `label?` |
+| `create_component` | `false` | Mark a layer or artboard as a master in place | `nodeId`, `expectedRev?` |
+| `instantiate_component` | `false` | Create a linked instance in a container or on a page | `nodeId` (master), `parentId`, `index?`, `expectedRev?` |
 | `mark_working` | `true` | Show a person which layers an agent is at work on, before a longer job | `nodeIds[]`, `label?`, `ttlMs?` |
 | `clear_working` | `true` | Take these marks away again | `nodeIds?` |
 | `read_selection` | `true` | Read currently selected frame/layer IDs (composer chips) | `full?` |
@@ -59,20 +61,37 @@ All tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mcp/s
 | `read_code` | `true` | Export React+Tailwind, React inline-style, HTML fragment, standalone HTML, or `@theme` CSS | `id?`, `format?` (`"react"\|"react-inline"\|"html"\|"html-standalone"\|"theme-css"`), `includeNodeIds?` |
 | `read_asset` | `true` | Export vector SVG, a clickable prototype of a page, or the whole document, up to 30,000 characters | `format` (`"svg"\|"prototype-html"\|"canvas-json"`), `id?` |
 | `comments` | `false` | List, add, reply to, resolve, or reopen canvas comment pins | `action?` (`"list"\|"add"\|"reply"\|"resolve"\|"reopen"`), `id?`, `commentId?`, `body?`, `author?`, `pageId?`, `includeResolved?` |
-| `create_component` | `false` | Mark a layer or artboard as a master in place | `nodeId`, `expectedRev?` |
-| `instantiate_component` | `false` | Create a linked instance in a container or on a page | `nodeId` (master), `parentId`, `index?`, `expectedRev?` |
 | `list_components` | `true` | List components with place, number of instances and the names of the texts inside | *(none)* |
 | `reset_instance_overrides` | `false` | Give an instance, or one layer in it, back to its component | `nodeId`, `fields?`, `expectedRev?` |
 | `arrange_layers` | `false` | Align, distribute or tidy up artboards or absolute layers, from where they are drawn | `nodeIds[]`, `mode`, `gap?`, `expectedRev?` |
 | `list_tokens` | `true` | List design tokens (`Color`, `Spacing`, `Radius`, `Font`) as JSON, `:root` CSS, or Tailwind `@theme` CSS | `prefix?`, `format?` (`"json"\|"css"\|"tailwind"`), `includeUsage?` |
-| `patch_tokens` | `false` | Atomically upsert, rename, or delete tokens (with optional `replaceWith`) using `expectedTokenHash` | `ops[]` (`upsert\|rename\|delete`), `expectedTokenHash?`, `label?`, `overrideLocked?` |
+| `patch_tokens` | `false` | Upsert, rename, or delete tokens (with optional `replaceWith`) as one undo step, using `expectedTokenHash` | `ops[]` (`upsert\|rename\|delete`), `expectedTokenHash?`, `label?`, `overrideLocked?` |
 | `import_html` | `false` | Convert sanitized plain HTML+Tailwind (`<= 512 KiB`, no JSX expressions) into canvas layers | `parentId`, `html`, `index?`, `viewportWidth?`, `expectedRev?`, `label?` |
 | `read_styles` | `true` | Read effective cascaded styles for 1–100 layers with `$token` expansion and `notFound[]` | `ids[]`, `properties?` |
 | `measure_layers` | `true` | Measure live DOM or estimated bounds, `textContent`, component metadata, and `rev` for 1–100 layers | `ids[]`, `fields?` |
 | `list_fonts` | `true` | Inspect loaded browser fonts, built-in stacks, and document-used families, reporting `missing[]` non-fatally | `familyNames?` |
-| `patch_pages` | `false` | Atomically create, rename, reorder (full permutation), or delete pages (`force: true` for non-empty) | `ops[]` (`create\|rename\|reorder\|delete`), `expectedRev?`, `label?` |
+| `patch_pages` | `false` | Create, rename, reorder (full permutation), or delete pages as one undo step (`force: true` for non-empty) | `ops[]` (`create\|rename\|reorder\|delete`), `expectedRev?`, `label?` |
 
-`patch_layers` is all-or-nothing: any invalid op or stale `expectedRev` applies zero mutations and returns a structured `ToolError` (`invalid_args`, `not_found`, `conflict`, etc.). Successful calls return `{ applied, created, createdIds, changed, dropped, frames, rev, summary }`, where `dropped[]` lists any unsafe HTML/CSS stripped by the sanitizer. A change of more than 20 layers answers `changedTotal` instead of `changed`. `found` and `copiedIds` name the layers that `find` and `duplicate` led to, and `notes` what is worth knowing.
+If an op of `patch_layers` is invalid or an `expectedRev` is stale, nothing is applied and the answer is a structured `ToolError` (`invalid_args`, `not_found`, `conflict`, etc.). Successful calls return `{ applied, created, createdIds, ids?, changed, dropped, frames, rev, artboards?, summary }`, where `dropped[]` lists any unsafe HTML/CSS stripped by the sanitizer. A change of more than 20 layers answers `changedTotal` instead of `changed`. `found` and `copiedIds` name the layers that `find` and `duplicate` led to, and `notes` what is worth knowing.
+
+Several agents can work on one document at once. A tool that changes something answers after the change is in the shared
+storage. If someone else stored first, the same operations run again on the newer version.
+
+- **Use the IDs from the answer.** An ID that an agent chooses for a new layer gets a random ending, so that two agents never
+  choose the same one. `ids` leads from the chosen IDs to the real ones. Within the same call the chosen ID works.
+- **Each artboard is saved on its own.** What is saved stays. If not all of a change could be saved, the answer is `partly_saved`, and
+  `artboards` names each one as `stored`, `conflict`, `unknown`, `refused` or `not_tried`. The operations for `not_tried` can be sent again,
+  with the IDs from the answer.
+- **`conflict`** carries `currentRev` and means that nothing was applied. A named revision no longer holds, the layer is gone, or
+  someone else has just changed the same thing.
+- **Tokens and pages** are saved in the same way. If only a part of the artboards has the new name of a token, the old name stays in the
+  list. The answer names it, and a `delete` with `replaceWith` finishes the change.
+- **`unconfirmed`** comes when the storage has not confirmed a write within 10 seconds. Read the artboard once more before you send
+  the change again. If that answer has a `warning`, the storage is still not sure, so read again a little later.
+- **`split_needed`** means that artboards need each other, for example two new ones with links to each other. Nothing was applied, and
+  the answer says how to split the change.
+
+See [Agents](docs/ARCHITECTURE.md#agents) for all answers.
 
 Both component tools return the same patch result. Send the master ID as `nodeId` and read the
 instance ID from `createdIds[0]`. For a guarded cross-artboard edit, pass an `expectedRev` map
@@ -195,15 +214,15 @@ offer the HTML as selectable text to save yourself.
 
 ## Storage Sync & Conflict Recovery
 
-- **Inside GOAT:** Uses `window.goat.storage` with `getWithRev`, `onChange`, and optimistic `set(key, value, { expectedRev, keepConflict: true })` (including `expectedRev: 0` on first create). On HTTP 409 conflicts, the losing payload is preserved under `conflict/<key>/<ms>`.
+- **Inside GOAT:** Uses `window.goat.storage` with `getWithRev`, `onChange`, and optimistic `set(key, value, { expectedRev, keepConflict: false })` (including `expectedRev: 0` on first create). On HTTP 409 conflicts, text, styles, attributes and new layers go on top of the newer version. For any other edit of a person Canvas writes `conflict/<key>/<ms>`.
 - **Standalone browser:** Uses IndexedDB with identical revision rules and cross-tab `BroadcastChannel` sync (falling back to in-memory storage inside restricted sandboxes).
 - **Open text editors.** Words that you are still typing are not stored yet, and the status says "Unsaved changes". They are stored
   when you leave the text, and when the page is hidden, loaded again or closed. The editor stays open when you come back. If
   someone else has changed the text meanwhile, your words wait in the editor until you leave it, and the status says so. If the
   window crashes, the words are lost. When a page is loaded again or closed right after a key, the browser can be faster than the save.
-- **Recover text edits.** If a layer changes while you type, committing stores your draft as a conflict copy.
-  Restore it beside the current artboard or discard it. Saved copies are available after reloading. Storage retains
-  the latest 20 copies. If a draft cannot be saved, copy its text or retry before closing the tab.
+- **Text edits.** Changes of others do not close or change an open text editor. Your words replace what an agent has set meanwhile. If another person has changed the text, or if the layer was deleted, committing stores your draft as a conflict copy. So does loading the page again or closing it while the editor is open.
+  Restore it beside the current artboard or discard it. Saved copies are available after reloading. They stay
+  until you restore or discard them. If a draft cannot be saved, copy its text or retry before closing the tab.
 - **Conflict & offline helpers (`src/storage/conflicts.ts`):** Provides `listConflictCopies`, `restoreConflictCopy` (non-destructive side-by-side or replace mode), `dismissConflictCopy`, and a bounded key-coalescing `OfflineWriteQueue` for replaying queued offline writes safely.
 
 ---

@@ -1,14 +1,15 @@
-import { isProjectedRevision, nextFrameRevision } from "./frameRevision.ts";
+import { isProjectedRevision, passingRevision } from "./frameRevision.ts";
+import { MAX_STORED_MESSAGES } from "./comments.ts";
 import { createDoc } from "./pages.ts";
-import { checkedRoles, parseLinks, reconcileComponents } from "./components.ts";
+import { checkedRoles, dropNested, dropOrphans, parseLinks, reconcileComponents } from "./components.ts";
 import { isId } from "./ids.ts";
 import { mergeRecord, sanitizeStyles } from "./css.ts";
 import { repairTree } from "./history.ts";
 import { MAX_FRAME, MAX_LAYERS, MIN_FRAME } from "./patch.ts";
 import { cleanName, cleanText, isAllowedTag, isContainerTag, isSvgTag, isVoidTag, sanitizeAttrs } from "./sanitizer.ts";
 import { checkTokenLimit, replaceReferences, sanitizeTokens, type TokenMap } from "./tokens.ts";
-import { sameNode, shallowEqual, subtreeIds } from "./tree.ts";
-import { mergeVersions, parseEdits, sameEdits, splitText } from "./versions.ts";
+import { orderBack, sameList, sameNode, shallowEqual, subtreeIds } from "./tree.ts";
+import { mergeVersions, parseEdits, sameEdits, splitTexts } from "./versions.ts";
 import type { ArtboardFrame, CanvasComment, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 
 export const INDEX_KEY = "canvas/index";
@@ -19,6 +20,11 @@ export const CONFLICT_PREFIX = "conflict/";
 export interface FrameRecord {
   readonly frame: ArtboardFrame;
   readonly nodes: Readonly<Record<string, LayerNode>>;
+  /**
+   * The layers that a list names as they were written, if one of them is not stored here. A group that waits here only until its new
+   * artboard has the newest version can stand alone, and the order of the layers in it can be what is newest.
+   */
+  readonly lists?: Readonly<Record<string, readonly string[]>>;
 }
 export interface IndexRecord {
   readonly tokens?: TokenMap;
@@ -65,34 +71,51 @@ function parse(text: string): Raw | null {
   }
 }
 
+/** Reads one stored layer. The root of an artboard has no parent. */
+export function parseLayer(item: unknown, dropped: string[] = []): LayerNode | null {
+  if (!isObject(item) || !isId(item.id) || typeof item.tag !== "string" || !isAllowedTag(item.tag)) {
+    dropped.push("stored layer: not readable");
+    return null;
+  }
+  const name = cleanName(typeof item.name === "string" ? item.name : "") || item.tag;
+  return {
+    id: item.id, tag: item.tag, name, parentId: isId(item.parentId) ? item.parentId : null,
+    children: Array.isArray(item.children) ? item.children.filter(isId) : [],
+    styles: mergeRecord({}, sanitizeStyles(item.styles as never, dropped, `"${name}"`)),
+    attrs: mergeRecord({}, sanitizeAttrs(item.tag, item.attrs as never, dropped, `"${name}"`)),
+    ...(typeof item.text === "string" && !isVoidTag(item.tag) ? { text: cleanText(item.text) } : {}),
+    ...(item.hidden === true ? { hidden: true } : {}),
+    ...(item.locked === true ? { locked: true } : {}),
+    ...parseLinks(item),
+    ...(typeof item.moves === "number" && item.moves > 0 ? { moves: Math.trunc(number(item.moves, 0)) } : {}),
+    ...parseEdits(item.edits),
+  };
+}
+
+/** Reads the place and the size of a stored artboard. */
+export function parsePlace(raw: unknown): ArtboardFrame | null {
+  if (!isObject(raw) || !isId(raw.id) || !isId(raw.pageId)) return null;
+  const restoredFrom = typeof raw.restoredFrom === "string" && /^conflict\/canvas\/frame\/[A-Za-z0-9_-]{1,64}\/\d+$/.test(raw.restoredFrom) ? raw.restoredFrom : undefined;
+  return {
+    id: raw.id, pageId: raw.pageId, x: number(raw.x, 0), y: number(raw.y, 0), width: size(raw.width, 1440),
+    height: size(raw.height, 900), rev: Math.max(0, Math.trunc(number(raw.rev, 0))),
+    ...(restoredFrom ? { restoredFrom } : {}),
+  };
+}
+
 /** Reads a stored artboard. Stored text is as untrusted as pasted text, so each layer passes the sanitizer again. */
-export function parseFrame(text: string, dropped: string[] = []): FrameRecord | null {
+export function parseFrame(text: string, dropped: string[] = [], guests = true): FrameRecord | null {
   const raw = parse(text);
-  if (!raw || !isObject(raw.frame) || !isId(raw.frame.id) || !isId(raw.frame.pageId) || !Array.isArray(raw.nodes)) return null;
+  const frame = raw && parsePlace(raw.frame);
+  if (!frame || !Array.isArray(raw.nodes)) return null;
   // Two artboards that merge can pass the limit of the patch engine a little. Cutting the list would lose layers.
   if (raw.nodes.length > MAX_LAYERS * 4) return null;
-  const id = raw.frame.id;
+  const { id } = frame;
   const nodes: Record<string, LayerNode> = {};
   for (const item of raw.nodes) {
-    if (!isObject(item) || !isId(item.id) || nodes[item.id] || typeof item.tag !== "string" || !isAllowedTag(item.tag)) {
-      dropped.push("stored layer: not readable");
-      continue;
-    }
-    const isRoot = item.id === id;
-    if (isRoot ? !isContainerTag(item.tag) : !isId(item.parentId)) continue;
-    const name = cleanName(typeof item.name === "string" ? item.name : "") || item.tag;
-    nodes[item.id] = {
-      id: item.id, tag: item.tag, name, parentId: isRoot ? null : (item.parentId as string),
-      children: Array.isArray(item.children) ? item.children.filter(isId) : [],
-      styles: mergeRecord({}, sanitizeStyles(item.styles as never, dropped, `"${name}"`)),
-      attrs: mergeRecord({}, sanitizeAttrs(item.tag, item.attrs as never, dropped, `"${name}"`)),
-      ...(typeof item.text === "string" && !isVoidTag(item.tag) ? { text: cleanText(item.text) } : {}),
-      ...(item.hidden === true ? { hidden: true } : {}),
-      ...(item.locked === true ? { locked: true } : {}),
-      ...parseLinks(item),
-      ...(typeof item.moves === "number" && item.moves > 0 ? { moves: Math.trunc(number(item.moves, 0)) } : {}),
-      ...parseEdits(item.edits),
-    };
+    const node = parseLayer(item, dropped);
+    if (!node || nodes[node.id] || (node.id === id ? !isContainerTag(node.tag) : node.parentId === null)) continue;
+    nodes[node.id] = node.id === id ? { ...node, parentId: null } : node;
   }
   if (!nodes[id]) return null;
   for (const node of Object.values(nodes)) {
@@ -102,15 +125,16 @@ export function parseFrame(text: string, dropped: string[] = []): FrameRecord | 
       delete nodes[node.id];
     }
   }
-  const restoredFrom = typeof raw.frame.restoredFrom === "string" && /^conflict\/canvas\/frame\/[A-Za-z0-9_-]{1,64}\/\d+$/.test(raw.frame.restoredFrom)
-    ? raw.frame.restoredFrom : undefined;
-  const frame: ArtboardFrame = {
-    id, pageId: raw.frame.pageId, x: number(raw.frame.x, 0), y: number(raw.frame.y, 0), width: size(raw.frame.width, 1440),
-    height: size(raw.frame.height, 900), rev: Math.max(0, Math.trunc(number(raw.frame.rev, 0))),
-    ...(restoredFrom ? { restoredFrom } : {}),
-  };
   const whole = repairTree({ ...createDoc(), pages: [{ id: frame.pageId, name: "", frameIds: [id] }], frames: { [id]: frame }, nodes });
-  return whole.frames[id] ? { frame, nodes: checkedRoles(whole, id) } : null;
+  if (!whole.frames[id]) return null;
+  const lists = Object.values(nodes).filter(({ id: layer, children }) => whole.nodes[layer] && children.some((child) => !whole.nodes[child])).map(({ id: layer, children }) => [layer, children] as const);
+  return { frame, nodes: checkedRoles(whole, id, guests), ...(lists.length > 0 ? { lists: Object.fromEntries(lists) } : {}) };
+}
+
+/** A stored layer to be merged with other versions of it, with everything that its list names. */
+export function versionIn({ nodes, lists }: FrameRecord, id: string): LayerNode {
+  const list = lists && Object.hasOwn(lists, id) ? lists[id] : undefined;
+  return list ? { ...nodes[id]!, children: list } : nodes[id]!;
 }
 
 export function parseIndex(text: string): IndexRecord | null {
@@ -156,7 +180,7 @@ const LAST_DATE = 8.64e15;
 export function parseComment(text: string): CanvasComment | null {
   const raw = parse(text)?.comment;
   if (!isObject(raw) || !isId(raw.id) || !isId(raw.pageId) || !Array.isArray(raw.messages)) return null;
-  const messages = raw.messages.filter((item): item is Raw => isObject(item) && isId(item.id) && typeof item.body === "string").slice(0, 500).map((item) => ({
+  const messages = raw.messages.filter((item): item is Raw => isObject(item) && isId(item.id) && typeof item.body === "string").slice(0, MAX_STORED_MESSAGES).map((item) => ({
     id: item.id as string, author: cleanName(typeof item.author === "string" ? item.author : "") || "Unknown", body: cleanText(item.body as string).slice(0, 4000), at: Math.min(LAST_DATE, Math.max(0, number(item.at, 0))),
   }));
   if (messages.length === 0) return null;
@@ -172,7 +196,7 @@ export function parseComment(text: string): CanvasComment | null {
  */
 export function composeFrames(
   doc: CanvasDoc, records: readonly FrameRecord[], skip: (layer: string, frameId: string) => boolean = () => false,
-  spares: readonly { readonly node: LayerNode; readonly frameId: string }[] = [],
+  spares: readonly { readonly node: LayerNode; readonly frameId: string }[] = [], leftovers: readonly LayerNode[] = [],
 ): { doc: CanvasDoc; mixed: ReadonlySet<string> } {
   const placed = new Set(records.map(({ frame }) => frame.id));
   const nodes: Record<string, LayerNode> = {};
@@ -193,8 +217,10 @@ export function composeFrames(
     else shown.delete(node.id);
   };
   for (const id in doc.frames) if (!placed.has(id)) for (const layer of subtreeIds(doc.nodes, id)) offer(doc.nodes[layer]!, id, true);
-  for (const { frame, nodes: layers } of records) for (const layer in layers) if (!skip(layer, frame.id)) offer(layers[layer]!, frame.id);
+  for (const record of records) for (const layer in record.nodes) if (!skip(layer, record.frame.id)) offer(versionIn(record, layer), record.frame.id);
   for (const { node, frameId } of spares) offer(node, frameId);
+  // What a layer has in an artboard that is about to be deleted says nothing about its place.
+  for (const node of leftovers) if (nodes[node.id]) versions.get(node.id)!.push({ node, local: false });
   for (const [id, all] of versions) {
     if (all.length < 2) continue;
     // What is stored first, so that a local version only counts where it knows more.
@@ -210,14 +236,11 @@ export function composeFrames(
   const sorted = Object.fromEntries(Object.keys(nodes).sort().map((id) => [id, nodes[id]!]));
   const repaired = repairTree({ ...doc, nodes: sorted, frames });
   const whole = { ...repaired, nodes: { ...repaired.nodes } };
-  for (const id of Object.keys(whole.nodes)) {
-    if (whole.nodes[id]!.text === undefined || whole.nodes[id]!.children.length === 0) continue;
-    const { node, child } = splitText(whole.nodes[id]!, (wanted) => whole.nodes[wanted]);
-    whole.nodes[id] = node;
-    if (!child) continue;
-    whole.nodes[child.id] = child;
-    origin.set(child.id, origin.get(id)!);
-    if (shown.has(id)) shown.add(child.id);
+  dropOrphans(whole.nodes);
+  for (const id in whole.frames) dropNested(whole.nodes, id);
+  for (const [layer, box] of splitTexts(whole.nodes)) {
+    origin.set(layer, origin.get(box)!);
+    if (shown.has(box)) shown.add(layer);
   }
   // A layer that followed its parent into another artboard has moved too, although no record says so yet.
   const carried: Record<string, LayerNode> = {};
@@ -286,8 +309,10 @@ export function followRemote(before: CanvasDoc, after: CanvasDoc): { doc: Canvas
     // Do not consume the first authored revision after a projection merely
     // by observing it. A watcher and a fresh reader must see the same token.
     if (!old || (isProjectedRevision(now.rev) && now.rev !== old.rev)) frames[id] = now;
-    else if (moved || touched.has(id)) frames[id] = { ...now, rev: nextFrameRevision(Math.max(old.rev, now.rev)) };
-    else frames[id] = old.rev >= now.rev ? old : now;
+    // A higher revision than the one shown so far is new here as well. Whoever has written it can go on with the number it was told.
+    else if (moved || touched.has(id)) frames[id] = now.rev > old.rev ? now : { ...now, rev: passingRevision() };
+    // Once the stored version shows the same, its revision counts again.
+    else frames[id] = old.rev >= now.rev && !(isProjectedRevision(old.rev) && !isProjectedRevision(now.rev)) ? old : now;
   }
   // An artboard from which something only disappeared is pointed out as a whole.
   const marked = new Set([...changed].map((layer) => is.get(layer)));
@@ -301,13 +326,22 @@ export function dropFrame(doc: CanvasDoc, frameId: string): CanvasDoc {
   return repairTree({ ...doc, frames });
 }
 
-/** Keeps what either side added, deleted or renamed since `base`. If both renamed a page, the local name stays. */
+/**
+ * Keeps what either side added, deleted or renamed since `base`. If both renamed a page, the local name stays. A new order of the
+ * artboards stays if only one side has changed it, else the other side decides.
+ */
 export function mergePageLists(base: readonly CanvasPage[], mine: readonly CanvasPage[], theirs: readonly CanvasPage[]): readonly CanvasPage[] {
   const find = (pages: readonly CanvasPage[], id: string) => pages.find((page) => page.id === id);
   const kept = theirs.filter((page) => find(mine, page.id) || !find(base, page.id)).map((page) => {
     const local = find(mine, page.id);
     const before = find(base, page.id);
-    return local && before && local.name !== before.name ? { ...page, name: local.name } : page;
+    if (!local || !before) return page;
+    const common = (list: readonly string[], other: readonly string[]) => list.filter((id) => other.includes(id));
+    const reordered = !sameList(common(local.frameIds, before.frameIds), common(before.frameIds, local.frameIds));
+    // A new artboard that does not stand at the end was put there.
+    const known = local.frameIds.map((id) => before.frameIds.includes(id));
+    const placed = known.lastIndexOf(true) > known.indexOf(false) && known.includes(false);
+    return { ...page, name: local.name !== before.name ? local.name : page.name, frameIds: reordered || placed ? orderBack(local.frameIds, before.frameIds, page.frameIds) : page.frameIds };
   });
   const merged = [...kept, ...mine.filter((page) => !find(base, page.id) && !find(theirs, page.id))];
   return merged.length > 0 ? merged : mine;

@@ -192,8 +192,17 @@ export class FrameRenderer {
     if (before && before.children.length === 0) element.textContent = "";
     // Drawn before any is placed: a child may take a layer out of this very element.
     const children = node.children.map((id) => doc.nodes[id]).filter((child) => child !== undefined).map((child) => this.draw(doc, child, seen));
+    // Taking an element out of the page, even for a moment, ends the typing in it. So the others move around that one.
+    const typed = this.editing === null ? null : this.elements.get(this.editing) ?? null;
+    const fixed = typed && children.find((child) => child.contains(typed) && child.parentNode === element);
     let cursor = element.firstChild;
     for (const drawn of children) {
+      while (drawn === fixed && cursor && cursor !== drawn) {
+        const next: ChildNode | null = cursor.nextSibling;
+        element.append(cursor);
+        this.writes += 1;
+        cursor = next;
+      }
       if (drawn === cursor) cursor = cursor.nextSibling;
       else {
         element.insertBefore(drawn, cursor);

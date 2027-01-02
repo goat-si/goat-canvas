@@ -5,38 +5,13 @@ import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { DocSync, type SaveStatus } from "../../src/storage/sync.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
 import { sampleDoc, treeProblems } from "../helpers.ts";
+import { generator, unreliable } from "./unreliable.ts";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
-
-function generator(seed: number) {
-  let state = seed;
-  return (limit: number) => {
-    state = (state * 48271) % 2147483647;
-    return state % limit;
-  };
-}
-
-/** Answers late, and now and then loses the answer of a write that did land. */
-function unreliable(storage: CanvasStorage, random: (limit: number) => number, calm: () => boolean): CanvasStorage {
-  const late = async <T>(work: () => Promise<T>, write: boolean): Promise<T> => {
-    await new Promise((resolve) => setTimeout(resolve, random(60)));
-    const result = await work();
-    await new Promise((resolve) => setTimeout(resolve, random(60)));
-    if (write && !calm() && random(12) === 0) throw new Error("storage_timeout");
-    return result;
-  };
-  return {
-    ...storage,
-    getWithRev: (key) => late(() => storage.getWithRev(key), false),
-    set: (key, value, options) => late(() => storage.set(key, value, options), true),
-    delete: (key, options) => late(() => storage.delete(key, options), true),
-    onChange: (callback) => storage.onChange((event) => setTimeout(callback, random(80), event)),
-  };
-}
 
 const content = (doc: CanvasDoc) => ({
   frames: Object.fromEntries(Object.values(doc.frames).map((frame) => [frame.id, { ...frame, rev: 0 }])),
@@ -72,12 +47,9 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   let calm = false;
   let writes = 0;
   const watcherWrites: string[] = [];
-  // Old conflict copies are pruned on purpose, so every copy ever written counts here.
-  const copies: string[] = [];
-  cells.listeners.add(({ key, op, source }) => {
+  cells.listeners.add(({ key, source }) => {
     writes += 1;
     if (source === "watcher") watcherWrites.push(key);
-    if (op === "set" && key.startsWith("conflict/")) copies.push(cells.cells.get(key)!.value!);
   });
   const limited = (storage: CanvasStorage): CanvasStorage => ({
     ...storage, maxValueBytes: limit,
@@ -86,7 +58,7 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   const open = async (name: string): Promise<Client> => {
     const client: Client = { doc: sampleDoc(), sync: null as unknown as DocSync, status: { state: "saved" } };
     client.sync = new DocSync(unreliable(limited(memoryStorage(cells, name)), random, () => calm), {
-      getDoc: () => client.doc, adopt: (doc) => void (client.doc = doc), onStatus: (status) => void (client.status = status), onConflict: () => {},
+      getDoc: () => client.doc, onStatus: (status) => void (client.status = status), onConflict: () => {}, adopt: (doc) => void (client.doc = doc),
     });
     const loading = client.sync.load();
     await vi.advanceTimersByTimeAsync(2000);
@@ -110,11 +82,12 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
     const ids = Object.keys(client.doc.nodes);
     const pick = () => ids[random(ids.length)]!;
     const id = `n${seed}-${i}`;
-    const src = image((random(3) + 1) * 8000);
+    // The large ones are stored next to the artboard, in pieces.
+    const src = image([8000, 16_000, 24_000, 40_000, 64_000][random(5)]!);
     const ops: LayerPatchOp[] = [
-      { op: "insert", parentId: pick(), node: { id, tag: "div" } }, { op: "move", nodeId: pick(), parentId: pick(), index: random(3) }, { op: "move", nodeId: pick(), parentId: pick() },
-      { op: "rename", nodeId: pick(), name: `Name ${i}` }, { op: "insert", parentId: "page-1", node: { id, tag: "div" } }, { op: "delete", nodeId: pick() },
-      { op: "insert", parentId: pick(), node: { id, tag: "img", attrs: { src } } },
+      { op: "insert", parentId: pick(), node: { id, tag: "div", name: id } }, { op: "move", nodeId: pick(), parentId: pick(), index: random(3) }, { op: "move", nodeId: pick(), parentId: pick() },
+      { op: "rename", nodeId: pick(), name: `Name ${i}` }, { op: "insert", parentId: "page-1", node: { id, tag: "div", name: id } }, { op: "delete", nodeId: pick() },
+      { op: "insert", parentId: pick(), node: { id, tag: "img", name: id, attrs: { src } } },
     ];
     const target = pick();
     const typed: LayerPatchOp = random(2) === 0 ? { op: "update_text", nodeId: target, text: `typed-${i}.` } : { op: "update_attrs", nodeId: target, attrs: { title: `typed-${i}.` } };
@@ -146,6 +119,7 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
   expect(settled, `writes for ${edits} edits`).toBeLessThan(edits * 6);
 
   const fresh = await open("fresh");
+  const copies = [...cells.cells].flatMap(([key, { value }]) => (key.startsWith("conflict/") && value !== null ? [value] : []));
   const everyone = [...people, watcher, fresh];
   // What does not fit into the storage must at least still be on the screen of the person who made it.
   const kept = [...copies, ...[...cells.cells.values()].map((cell) => cell.value ?? ""), ...people.map(({ doc }) => JSON.stringify(Object.values(doc.nodes)))].join("\n");

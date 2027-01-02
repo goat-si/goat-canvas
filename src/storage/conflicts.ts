@@ -189,6 +189,21 @@ export function matchesCopy(doc: CanvasDoc, id: string, record: NonNullable<Retu
   });
 }
 
+/** What a stored artboard shows, and where. It is the same text for the same design, because IDs, revisions and edit notes do not count. `withIds` tells apart which of two equal layers comes first. */
+export function lookOf(value: string, withIds = false): string {
+  const record = parseFrame(value);
+  if (!record) return value;
+  const { pageId, x, y, width, height, id } = record.frame;
+  const layers = subtreeIds(record.nodes, id);
+  const numbers = new Map(layers.map((layer, i) => [layer, `#${i}`]));
+  const sorted = (map: Readonly<Record<string, string>>) => Object.entries(map).sort(([a], [b]) => (a < b ? -1 : 1));
+  return JSON.stringify([pageId, x, y, width, height, ...(withIds ? layers : []), ...layers.map((layer) => {
+    const node = remapLinks(record.nodes[layer]!, numbers);
+    return [node.tag, node.name, node.text ?? null, Boolean(node.hidden), Boolean(node.locked), node.children.length, sorted(node.styles), sorted(node.attrs),
+      node.component ?? null, node.instanceOf ?? null, node.sourceId ?? null, node.overrides ?? [], node.linkToArtboardId ?? null, node.transition ?? null];
+  })]);
+}
+
 /** Restores a conflict copy into `doc` (side-by-side by default so neither version is lost) and optionally dismisses the copy. */
 export async function restoreConflictCopy(
   storage: CanvasStorage,
@@ -198,7 +213,7 @@ export async function restoreConflictCopy(
 ): Promise<RestoreConflictResult> {
   assertConflictKey(copyKey);
   const stored = await readConflictCopy(storage, copyKey);
-  const parsed = stored?.value ? parseFrame(stored.value) : null;
+  const parsed = stored?.value ? parseFrame(stored.value, [], false) : null;
   if (!stored || !parsed || parsed.frame.id !== parseConflictKey(copyKey)?.frameId) throw new Error("conflict_copy_unreadable");
 
   const mode = options.mode ?? "side-by-side";

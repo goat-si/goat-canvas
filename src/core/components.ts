@@ -53,14 +53,12 @@ export function parseLinks(raw: Record<string, unknown>): Partial<LayerNode> {
   };
 }
 
-/** Validate roles against the repaired parent tree. A missing external master can still arrive in another record. */
-export function checkedRoles(doc: CanvasDoc, frameId: string): CanvasDoc["nodes"] {
-  if (!Object.values(doc.nodes).some((node) => node.instanceOf || node.sourceId || node.component)) return doc.nodes;
-  const nodes = { ...doc.nodes };
+/** Takes the role from a component or an instance that two windows have put into another one between them, as nobody could alone. */
+export function dropNested(nodes: Record<string, LayerNode>, frameId: string, guests = false): void {
   const linked = new Map<string, "master" | "instance">();
   for (const id of subtreeIds(nodes, frameId)) {
     const node = nodes[id]!;
-    const nested = node.parentId && linked.get(node.parentId);
+    const nested = (node.parentId && linked.get(node.parentId)) || (guests && node.sourceId && node.parentId === frameId ? "instance" : undefined);
     if ((nested && (node.component || node.instanceOf)) || (node.sourceId && nested !== "instance")) {
       const { component, instanceOf, sourceId, overrides, ...rest } = node;
       nodes[id] = rest;
@@ -69,12 +67,41 @@ export function checkedRoles(doc: CanvasDoc, frameId: string): CanvasDoc["nodes"
     else if (node.component) linked.set(id, "master");
     else if (node.instanceOf) linked.set(id, "instance");
   }
+}
+
+/**
+ * Validate roles against the repaired parent tree. A missing external master can still arrive in another record. With `guests`, a layer
+ * of an instance that has gone to another artboard ahead of it stays one. It hangs from the artboard, where no such layer can be else.
+ */
+export function checkedRoles(doc: CanvasDoc, frameId: string, guests = false): CanvasDoc["nodes"] {
+  if (!Object.values(doc.nodes).some((node) => node.instanceOf || node.sourceId || node.component)) return doc.nodes;
+  const nodes = { ...doc.nodes };
+  dropNested(nodes, frameId, guests);
   for (const node of Object.values(nodes)) {
     if (!node.instanceOf) continue;
     const master = nodes[node.instanceOf];
     if ((master && (!master.component || master.tag !== node.tag)) || !bySource(nodes, node)) detachInstance(nodes, node.id);
   }
   return nodes;
+}
+
+/** Whether the component decides if a layer of a stored record is there: it belongs to an instance that still is one in `doc`, or that is gone. */
+export function followsMaster(doc: CanvasDoc, stored: CanvasDoc["nodes"], id: string): boolean {
+  let at: LayerNode | undefined = stored[id];
+  while (at?.sourceId) at = at.parentId ? stored[at.parentId] : undefined;
+  return Boolean(stored[id]?.sourceId && at?.instanceOf && (!doc.nodes[at.id] || doc.nodes[at.id]!.instanceOf));
+}
+
+/** Layers of an instance without the instance around them become plain layers. */
+export function dropOrphans(nodes: Record<string, LayerNode>): void {
+  for (const id of Object.keys(nodes)) {
+    if (!nodes[id]!.sourceId) continue;
+    let above: LayerNode | undefined = nodes[id];
+    while (above && !above.instanceOf) above = above.parentId ? nodes[above.parentId] : undefined;
+    if (above) continue;
+    const { sourceId, overrides, ...rest } = nodes[id]!;
+    nodes[id] = rest;
+  }
 }
 
 export function remapLinks(node: LayerNode, ids: ReadonlyMap<string, string>): LayerNode {
@@ -140,6 +167,16 @@ function bySource(nodes: CanvasDoc["nodes"], root: LayerNode): Map<string, Layer
     found.set(child.sourceId, child);
   }
   return found;
+}
+
+/** The instances that do not have the layers of their master, because the two were stored at different times. */
+export function unlikeMaster(doc: CanvasDoc): string[] {
+  return Object.values(doc.nodes).filter((node) => {
+    if (!node.instanceOf || !doc.nodes[node.instanceOf]?.component) return false;
+    const copies = bySource(doc.nodes, node);
+    const sources = subtreeIds(doc.nodes, node.instanceOf);
+    return !copies || copies.size !== sources.length || sources.some((id) => !copies.has(id));
+  }).map(({ id }) => id);
 }
 
 interface Change {

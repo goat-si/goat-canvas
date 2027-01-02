@@ -122,7 +122,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "patch_layers",
-    description: "Change layers in one undo step: all ops or none. read_guide(\"short-edits\") shows how to edit, copy and reuse without reading first.",
+    description: "Change layers in one undo step. read_guide(\"short-edits\") shows how to edit, copy and reuse without reading first. Each artboard is saved on its own, as a whole or not at all, and the answer names the outcome of each.",
     readOnly: false,
     annotations: DESTRUCTIVE_MUTATE,
     inputSchema: object({
@@ -155,7 +155,7 @@ export const TOOLS: readonly ToolDefinition[] = [
             index,
             linkToArtboardId: { type: ["string", "null"], description: "set_link: destination artboard ID, or null to remove the link" },
             transition: { type: "string", enum: ["instant", "fade", "slide"], description: "set_link: navigation effect (default instant)" },
-            node: { type: "object", description: "insert, replace: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}. In html, <use-layer name=\"Rail\" in=\"Inbox\"/> places a layer again" },
+            node: { type: "object", description: "insert, replace: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}. In html, <use-layer name=\"Rail\" in=\"Inbox\"/> places a layer again. An id that you choose gets a random ending in the open app. Go on with the IDs from the answer (ids, createdIds)" },
             parseTailwind: { type: "boolean", description: "insert: html has Tailwind classes" },
             viewportWidth: { type: "number", minimum: 1, maximum: 20000, description: "parseTailwind: width in px for responsive classes" },
             styles: recordMap({ type: ["string", "number", "null"] }, "CSS in kebab-case, also for duplicate and instantiate_component. null removes one. On an artboard left, top, width and height set its place and size"),
@@ -317,7 +317,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "patch_tokens",
-    description: "Atomically upsert, rename, or delete design tokens (Color/Spacing/Radius/Font). See read_guide(\"tokens-and-themes\").",
+    description: "Upsert, rename, or delete design tokens (Color/Spacing/Radius/Font). See read_guide(\"tokens-and-themes\"). One undo step. The token list and each artboard that changes are saved on their own, and the answer names the outcome of each.",
     readOnly: false,
     annotations: DESTRUCTIVE_MUTATE,
     inputSchema: object({
@@ -325,7 +325,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         type: "array",
         minItems: 1,
         maxItems: 500,
-        description: "Atomic token operations applied in order as one undo step",
+        description: "Applied in order as one undo step. If one is invalid, none is applied",
         items: {
           type: "object",
           required: ["op"],
@@ -391,7 +391,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "patch_pages",
-    description: "Atomically create, rename, reorder, or delete canvas pages. See read_guide(\"layout-and-typography\") for guards.",
+    description: "Create, rename, reorder, or delete canvas pages. See read_guide(\"layout-and-typography\") for guards. One undo step. Deleting a page deletes its artboards one by one, and the answer names the outcome of each.",
     readOnly: false,
     annotations: DESTRUCTIVE_MUTATE,
     inputSchema: object({
@@ -399,7 +399,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         type: "array",
         minItems: 1,
         maxItems: 100,
-        description: "Atomic page operations applied in order as one undo step",
+        description: "Applied in order as one undo step. If one is invalid, none is applied",
         items: {
           type: "object",
           required: ["op"],

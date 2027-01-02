@@ -185,16 +185,16 @@ const invokeTool = (page: Page, name: string, args: unknown = {}) =>
   page.evaluate(([tool, input]) => (window as any).host.call(tool, input), [name, args] as const) as Promise<any>;
 
 test.describe("Production GOAT Bridge E2E Journey", () => {
-  test("verifies expectedRev: 0 & keepConflict: true, HTTP 409 conflict copy recovery, onChange pulse, attachChip, and all 10 MCP tools live", async ({ page }) => {
+  test("verifies expectedRev: 0 without host copies, HTTP 409 recovery for an agent and a person, onChange pulse, attachChip, and all 10 MCP tools live", async ({ page }) => {
     const app = await mountProdBridge(page);
 
-    // 1. Verify initial bootstrap writes used expectedRev: 0 and keepConflict: true
+    // 1. Verify initial bootstrap writes used expectedRev: 0 and asked for no copy
     const initialWrites = await page.evaluate(() => (window as any).host.setLog);
     const frameBootstrap = initialWrites.filter((entry: { key: string }) => entry.key.startsWith("canvas/frame/"));
     expect(frameBootstrap.length).toBe(3);
     for (const entry of frameBootstrap) {
       expect(entry.expectedRev).toBe(0);
-      expect(entry.keepConflict).toBe(true);
+      expect(entry.keepConflict).toBe(false);
     }
 
     // 2. Verify all tools are registered on window.goat.tools.handle
@@ -307,34 +307,57 @@ test.describe("Production GOAT Bridge E2E Journey", () => {
     await expect(pulsedBtn).toHaveText("Remote Live Pulse");
     await expect(app.locator(`[data-testid="pulse"][data-pulse-for="${cta.id}"]`)).toBeVisible();
 
-    // 12. HTTP 409 conflict copy creation (keepConflict: true) + one-click restore
-    // Advance host silently (emit = false) so next local save collides with HTTP 409!
-    await page.evaluate(() => {
+    // 12. Advance the host silently (emit = false), so that the next save collides with HTTP 409.
+    const advance = (from: string, to: string) => page.evaluate(([was, next]) => {
       const { cells, write } = (window as any).host;
       const key = "canvas/frame/demo-pricing";
-      write(key, cells.get(key).value.replace("Remote Live Pulse", "Host Winner 409"), "agent", false);
-    });
+      write(key, cells.get(key).value.replace(was, next), "agent", false);
+    }, [from, to] as const);
+    const copies = () => page.evaluate(() => [...(window as any).host.cells].filter(([key, cell]) => key.startsWith("conflict/canvas/frame/demo-pricing/") && cell.value !== null).map(([key]) => key));
+    await advance("Remote Live Pulse", "Host Winner 409");
     const latestFrames = await invokeTool(page, "list_frames");
     const currentPricingRev = latestFrames.value.frames.find((f: { id: string }) => f.id === "demo-pricing").rev;
-    await invokeTool(page, "patch_layers", {
+    // An agent hears of the conflict. Its edit is stored nowhere, so there is no copy to clean up.
+    expect(await invokeTool(page, "patch_layers", {
       expectedRev: currentPricingRev,
       ops: [{ op: "update_text", nodeId: cta.id, text: "Local Loser 409" }],
-    });
+    })).toMatchObject({ ok: false, code: "conflict", message: expect.stringContaining("currentRev") });
+    await expect(app.locator(`[data-layer-id="${cta.id}"]`)).toHaveText("Host Winner 409");
+    expect(await copies()).toEqual([]);
 
+    // A person's text goes on top of the newer one, without a copy. Undo leads back to the other text.
+    // The comment pin of step 10 lies on the middle of the button.
+    const refusals = () => page.evaluate(() => (window as any).host.conflict409s as { key: string; keepConflict: boolean }[]);
+    const button = app.locator(`[data-layer-id="${cta.id}"]`);
+    const type = async (text: string, meanwhile: () => Promise<unknown>) => {
+      await button.dblclick({ position: { x: 8, y: 8 } });
+      await button.fill(text);
+      await meanwhile();
+      const before = (await refusals()).length;
+      await button.press("Enter");
+      await expect.poll(async () => (await refusals()).length, "the person's own save is refused").toBeGreaterThan(before);
+      for (const refused of await refusals()) expect(refused).toMatchObject({ key: "canvas/frame/demo-pricing", keepConflict: false });
+    };
+    await type("Person on top", () => advance("Host Winner 409", "Host Winner again"));
+    await expect(app.getByTestId("save-status")).toHaveText("Saved");
+    await expect(button).toHaveText("Person on top");
+    expect(await copies()).toEqual([]);
+    await button.press("ControlOrMeta+z");
+    await expect(button).toHaveText("Host Winner again");
+    await expect(app.getByTestId("save-status")).toHaveText("Saved");
+
+    // If the layer is gone, the person's version becomes one copy, with one-click restore.
+    await type("Local Loser 409", () => page.evaluate((id) => {
+      const { cells, write } = (window as any).host;
+      const key = "canvas/frame/demo-pricing";
+      const record = JSON.parse(cells.get(key).value);
+      write(key, JSON.stringify({ ...record, nodes: record.nodes.filter((node: { id: string }) => node.id !== id) }), "agent", false);
+    }, cta.id));
     await expect(app.getByTestId("conflict")).toBeVisible({ timeout: 5000 });
-    const conflicts409 = await page.evaluate(() => (window as any).host.conflict409s);
-    expect(conflicts409.length).toBeGreaterThanOrEqual(1);
-    expect(conflicts409[0]).toMatchObject({
-      key: "canvas/frame/demo-pricing",
-      keepConflict: true,
-    });
-    expect(conflicts409[0].conflictKey).toMatch(/^conflict\/canvas\/frame\/demo-pricing\/\d+$/);
-
-    const copies = () => page.evaluate(() => [...(window as any).host.cells].filter(([key, cell]) => key.startsWith("conflict/canvas/frame/demo-pricing/") && cell.value !== null).map(([key]) => key));
-    expect(await copies()).toEqual([conflicts409[0].conflictKey]);
+    expect(await copies()).toHaveLength(1);
 
     // Remote winner is adopted in place, and one-click restore places local version next to it.
-    await expect(app.locator(`[data-layer-id="${cta.id}"]`)).toHaveText("Host Winner 409");
+    await expect(button).toHaveCount(0);
     await app.getByRole("button", { name: "Put mine next to it" }).click();
     await expect(app.locator(".artboard-label", { hasText: "Pricing card (your version)" })).toBeVisible();
     await expect(app.locator("[data-layer-id]", { hasText: /^Local Loser 409$/ })).toBeVisible();

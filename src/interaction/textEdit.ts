@@ -1,5 +1,5 @@
 import { isImeKey } from "./ime.ts";
-import { isLocked } from "../core/tree.ts";
+import { isLocked, rootIdOf } from "../core/tree.ts";
 import { isVoidTag } from "../core/sanitizer.ts";
 import type { CanvasDoc } from "../core/types.ts";
 import { type Camera, MAX_ZOOM } from "../renderer/camera.ts";
@@ -10,10 +10,11 @@ import { screenRectToCanvas } from "./snapGuides.ts";
 const MIN_READABLE_PX = 11;
 const TARGET_READABLE_PX = 14;
 
-export function canEditText(doc: CanvasDoc, id: string): boolean {
+function holdsText(doc: CanvasDoc, id: string): boolean {
   const node = doc.nodes[id];
-  return Boolean(node && !doc.frames[id] && node.children.length === 0 && node.text !== undefined && !isVoidTag(node.tag) && node.tag !== "svg" && node.tag !== "textarea" && !isLocked(doc, id));
+  return Boolean(node && !doc.frames[id] && node.children.length === 0 && node.text !== undefined && !isVoidTag(node.tag) && node.tag !== "svg" && node.tag !== "textarea");
 }
+export const canEditText = (doc: CanvasDoc, id: string): boolean => holdsText(doc, id) && !isLocked(doc, id);
 
 /** Lets a person type straight into a text layer. Enter or a click elsewhere keeps the text, Escape takes it back. */
 export class TextEditor {
@@ -27,6 +28,10 @@ export class TextEditor {
 
   get active(): boolean {
     return this.stop !== null;
+  }
+  /** Whether the person can go on typing. Someone else can lock the layer meanwhile. That does not end what was begun. */
+  canStay(doc: CanvasDoc, id: string): boolean {
+    return holdsText(doc, id) && rootIdOf(doc, id) === this.view.stage.rendererFor(id)?.frameId;
   }
   finish(commit = true, options: { readonly preserveCamera?: boolean } = {}): void {
     this.stop?.(commit, Boolean(options.preserveCamera));
@@ -145,7 +150,12 @@ export class TextEditor {
         }
       }, 50);
     };
-    const read = () => element.innerText.replace(/\n$/, "");
+    // A browser gives no text for what is invisible. A style can make it so while the editor is open, and then the last words count.
+    let words = before;
+    const read = () => {
+      if (!/hidden|collapse/.test(getComputedStyle(element).visibility)) words = element.innerText.replace(/\n$/, "");
+      return words;
+    };
     // Also comes for each step of a composition.
     const onInput = () => {
       overlay.invalidate();

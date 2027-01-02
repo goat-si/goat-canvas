@@ -1,11 +1,12 @@
 import { createDoc } from "../core/pages.ts";
-import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex, serializeFrame } from "../core/records.ts";
-import { subtreeIds } from "../core/tree.ts";
+import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex, serializeFrame, versionIn } from "../core/records.ts";
+import { isProjectedRevision } from "../core/frameRevision.ts";
+import { rootIdOf, sameNode, shallowEqual, subtreeIds } from "../core/tree.ts";
 import { resolveTokenValue, tokenAttribute, type TokenMap, usedTokens } from "../core/tokens.ts";
 import type { CanvasComment, CanvasDoc, LayerNode } from "../core/types.ts";
-import { knowsMore } from "../core/versions.ts";
-import { ASSET_PREFIX, hydrateFrameAssets } from "./assets.ts";
+import { isOnlyCarried, knowsEdit, knowsMore, lostEdits } from "../core/versions.ts";
 import { withTimeout } from "./conflictCopies.ts";
+import { FrameAssets, type Reader } from "./frameAssets.ts";
 import type { CanvasStorage } from "./types.ts";
 
 export interface Slot {
@@ -18,12 +19,13 @@ export interface Slot {
   refused?: Refusal;
   /** Values whose write had no clear answer. If one turns up in the storage, it is ours. */
   unclear?: readonly string[];
+  /** The highest revision that this window has shown for a picture that was not stored under it. Up to there the number says nothing here. */
+  spent?: number;
 }
 
 export interface Entry {
   readonly key: string;
   readonly value: string | null;
-  readonly wireValue?: string | null;
   readonly rev: number;
 }
 /** What the document becomes when some stored artboards are put in. Nothing has happened yet. */
@@ -82,14 +84,13 @@ export function tokenConflict(base: TokenMap = {}, mine: TokenMap = {}, theirs: 
 }
 
 /** `sample` is the design that a first visit begins with. */
-export async function readDocument(storage: CanvasStorage, sample: CanvasDoc | null = null, assetCache: Map<string, string> = new Map()) {
+export async function readDocument(storage: CanvasStorage, sample: CanvasDoc | null = null, reader: Reader = new FrameAssets(storage).reader) {
   const slots = new Map<string, Slot>();
   const unreadable = new Map<string, string[]>();
   const problems: string[] = [];
-  const allKeys = await withTimeout(storage.keys("canvas/"));
-  const keys = allKeys.filter((key) => !key.startsWith(ASSET_PREFIX));
+  const keys = await withTimeout(reader.keys("canvas/"));
   if (keys.length === 0) return { slots, unreadable, index: null, indexRef: null, unfinished: Object.keys(sample?.frames ?? {}), result: { doc: createDoc(), empty: true, problems } };
-  const values = new Map(await Promise.all(keys.map(async (key) => [key, await withTimeout(storage.getWithRev(key))] as const)));
+  const values = new Map(await Promise.all(keys.map(async (key) => [key, await withTimeout(reader.getWithRev(key))] as const)));
   const storedIndex = values.get(INDEX_KEY);
   const index = storedIndex ? parseIndex(storedIndex.value) : null;
   if (storedIndex && !index) {
@@ -108,8 +109,7 @@ export async function readDocument(storage: CanvasStorage, sample: CanvasDoc | n
       slots.set(key, { rev: stored.rev, value: stored.value, ref: "deleted" });
       continue;
     }
-    const hydrated = await hydrateFrameAssets(storage, stored.value, assetCache);
-    const record = hydrated === null ? null : parseFrame(hydrated);
+    const record = parseFrame(stored.value);
     if (!record || record.frame.id !== id) {
       problems.push(`Artboard ${id} could not be read. It was left as it is`);
       const pageId = index?.pages.find((page) => page.frameIds.includes(id))?.id ?? "";
@@ -147,7 +147,7 @@ export async function readDocument(storage: CanvasStorage, sample: CanvasDoc | n
     comments[comment.id] = comment;
     slots.set(key, { rev: stored.rev, value: stored.value, ref: comment });
   }
-  doc = inIndexOrder({ ...doc, comments }, index);
+  doc = countStored(inIndexOrder({ ...doc, comments }, index, true), slots, records);
   for (const id in doc.frames) {
     const slot = slots.get(FRAME_PREFIX + id);
     if (slot) slot.ref = doc.frames[id];
@@ -158,13 +158,19 @@ export async function readDocument(storage: CanvasStorage, sample: CanvasDoc | n
   return { slots, unreadable, index, indexRef, unfinished, result: { doc, empty: false, problems } };
 }
 
-export function inIndexOrder(doc: CanvasDoc, index: IndexRecord | null): CanvasDoc {
+/**
+ * Brings the artboards in the order of a stored page list. Those that it does not name come last. If `isStored` says that none of
+ * them was put there by the person, they stand from left to right, as everyone else sees them.
+ */
+export function inIndexOrder(doc: CanvasDoc, index: IndexRecord | null, isStored = false): CanvasDoc {
   if (!index) return doc;
   let moved = false;
   const pages = doc.pages.map((page) => {
     const order = index.pages.find((item) => item.id === page.id)?.frameIds;
     if (!order) return page;
-    const frameIds = [...order.filter((id) => page.frameIds.includes(id)), ...page.frameIds.filter((id) => !order.includes(id))];
+    const rest = page.frameIds.filter((id) => !order.includes(id));
+    if (isStored) rest.sort((a, b) => doc.frames[a]!.x - doc.frames[b]!.x || (a < b ? -1 : 1));
+    const frameIds = [...order.filter((id) => page.frameIds.includes(id)), ...rest];
     if (frameIds.every((id, i) => id === page.frameIds[i])) return page;
     moved = true;
     return { ...page, frameIds };
@@ -181,23 +187,111 @@ export function surveyOf(doc: CanvasDoc, slots: ReadonlyMap<string, Slot>): Surv
     for (const layer in record.nodes) {
       const home = homes.get(layer);
       if (!home || home === record.frame.id) continue;
-      // Shown in another artboard, and what is stored there lacks the layer or an edit that is shown: until that is stored too,
-      // this version is needed. An edit that is not shown either went away with something that was deleted here.
-      const node = record.nodes[layer]!;
+      // Shown in another artboard, and what is stored there lacks the layer, or an edit or a move that is shown: until that is stored
+      // too, this version is needed. An edit that is not shown either went away with something that was deleted here.
+      const node = versionIn(record, layer);
       const there = slots.get(FRAME_PREFIX + home)?.record?.nodes[layer];
-      if (!there || (knowsMore(node, there) && !knowsMore(node, doc.nodes[layer]!))) guests.set(key, [...(guests.get(key) ?? []), node]);
+      const moved = there && (node.moves ?? 0) > (there.moves ?? 0) && (doc.nodes[layer]!.moves ?? 0) >= (node.moves ?? 0);
+      if (!there || moved || (knowsMore(node, there) && !knowsMore(node, doc.nodes[layer]!))) guests.set(key, [...(guests.get(key) ?? []), node]);
     }
   }
   return { doc, homes, guests };
 }
 
+/**
+ * The version that an unsaved artboard and `theirs` both come from. A save whose answer got lost can have arrived, and others can have
+ * built on it already. Then it is that one. null if nobody can tell: another window can have made an artboard with the same ID.
+ */
+export function baseOf(slot: Slot | undefined, theirs: FrameRecord): FrameRecord | null {
+  const sent = (slot?.unclear ?? []).flatMap((value) => parseFrame(value) ?? []).reverse();
+  const old = slot?.record;
+  if (!old) return null;
+  return sent.find(({ nodes }) => Object.values(nodes).some((node) => {
+    const there = theirs.nodes[node.id];
+    // The layers of an instance, and a text that became a layer, get the same ID in every window. So they prove nothing.
+    const derived = Boolean(node.sourceId) || (node.parentId !== null && node.id.startsWith(node.parentId.slice(0, 56) + "-text"));
+    return there && (old.nodes[node.id] ? knowsEdit(node, old.nodes[node.id]!, there) : !derived);
+  })) ?? old;
+}
+
+/** Whether the layer is stored in `a` because someone has taken it there, or a group around it, after it was in `b`. */
+export function isNewerPlace(a: FrameRecord, b: FrameRecord, layer: string): boolean {
+  for (let id: string | null = layer; id && a.nodes[id] && b.nodes[id]; id = a.nodes[id]!.parentId) {
+    const lead: number = (a.nodes[id]!.moves ?? 0) - (b.nodes[id]!.moves ?? 0);
+    if (lead !== 0) return lead > 0;
+  }
+  return a.frame.id < b.frame.id;
+}
+
+/** An artboard that only follows the page list has not been edited by that. */
+export function followFrames(slots: ReadonlyMap<string, Slot>, before: CanvasDoc, after: CanvasDoc): void {
+  for (const id in before.frames) {
+    const slot = slots.get(FRAME_PREFIX + id);
+    if (slot && slot.ref === before.frames[id]) slot.ref = after.frames[id];
+  }
+}
+
+/**
+ * Once an artboard shows exactly what is stored, the stored revision counts, and no longer the passing one of a picture in between.
+ * Whoever has stored it was told that number. Not if it has stood for another picture here, such as an unsaved edit, because an agent
+ * can have read that.
+ */
+function countStored(doc: CanvasDoc, slots: ReadonlyMap<string, Slot>, records: readonly FrameRecord[]): CanvasDoc {
+  const frames = { ...doc.frames };
+  for (const { frame, nodes } of records) {
+    const slot = slots.get(FRAME_PREFIX + frame.id);
+    const shown = frames[frame.id];
+    if (!slot || !shown) continue;
+    const layers = subtreeIds(doc.nodes, frame.id);
+    const isStored = layers.length === Object.keys(nodes).length && layers.every((id) => nodes[id] && sameNode(nodes[id], doc.nodes[id]!)) && shallowEqual({ ...shown, rev: 0 }, { ...frame, rev: 0 });
+    if (!isStored && shown.rev === frame.rev) slot.spent = frame.rev;
+    if (isStored && (slot.spent ?? 0) < frame.rev && isProjectedRevision(shown.rev)) frames[frame.id] = { ...shown, rev: frame.rev };
+  }
+  return { ...doc, frames };
+}
+
+/**
+ * The document without the layers that it shows in another artboard only because a group around them has gone there, if the new versions
+ * of `entries` know better. Either they are missing there. Then whoever has stored that has deleted them, or they are in an artboard that
+ * is still to be read. Or someone has taken them out of the group.
+ */
+function withoutCarried(doc: CanvasDoc, current: ReadonlyMap<string, Slot>, slots: ReadonlyMap<string, Slot>, entries: readonly Entry[]): CanvasDoc {
+  const gone = new Set<string>();
+  for (const { key } of entries) {
+    const now = slots.get(key)?.record?.nodes ?? {};
+    const old = current.get(key)?.record?.nodes ?? {};
+    const isTaken = (id: string) => {
+      for (let at = now[id]; at; at = now[at.parentId ?? ""]) {
+        const was = old[at.id];
+        if (was && at.parentId !== was.parentId && (at.moves ?? 0) > (was.moves ?? 0)) return (at.moves ?? 0) >= (doc.nodes[at.id]?.moves ?? 0);
+      }
+      return false;
+    };
+    for (const was of Object.values(old)) {
+      const shown = doc.nodes[was.id];
+      if (!shown || (now[was.id] && !isTaken(was.id)) || shown.sourceId || FRAME_PREFIX + rootIdOf(doc, was.id) === key || !isOnlyCarried(shown, was)) continue;
+      if (![...slots].some(([other, { record }]) => other !== key && record?.nodes[was.id])) gone.add(was.id);
+    }
+  }
+  // A layer with something in it that stays is needed.
+  const stays = (id: string): boolean => doc.nodes[id]!.children.some((child) => !gone.has(child) || stays(child));
+  for (const id of [...gone]) if (stays(id)) gone.delete(id);
+  if (gone.size === 0) return doc;
+  const nodes = Object.fromEntries(Object.entries(doc.nodes).filter(([id]) => !gone.has(id)));
+  for (const id of gone) {
+    const parent = nodes[doc.nodes[id]!.parentId!];
+    if (parent) nodes[parent.id] = { ...parent, children: parent.children.filter((child) => !gone.has(child)) };
+  }
+  return { ...doc, nodes };
+}
+
 /** The document with these stored artboards in it, and every other artboard without local edits built anew from what is stored. */
-export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Slot>, index: IndexRecord | null, entries: readonly Entry[]): Built {
+export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Slot>, index: IndexRecord | null, entries: readonly Entry[], isStored = false): Built {
   const slots = new Map<string, Slot>([...current].map(([key, slot]) => [key, { ...slot }]));
   let doc = before;
   let problem: string | null = null;
   const taken = new Set<string>();
-  for (const { key, value, wireValue, rev } of entries) {
+  for (const { key, value, rev } of entries) {
     const id = key.slice(FRAME_PREFIX.length);
     const slot = slots.get(key);
     if (value === null) {
@@ -211,25 +305,40 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
       if (slot) slot.refused = { why: problem, because: [[key, before.frames[id], (surveyOf(before, current).guests.get(key) ?? []).map((node) => node.id).join()]] };
       continue;
     }
-    slots.set(key, { rev, value: wireValue !== undefined ? wireValue : value, ref: doc.frames[id] ?? null, record });
+    const shown = before.frames[id];
+    // Another program can change a record without raising the revision inside. The number has stood for the version before then.
+    const reused = slot?.record && slot.value !== value && slot.record.frame.rev >= record.frame.rev ? slot.record.frame.rev : 0;
+    const spent = Math.max(slot?.spent ?? 0, reused, shown && slot?.ref !== shown && !isProjectedRevision(shown.rev) ? shown.rev : 0);
+    slots.set(key, { rev, value, ref: doc.frames[id] ?? null, record, ...(spent > 0 ? { spent } : {}) });
     taken.add(id);
   }
+  doc = withoutCarried(doc, current, slots, entries);
   const records = [...slots.values()].filter(({ ref, record }) => record && (taken.has(record.frame.id) || (doc.frames[record.frame.id] && ref === doc.frames[record.frame.id]))).map(({ record }) => record!);
   // A layer of another artboard that the document does not show was deleted here, and that is still to be stored.
   const skip = (layer: string, frameId: string) => !taken.has(frameId) && !before.nodes[layer];
   const composed = new Set(records.map(({ frame }) => frame.id));
+  // A layer that had been moved to another artboard and is gone there now was deleted. An older version of it does not bring it back,
+  // unless it has an edit that the deleted one did not have.
+  const isDeleted = (node: LayerNode) => entries.some(({ key }) => {
+    const old = current.get(key)?.record?.nodes[node.id];
+    return old !== undefined && !slots.get(key)?.record?.nodes[node.id] && (old.moves ?? 0) > (node.moves ?? 0) && lostEdits(node, old).length === 0;
+  });
   // An artboard with local edits stays as it is, but its stored version can hold a layer that was shown elsewhere until now.
   const spares = [...slots.values()].flatMap(({ record }) => {
     if (!record || composed.has(record.frame.id) || !doc.frames[record.frame.id]) return [];
     const { id: frameId } = record.frame;
     const own = new Set(subtreeIds(doc.nodes, frameId));
-    return Object.values(record.nodes).filter((node) => !own.has(node.id) && !skip(node.id, frameId)).map((node) => ({ node, frameId }));
+    return Object.values(record.nodes).filter((node) => !own.has(node.id) && !skip(node.id, frameId) && !isDeleted(node)).map(({ id }) => ({ node: versionIn(record, id), frameId }));
   });
-  const { doc: next, mixed } = composeFrames(doc, records, skip, spares);
-  const followed = followRemote(before, inIndexOrder(next, index));
+  // A layer that has left an artboard in time can have its newest text only in the stored version there. If the artboard is deleted
+  // here and that is not stored yet, the text must not go with it.
+  const leftovers = [...slots.values()].flatMap(({ record }) => (record && !doc.frames[record.frame.id] ? Object.keys(record.nodes).filter((id) => before.nodes[id]).map((id) => versionIn(record, id)) : []));
+  const { doc: next, mixed } = composeFrames(doc, records, skip, spares, leftovers);
+  const { doc: followed, changed } = followRemote(before, inIndexOrder(next, index, isStored));
+  const settled = countStored(followed, slots, records);
   for (const { frame } of records) {
     // Something that was edited here can be carried here with its parent. Nobody has stored that yet, so this artboard has to be saved.
-    slots.get(FRAME_PREFIX + frame.id)!.ref = mixed.has(frame.id) ? null : followed.doc.frames[frame.id];
+    slots.get(FRAME_PREFIX + frame.id)!.ref = mixed.has(frame.id) ? null : settled.frames[frame.id];
   }
-  return { slots, doc: followed.doc, changed: followed.changed, problem };
+  return { slots, doc: settled, changed, problem };
 }

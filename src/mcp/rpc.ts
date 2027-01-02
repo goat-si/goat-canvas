@@ -14,7 +14,7 @@ export const INSTRUCTIONS = [
   "GOAT Canvas is a sanitized HTML/CSS visual design canvas with pages, artboards, layers, reusable components, and $token design tokens.",
   "Call read_guide({ topic: \"canvas-instructions\" }) first, and \"short-edits\" before copying screens or changing many layers.",
   "Look around with read_layers and screenshot on a page ID. patch_layers finds layers by name or text, copies screens and uses parts again, so most edits need no read before them. After an edit, screenshot only the changed layer.",
-  "Pass expectedRev (number or {artboardId: rev}) on changes of layers and expectedTokenHash on patch_tokens. Disallowed HTML/CSS is stripped into dropped[]; JSX expressions are rejected.",
+  "Pass expectedRev (number or {artboardId: rev}) on changes of layers and expectedTokenHash on patch_tokens. A change is answered after it is saved. Each artboard is saved on its own, and artboards in the answer names the outcome of each. Use the IDs from the answer. Disallowed HTML/CSS is stripped into dropped[]; JSX expressions are rejected.",
 ].join("\n");
 
 export function isRequest(value: unknown): value is RpcRequest {

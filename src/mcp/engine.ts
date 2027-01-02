@@ -28,6 +28,9 @@ import { NAMESPACE, type Schema, TOOLS } from "./schemas.ts";
 
 export type ScreenshotScale = 1 | 2 | 3;
 
+/** What a caller has named as read: the revisions of artboards, or the whole list of design tokens. null if nothing. */
+export type Guard = "artboards" | "tokens" | null;
+
 /** What the tools need from the place they run in: the open app, or a document file. */
 export interface McpHost {
   /** True when a person has the canvas open, so that there is a selection. */
@@ -39,14 +42,31 @@ export interface McpHost {
   picture(request: PictureRequest): Promise<Picture>;
   getPageId(): string;
   getSelection(): readonly string[];
-  /** Publish the exact result that passed all revision checks, inside the same exclusive call. */
-  commit(result: PatchResult, label: string): void | Promise<void>;
+  /**
+   * IDs for new layers, for a document that others change too. A host that runs a call again gives the same ones again: `index` is the
+   * operation, `of` the layer that is copied, or the ID that the caller has chosen. One operation can copy the same layer several times.
+   */
+  newId?(prefix: string, index: number, of?: string): string;
+  /**
+   * What stays the same when the call runs again: the artboard that an `expectedRev` without a name was first meant for, the IDs of
+   * the layers that the caller has named, and the layers that `find` has led to, by operation.
+   */
+  readonly pin?: { frame?: string; ids?: Record<string, string>; found?: Record<string, string> };
+  /**
+   * Publish the exact result that passed all revision checks, inside the same exclusive call. `uses` are the artboards that the
+   * operations name, or whose revision the caller expects, whether they change or not.
+   */
+  commit(result: PatchResult, label: string, uses: readonly string[]): void | Promise<void>;
   comment(anchor: CommentAnchor, author: string, body: string): CanvasComment | Promise<CanvasComment>;
   reply(id: string, author: string, body: string): void | Promise<void>;
   resolve(id: string, resolved: boolean): void | Promise<void>;
   screenshot(id: string, scale: 1 | 2): Promise<{ dataUrl: string; width: number; height: number }>;
-  /** Runs one call on the newest document. A host whose document others can change too needs it. */
-  exclusive?<T>(writes: boolean, work: (on?: McpHost) => Promise<T>): Promise<T>;
+  /**
+   * Runs one call on the newest document and answers once its change is stored. A host whose document others can change too
+   * needs it. It may run `work` again on a newer document, and can hand it another host to work on. `guard` says that the
+   * caller has named the revisions it has read.
+   */
+  exclusive?<T>(writes: boolean, work: (on?: McpHost) => Promise<T>, guard: Guard): Promise<T>;
 }
 
 export class ToolError extends Error {
@@ -289,8 +309,40 @@ function validatePageOps(ops: readonly Record<string, unknown>[]): void {
 
 function rootOf(doc: CanvasDoc, id: string): string {
   const root = isId(id) && doc.nodes[id] ? rootIdOf(doc, id) : null;
-  if (!root) throw new ToolError("not_found", `No artboard or layer ${id}`, { id });
+  if (!root) throw new ToolError("not_found", `No artboard or layer ${id}${hintFor(doc, id)}`, { id });
   return root;
+}
+
+/** How many characters a host adds to an ID that an agent has chosen. */
+const ENDING = 12;
+const startOf = (id: string) => id.slice(0, 64 - ENDING - 1) + "-";
+/** An agent can go on using the ID that it has chosen, although the layer got one of its own. */
+function hintFor(doc: CanvasDoc, id: unknown): string {
+  const like = typeof id === "string" ? Object.keys(doc.nodes).filter((key) => key.length === startOf(id).length + ENDING && key.startsWith(startOf(id))).slice(0, 5) : [];
+  return like.length === 0 ? "" : `. Layers that were inserted under this name have the ID ${like.join(" or ")}`;
+}
+
+/**
+ * `find` is looked up again when a call runs again on a newer document. If it leads to another layer by then, the call would change one that
+ * nobody has meant. With `all` it means whatever fits.
+ */
+function keepTargets(host: McpHost, doc: CanvasDoc, ops: readonly LoosePatchOp[], { found = [] }: PatchResult): void {
+  if (!host.pin) return;
+  const now = Object.fromEntries(found.flatMap(({ op, ids }) => (ops[op]?.all ? [] : [[op, ids[0]!]])));
+  for (const [op, id] of Object.entries(host.pin.found ?? {})) {
+    if (now[op] === id) continue;
+    const roots = [id, now[op]].flatMap((item) => (item && doc.nodes[item] ? rootIdOf(doc, item) ?? [] : []));
+    throw new ToolError("conflict", `op ${op}: find leads to another layer now, because someone else has changed the artboard at the same time. Read it again, then patch. Nothing was applied`, {
+      opIndex: Number(op), currentRev: Object.fromEntries(roots.map((root) => [root, doc.frames[root]?.rev ?? null])),
+    });
+  }
+  host.pin.found = now;
+}
+
+/** Artboards that a batch needs and does not change: where its links lead, and where the layers are that it has found or copied. */
+function framesUsed(doc: CanvasDoc, ops: readonly LoosePatchOp[], { found = [], copies = [] }: PatchResult): string[] {
+  const layers = [...ops.map((op) => op.linkToArtboardId), ...found.flatMap(({ ids }) => ids), ...copies.flatMap(({ ids }) => [...ids.keys()].slice(0, 1))];
+  return layers.flatMap((id) => (isId(id) && doc.nodes[id] ? rootIdOf(doc, id) ?? [] : []));
 }
 
 function freshnessMeta(doc: CanvasDoc, pageId: string) {
@@ -326,7 +378,7 @@ const describeComment = (comment: CanvasComment) => ({
   messages: comment.messages.map(({ author, body, at }) => ({ author, body, at: new Date(at).toISOString() })),
 });
 
-function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown): void {
+function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown, pin: McpHost["pin"] = {}): void {
   if (expected === undefined || expected === null) return;
   let wanted: Record<string, unknown>;
   if (typeof expected === "number") {
@@ -334,7 +386,8 @@ function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown)
       throw new ToolError("invalid_args", "expectedRev must be a non-negative integer or {artboardId: rev}", { path: "expectedRev", expectedRev: expected });
     }
     if (touched.length > 1) throw new ToolError("invalid_args", "expectedRev must be {artboardId: rev} when the ops touch several artboards", { path: "expectedRev", frames: touched, hint: "Pass a map of { [artboardId]: rev } for every touched artboard." });
-    wanted = touched[0] ? { [touched[0]]: expected } : {};
+    pin.frame ??= touched[0];
+    wanted = pin.frame ? { [pin.frame]: expected } : {};
   } else if (typeOf(expected) === "object") {
     wanted = expected as Record<string, unknown>;
     for (const [id, rev] of Object.entries(wanted)) {
@@ -345,13 +398,6 @@ function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown)
   } else {
     throw new ToolError("invalid_args", "expectedRev must be a number or {artboardId: rev}", { path: "expectedRev" });
   }
-  const missing = touched.filter((id) => !Object.hasOwn(wanted, id));
-  if (missing.length > 0) {
-    throw new ToolError("invalid_args", "expectedRev must name every artboard the ops touch", {
-      path: "expectedRev", missing: missing.slice(0, 20), currentRev: Object.fromEntries(missing.slice(0, 20).map((id) => [id, doc.frames[id]!.rev])),
-      hint: "Add these to expectedRev if nothing in them can surprise you. Otherwise read them first.",
-    });
-  }
   const current: Record<string, number | null> = {};
   for (const [id, rev] of Object.entries(wanted)) {
     const now = isId(id) ? doc.frames[id]?.rev ?? null : null;
@@ -361,6 +407,13 @@ function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown)
     throw new ToolError("conflict", "The artboard changed since you read it. Read it again, then patch. Nothing was applied", {
       currentRev: current,
       hint: "Re-read the affected artboards and retry with the updated expectedRev values from details.currentRev.",
+    });
+  }
+  const missing = touched.filter((id) => !Object.hasOwn(wanted, id));
+  if (missing.length > 0) {
+    throw new ToolError("invalid_args", "expectedRev must name every artboard the ops touch", {
+      path: "expectedRev", missing: missing.slice(0, 20), currentRev: Object.fromEntries(missing.slice(0, 20).map((id) => [id, doc.frames[id]!.rev])),
+      hint: "Add these to expectedRev if nothing in them can surprise you. Otherwise read them first.",
     });
   }
 }
@@ -428,26 +481,40 @@ interface PatchRules {
 async function patch(host: McpHost, ops: readonly (LayerPatchOp | LoosePatchOp)[], expectedRev: unknown, label: string, { tool, references = false, overrideLocked = false }: PatchRules) {
   validateOps(ops as unknown as readonly Record<string, unknown>[]);
   const before = host.getDoc();
+  const earlier = host.pin?.ids ?? {};
   const direct = framesTouchedBy(before, ops);
-  checkRev(before, direct, expectedRev);
+  checkRev(before, direct, expectedRev, host.pin);
   try {
     const result = applyLayerPatches(before, ops, {
       parseTailwindHtml: (html, options) => importHtml(html, options), references,
+      ...(host.newId ? {
+        newId: (prefix: string, source: string | undefined, index: number) => host.newId!(prefix, index, source),
+        // A call that runs again goes on with the same IDs, also if its own layers are there by now.
+        ownId: (wanted: string, index: number, isTaken: boolean) => (Object.hasOwn(earlier, wanted) ? earlier[wanted]! : isTaken ? null : host.newId!(startOf(wanted), index, wanted)),
+      } : {}),
     });
     const { doc, created, changed, dropped, frames } = result;
+    const ids = host.newId ? Object.fromEntries(result.ids ?? []) : {};
+    keepTargets(host, before, ops, result);
+    if (host.pin) host.pin.ids = ids;
     // The operands include deleted artboards and unchanged masters. Propagation can
     // also change an existing artboard that wasn't named anywhere in the request.
     const indirect = [...frames, ...Object.keys(before.frames).filter((id) => !doc.frames[id])].filter((id) => before.frames[id] && !direct.includes(id));
-    if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev);
+    if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev, host.pin);
     if (!overrideLocked) refuseLocked(before, brokenLocks(before, doc, result), tool);
-    await host.commit(result, label);
+    await host.commit(result, label, [...new Set([...direct, ...framesUsed(before, ops, result), ...(isPlainObject(expectedRev) ? Object.keys(expectedRev) : [])])]);
     return {
-      applied: ops.length, created, createdIds: created, ...(changed.length > MANY ? { changedTotal: changed.length } : { changed }), dropped: dropped.slice(0, MANY), ...(dropped.length > MANY ? { droppedTotal: dropped.length } : {}), frames, ...receipts(before, ops as readonly LoosePatchOp[], result),
+      applied: ops.length, created, createdIds: created, ...(Object.keys(ids).length > 0 ? { ids } : {}), ...(changed.length > MANY ? { changedTotal: changed.length } : { changed }), dropped: dropped.slice(0, MANY), ...(dropped.length > MANY ? { droppedTotal: dropped.length } : {}), frames, ...receipts(before, ops as readonly LoosePatchOp[], result),
       rev: Object.fromEntries(frames.map((id) => [id, doc.frames[id]!.rev])),
       summary: `Applied ${ops.length} op${ops.length === 1 ? "" : "s"} (${created.length} created, ${dropped.length} dropped)`,
     };
   } catch (error) {
-    if (error instanceof PatchError) throw new ToolError(error.code, `${error.message}. Nothing was applied`, { opIndex: error.index, ...error.details });
+    if (error instanceof PatchError) {
+      const op = ops[error.index] as LoosePatchOp | undefined;
+      const meant = [error.details?.id, typeof op?.find === "string" ? op.find : op?.find?.in];
+      const hint = error.code === "not_found" ? [...new Set(meant)].map((id) => hintFor(before, id)).join("") : "";
+      throw new ToolError(error.code, `${error.message}${hint}. Nothing was applied`, { opIndex: error.index, ...error.details });
+    }
     throw error;
   }
 }
@@ -816,7 +883,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       : settle(before, edited);
     if (!overrideLocked) refuseLocked(before, brokenLocks(before, settled.doc, { renamedTokens: mutation.renamed }), "patch_tokens");
     const commitLabel = label ? String(label).slice(0, 120) : "Patch tokens";
-    await host.commit({ doc: settled.doc, dropped: [], created: [], changed: settled.changed, frames: settled.frames }, commitLabel);
+    await host.commit({ doc: settled.doc, dropped: [], created: [], changed: settled.changed, frames: settled.frames }, commitLabel, []);
     const doc = settled.doc;
     return {
       applied: validatedOps.length,
@@ -1100,7 +1167,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
           hint: "Omit expectedRev for metadata-only page ops or pass { [artboardId]: rev }.",
         });
       }
-      checkRev(before, [...allTouchedBefore], expectedRev);
+      checkRev(before, [...allTouchedBefore], expectedRev, host.pin);
     }
 
     if (!overrideLocked) refuseLocked(before, brokenLocks(before, current), "patch_pages");
@@ -1110,6 +1177,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       await host.commit(
         { doc: current, dropped: [], created: [], changed: liveChanged, frames: liveFrames },
         label ? String(label).slice(0, 120) : "Patch pages",
+        isPlainObject(expectedRev) ? Object.keys(expectedRev) : [],
       );
     }
     return {
@@ -1169,7 +1237,10 @@ export function createEngine(host: McpHost): McpEngine {
       // A host that works on a draft hands its own one over.
       const work = async (on: McpHost = host) => handlers[bare]!(on, input as Args);
       const writes = !tool.readOnly && (bare !== "comments" || ((input as Args).action ?? "list") !== "list");
-      const value = await (host.exclusive ? host.exclusive(writes, work) : work());
+      const { expectedRev, expectedTokenHash } = input as Args;
+      const isNamed = (value: unknown) => value !== undefined && value !== null;
+      const guard: Guard = isNamed(expectedRev) ? "artboards" : isNamed(expectedTokenHash) ? "tokens" : null;
+      const value = await (host.exclusive ? host.exclusive(writes, work, guard) : work());
       if (writes) host.working?.mark((value as { frames?: readonly string[] }).frames ?? []);
       return value;
     },

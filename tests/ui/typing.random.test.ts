@@ -28,6 +28,16 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("a person's words an
   if (kind === 2) editor.patch([{ op: "insert", parentId: "hero", node: { id: "card", tag: "div", children: [{ id: "label", tag: "h1", name: "Hello", text: "Hello" }] } }, { op: "create_component", nodeId: "card" }, { op: "instantiate_component", nodeId: "card", parentId: "side" }], "Agent", "agent");
   const title = kind === 2 ? Object.values(editor.state.doc.nodes).find(({ sourceId }) => sourceId === "label")!.id : "title";
   const opened = editor.state.doc.nodes[title]!;
+  /** In half of the stories the texts come from an agent that signs as one. A person's words replace them. In the others someone else has written them, and the words give way. */
+  const isSigned = Math.floor(seed / 3) % 2 === 1;
+  const sign = (target: Editor, run: () => void) => {
+    const { author } = target.state.doc;
+    if (isSigned) target.adopt({ ...target.state.doc, author: "0agentaaaaaa" }, []);
+    run();
+    target.adopt({ ...target.state.doc, author }, []);
+  };
+  /** A new layer has no note of who has written it, so words go into a copy. */
+  let isReplaced = false;
   editor.load(editor.state.doc);
   // The same story where hiding the page does nothing, as if the words had waited in the text editor.
   const waiting = new Editor(sampleDoc());
@@ -43,7 +53,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("a person's words an
   const marks = new Set<string>();
   const copies = new Set<string>();
   let isBroken = false;
-  editor.sync = { saveDraft: async (doc: { nodes: Record<string, { text: string }> }, id: string) => {
+  editor.sync = { resume: () => {}, saveDraft: async (doc: { nodes: Record<string, { text: string }> }, id: string) => {
     if (isBroken) throw new Error("storage_timeout");
     copies.add(doc.nodes[id]!.text);
   } } as never;
@@ -57,7 +67,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("a person's words an
   const look = () => JSON.stringify([textNow(), editor.state.doc.nodes[title]?.edits?.text]);
   /** A new layer of another kind can have the same text. Words go into it as they do on main, but what was stored before is not in it. */
   let kindOfMine = opened.tag;
-  const isNobodys = () => words === "Hello" && (agents !== null || editor.state.doc.nodes[title]?.tag !== kindOfMine);
+  const isNobodys = () => words === "Hello" && (agents !== null || (isSigned && hasAgentWritten) || editor.state.doc.nodes[title]?.tag !== kindOfMine);
   /** The text and its mark when the editor was opened or the words were last stored. */
   let mine = look();
   /** A new layer that looks exactly like the one from then cannot be told from it. On main it is the same. */
@@ -77,7 +87,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("a person's words an
     const mark = editor.state.doc.nodes[title]?.edits?.text;
     run();
     if (editor.state.doc.nodes[title]?.edits?.text !== mark || textNow() !== before) {
-      if (agents !== null) problems.push(`${when}: wrote over the agent's "${agents}"`);
+      if (agents !== null && !isSigned) problems.push(`${when}: wrote over the agent's "${agents}"`);
+      agents = null;
       mine = look();
       kindOfMine = editor.state.doc.nodes[title]!.tag;
     }
@@ -101,8 +112,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("a person's words an
         if (name !== undefined) hasOtherName = name === shown.name && (hasOtherName || name !== other.name);
         if (op.op === "update_text" && follows(shown) !== follows(other)) hasOtherName = true;
       }
-      editor.patch(ops, "Agent", "agent");
-      waiting.patch(ops, "Agent", "agent");
+      for (const target of [editor, waiting]) sign(target, () => void target.patch(ops, "Agent", "agent"));
     };
     if (choice < 3) {
       words = pick();
@@ -126,6 +136,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("a person's words an
       patch({ op: "delete", nodeId: title }, { op: "insert", parentId: "hero", node: { id: title, tag: random(2) === 0 ? "h1" : "p", text, styles: color ? { color } : {} } });
       note(text);
       hasAgentWritten = true;
+      isReplaced = true;
       log.push(`agent replaces the layer with "${text}"`);
     } else if (choice === 9) {
       copies.clear();
@@ -156,6 +167,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("a person's words an
   if (keep) {
     check("at the end");
     if (words !== textNow() && !copies.has(words) && !isNobodys()) problems.push(`"${words}" is lost after closing`);
+    if (isSigned && !isReplaced && words !== textNow() && !isNobodys()) problems.push(`"${words}" gave way to an agent`);
   }
   if (saveStatusOf(editor.state).state !== "saved") problems.push("something is called unsaved after closing");
   if (!keep && !hasAgentWritten && textNow() !== "Hello") problems.push(`Escape leaves "${textNow()}"`);

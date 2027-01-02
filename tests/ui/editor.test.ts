@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Editor } from "../../src/state/editor.ts";
+import { saveStatusOf, Editor } from "../../src/state/editor.ts";
 import { DocSync } from "../../src/storage/sync.ts";
 import { memoryStorage } from "../../src/storage/memory.ts";
 import { serializeFrame } from "../../src/core/records.ts";
@@ -122,6 +122,37 @@ describe("panels", () => {
     const { doc } = editor.state;
     expect(doc.pages[0]!.frameIds.map((id) => doc.frames[id]!.y)).toEqual([0, 0, 680, 1360]);
   });
+  it("keeps trying to save finished words that the storage has refused", async () => {
+    vi.useFakeTimers();
+    try {
+      const editor = new Editor(sampleDoc());
+      const storage = memoryStorage();
+      editor.sync = new DocSync(storage, {
+        getDoc: () => editor.state.doc, adopt: (doc, changed) => editor.adopt(doc, changed),
+        onStatus: (status) => editor.set({ status }), onConflict: (notice) => editor.addConflict(notice),
+      });
+      await editor.sync.load();
+      editor.sync.start();
+      const start = editor.state.doc;
+      editor.patch([{ op: "delete", nodeId: "title" }], "Delete", "agent");
+      await editor.sync.flush();
+      const refusal = vi.spyOn(storage, "set").mockRejectedValue(new Error("quota_exceeded"));
+      editor.commitText(start, "title", "Unpublished draft");
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(refusal.mock.calls.length).toBeGreaterThan(1);
+      expect(saveStatusOf(editor.state).state).toBe("error");
+      refusal.mockRestore();
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(editor.state.drafts).toEqual([]);
+      expect(saveStatusOf(editor.state)).toEqual({ state: "saved" });
+      const copies = await storage.keys("conflict/");
+      expect(copies).toHaveLength(1);
+      expect((await storage.getWithRev(copies[0]!))?.value).toContain("Unpublished draft");
+      editor.sync.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("retains a deleted layer's draft on write failure, then saves it without overwriting the document", async () => {
     const editor = new Editor(sampleDoc());
     const storage = memoryStorage();
@@ -141,6 +172,8 @@ describe("panels", () => {
     editor.commitText(start, "title", "Unpublished draft");
     await editor.sync.flush();
     expect(editor.state.drafts[0]).toMatchObject({ error: "storage_timeout", text: "Unpublished draft" });
+    expect(editor.state.status.state).toBe("saved");
+    expect(saveStatusOf(editor.state), "the document is saved, but these words are not").toEqual({ state: "error", detail: "Text not saved." });
     await editor.saveDraft(editor.state.drafts[0]!);
     expect(editor.state.drafts).toHaveLength(0);
     expect(await storage.keys("conflict/")).toHaveLength(1);

@@ -7,9 +7,39 @@ export interface Found {
   readonly rev: number;
 }
 
+/**
+ * The real IDs of new layers, by the IDs that a test has chosen for them. Canvas gives every new layer an ID of its own, and an agent
+ * has to go on with those from the answer. The helpers here do the same, so a test can use the names it has chosen.
+ */
+export class RealIds {
+  private readonly ids = new Map<string, string>();
+
+  of(id: string): string {
+    return this.ids.get(id) ?? id;
+  }
+  learn(value: unknown): void {
+    const { ids = {} } = (value ?? {}) as { ids?: Record<string, string> };
+    for (const [chosen, id] of Object.entries(ids)) this.ids.set(chosen, id);
+  }
+  /** The arguments of a tool call with the real IDs wherever they point to a layer that exists. */
+  in(args: unknown): unknown {
+    if (typeof args !== "object" || args === null) return args;
+    const point = (from: object) => Object.fromEntries(Object.entries(from).map(([key, value]) => [key, ["id", "nodeId", "parentId", "frameId", "linkToArtboardId"].includes(key) && typeof value === "string" ? this.of(value) : value]));
+    const { ops } = args as { ops?: unknown };
+    return { ...point(args), ...(Array.isArray(ops) ? { ops: ops.map(point) } : {}) };
+  }
+}
+const known = new WeakMap<Page, RealIds>();
+const idsOf = (page: Page): RealIds => known.get(page) ?? known.set(page, new RealIds()).get(page)!;
+export const realId = (page: Page, id: string): string => idsOf(page).of(id);
+
 /** Runs one of the app's own tools in the page, as an agent would. */
-export const tool = <T = any>(page: Page, name: string, args: unknown = {}): Promise<T> =>
-  page.evaluate(([toolName, input]) => window.__GOAT_APP_MCP__!.call(toolName as string, input), [name, args] as const) as Promise<T>;
+export async function tool<T = any>(page: Page, name: string, args: unknown = {}): Promise<T> {
+  const ids = idsOf(page);
+  const value = await page.evaluate(([toolName, input]) => window.__GOAT_APP_MCP__!.call(toolName as string, input), [name, ids.in(args)] as const);
+  ids.learn(value);
+  return value as T;
+}
 
 export async function find(page: Page, query: string, tag?: string): Promise<Found> {
   const { layers } = await tool<{ layers: Found[] }>(page, "find_layers", { query, ...(tag ? { tag } : {}) });
@@ -17,9 +47,11 @@ export async function find(page: Page, query: string, tag?: string): Promise<Fou
   return layers[0]!;
 }
 
-export const layer = (page: Page, id: string): Locator => page.locator(`[data-layer-id="${id}"]`);
+export const layer = (page: Page, id: string): Locator => page.locator(`[data-layer-id="${realId(page, id)}"]`);
+/** The entry of a layer in the list of layers. */
+export const row = (page: Page, id: string): Locator => page.locator(`[data-row="${realId(page, id)}"]`);
 export const stylesOf = async (page: Page, id: string): Promise<Record<string, string>> => (await tool(page, "read_layers", { id, depth: 0 })).layer.styles;
-export const frame = async (page: Page, id: string) => (await tool(page, "list_frames")).frames.find((item: { id: string }) => item.id === id);
+export const frame = async (page: Page, id: string) => (await tool(page, "list_frames")).frames.find((item: { id: string }) => item.id === realId(page, id));
 
 /** Outlines and handles are placed in the next animation frame, so positions are read after two. */
 export async function box(target: Locator) {

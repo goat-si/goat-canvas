@@ -36,6 +36,9 @@ Other tools: \`import_html\` (HTML+Tailwind), \`patch_tokens\`, \`patch_pages\`,
 - Locked layers and artboards, and everything in them, are refused with \`layer_locked\`. If you are meant to change one, unlock it in the same call with \`{op: "toggle", locked: false}\`, or pass \`overrideLocked: true\`. A new value or name of a token is no edit of the layers that use it.
 - Edits show the person a quiet frame around the artboard for 30 seconds. Before a longer job call \`mark_working({ nodeIds, label })\`, and \`clear_working()\` at the end.
 - Pass \`contentHash.tokens\` as \`expectedTokenHash\` on \`patch_tokens\`.
+- A change is answered after it is in the shared storage. Each artboard is saved on its own, as a whole or not at all. What is saved stays. If only a part could be saved, the answer is \`partly_saved\` and \`artboards\` names each one as \`stored\`, \`conflict\`, \`unknown\`, \`refused\` or \`not_tried\`. Send the operations for \`not_tried\` again.
+- \`unconfirmed\` means that the storage has not answered. Read again before you send anything twice.
+- Several agents and people can work at once. An ID that you choose for a new layer gets a random ending, so go on with the IDs from the answer (\`ids\`, \`createdIds\`).
 - All HTML/CSS inputs pass through a strict sanitizer. Disallowed tags (\`<script>\`, \`<iframe>\`), event handlers (\`on*\`), \`javascript:\` URLs, \`data-*\` attributes, and external \`url()\` values are stripped and listed in \`dropped[]\`. JSX expressions/fragments are rejected with \`jsx_not_supported\`.
 
 ## More Guides
@@ -51,7 +54,7 @@ Call \`read_guide\` with:
     title: "Short Edits",
     content: `# Short Edits
 
-All of this is one \`patch_layers\` call: one undo step, all ops or none. Use IDs that you have. Names save a read when you know them.
+All of this is one \`patch_layers\` call and one undo step. If one op is wrong, nothing is applied. Each artboard is saved on its own, and \`artboards\` in the answer names the outcome of each. Use IDs that you have. Names save a read when you know them.
 
 ## Edit without reading
 \`{"op":"update","find":"Pay now","text":"Pay later","styles":{"color":"#0b6b45"}}\`
@@ -105,15 +108,15 @@ GOAT Canvas classifies every token into one of four kinds:
 - \`list_tokens({ prefix: "color-", format: "tailwind" })\` or \`read_code({ format: "theme-css" })\` outputs a deterministic Tailwind v4 \`@theme { ... }\` block.
 - \`list_tokens({ format: "css" })\` outputs \`:root { --name: value; }\` custom properties.
 
-## Mutating Tokens Atomically with \`patch_tokens\`
-All token mutations run atomically in one undo step with optional \`expectedTokenHash\`:
+## Mutating Tokens with \`patch_tokens\`
+All operations of one call are one undo step, with optional \`expectedTokenHash\`. If one is invalid, none is applied. A new name is saved before the artboards that use it, and an old one is removed after the last artboard has let go of it:
 - **Upsert**: \`{ op: "upsert", name: "color-primary", value: "#0b6b45", kind?: "Color" }\` (when \`kind\` is provided, the prefix is ensured automatically; values may reference other tokens as \`$name\` or \`var(--name)\`).
 - **Rename**: \`{ op: "rename", from: "color-primary", to: "color-accent" }\` rewrites every exact \`$from\` reference across tokens, layer styles, and drawn SVG attributes and bumps affected artboard \`rev\` values.
 - **Delete**: \`{ op: "delete", name: "color-old", replaceWith?: "color-accent" }\` refuses deleting any in-use token unless \`replaceWith\` is provided to rebind all references first.
 
 ## Conventions
 - Prefer longhand style properties (\`background-color\`, \`border-color\`, \`border-width\`) when binding \`$token\` references.
-- Cyclic references, missing references, unsafe CSS values, and >1,000 tokens are rejected atomically.`,
+- Cyclic references, missing references, unsafe CSS values, and >1,000 tokens are rejected, and then nothing is applied.`,
   },
   "components-and-overrides": {
     topic: "components-and-overrides",
@@ -139,7 +142,7 @@ When editing a master component whose instances live on other artboards, propaga
 
 ## Importing HTML + Tailwind (HTML Only — No JSX Expressions)
 - **Dedicated import**: \`import_html({ parentId, html, index?, viewportWidth?, expectedRev?, label? })\` parses plain HTML (up to 512 KiB) with Tailwind utility classes (\`class="..."\` or quoted \`className="..."\`), CSS custom properties (\`var(--token)\`), and inline CSS (\`style="..."\`) into sanitized canvas layers.
-- **Inline in patches**: Pass \`parseTailwind: true\` on a \`patch_layers\` \`insert\` op to combine Tailwind authoring with other edits in one atomic undo step.
+- **Inline in patches**: Pass \`parseTailwind: true\` on a \`patch_layers\` \`insert\` op to combine Tailwind authoring with other edits in one undo step.
 - **No JSX expressions**: JSX fragments (\`<>...</>\`), attribute expressions (\`onClick={() => ...}\`, \`style={{ ... }}\`), and JSX comments (\`{/* ... */}\`) are rejected with \`jsx_not_supported\`. Convert them to plain HTML with inline \`style="..."\` and quoted \`class="..."\`.
 - **Sanitization**: Active tags, event handlers, external \`url()\`, and \`data-*\` framework attributes are stripped and listed in \`dropped[]\`.
 - **Responsive breakpoints**: Pass \`viewportWidth\` (or insert into an existing artboard whose width is used automatically) so \`sm:\`, \`md:\`, \`lg:\`, \`xl:\`, \`2xl:\` utilities resolve deterministically.
@@ -165,7 +168,7 @@ When editing a master component whose instances live on other artboards, propaga
 - Answers stay below 4,000 characters unless you ask for more. \`truncated\` and \`hint\` say what is missing and how to get it.
 
 ## Managing Pages with \`patch_pages\`
-- \`patch_pages({ ops, expectedRev?, label? })\` atomically creates, renames, reorders, or deletes pages in one undo step.
+- \`patch_pages({ ops, expectedRev?, label? })\` creates, renames, reorders, or deletes pages in one undo step. A page is removed after its artboards, each of which is saved on its own.
 - \`create\` never switches the person's active page.
 - \`reorder\` requires a complete permutation of all existing page IDs (no omissions or duplicates).
 - \`delete\` refuses the last remaining page and refuses non-empty pages unless \`force: true\` is passed.

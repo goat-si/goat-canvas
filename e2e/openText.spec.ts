@@ -36,6 +36,15 @@ const PLACES: Record<string, (page: Page, id: string) => Promise<Locator>> = {
   },
 };
 
+/** Another person types into the layer and finishes. */
+async function writeByHand(page: Page, id: string, text: string): Promise<void> {
+  await PLACES.inspector!(page, id);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type(text);
+  await page.keyboard.press("Tab");
+  await expect(status(page)).toHaveText("Saved");
+}
+
 for (const [place, start] of Object.entries(PLACES)) {
   test(`typed words in the ${place} are not called saved while the editor is open, and loading the page again keeps them`, async ({ page }) => {
     await open(page);
@@ -66,7 +75,7 @@ for (const [place, start] of Object.entries(PLACES)) {
     await expect(layer(page, id)).toHaveText("한그");
   });
 
-  test(`words in the ${place} that another window writes over after they were stored are not called saved, and a copy keeps them`, async ({ page, context }) => {
+  test(`words in the ${place} that another person writes over after they were stored are not called saved, and a copy keeps them`, async ({ page, context }) => {
     await open(page);
     const other = await context.newPage();
     await open(other);
@@ -76,18 +85,61 @@ for (const [place, start] of Object.entries(PLACES)) {
     await page.keyboard.type(WORDS);
     await show(page, "hidden");
     await expect(layer(other, id)).toHaveText(WORDS);
-    await tool(other, "patch_layers", { ops: [{ op: "update_text", nodeId: id, text: "From the other window" }] });
-    await expect.poll(() => textOf(page, id)).toBe("From the other window");
+    await writeByHand(other, id, "From another person");
+    await expect.poll(() => textOf(page, id)).toBe("From another person");
     await show(page, "visible");
     await expect(status(page)).toHaveText("Unsaved changes");
     await page.getByTestId("viewport").click({ position: { x: 5, y: 5 } });
     await expect(page.getByTestId("conflict")).toBeVisible();
     await expect(status(page)).toHaveText("Saved");
     await reload(page);
-    await expect(layer(page, id)).toHaveText("From the other window");
+    await expect(layer(page, id)).toHaveText("From another person");
     await page.getByRole("button", { name: "Put mine next to it" }).click();
     await expect(page.locator(".artboard").getByText(WORDS)).toBeVisible();
   });
+
+  test(`words in the ${place} that an agent in another window writes over after they were stored come back when they are finished, without a copy`, async ({ page, context }) => {
+    await open(page);
+    const other = await context.newPage();
+    await open(other);
+    const { id } = await find(page, "Release notes, drafted");
+    await start(page, id);
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type(WORDS);
+    await show(page, "hidden");
+    await expect(layer(other, id)).toHaveText(WORDS);
+    await tool(other, "patch_layers", { ops: [{ op: "update_text", nodeId: id, text: "From an agent" }] });
+    await expect.poll(() => textOf(page, id)).toBe("From an agent");
+    await show(page, "visible");
+    await expect(status(page)).toHaveText("Unsaved changes");
+    await page.getByTestId("viewport").click({ position: { x: 5, y: 5 } });
+    await expect(status(page)).toHaveText("Saved");
+    await expect(layer(other, id)).toHaveText(WORDS);
+    await expect(page.getByTestId("conflict")).toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(layer(page, id), "the agent's text is one undo away").toHaveText("From an agent");
+  });
+
+  for (const [how, op] of Object.entries({ deleted: { op: "delete" }, hidden: { op: "toggle", hidden: true } })) {
+    test(`words in the ${place} are in a copy after loading the page again, if the layer was ${how} in another window`, async ({ page, context }) => {
+      await open(page);
+      const other = await context.newPage();
+      await open(other);
+      const { id } = await find(page, "Release notes, drafted");
+      const target = await start(page, id);
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type(WORDS);
+      await tool(other, "patch_layers", { ops: [{ ...op, nodeId: id }] });
+      await expect(layer(other, id)).toHaveCount(how === "deleted" ? 0 : 1);
+      await page.waitForTimeout(1500);
+      await expect(target, "the editor stays open").toBeFocused();
+      await expect(status(page)).toHaveText("Unsaved changes");
+      await reload(page);
+      await expect(page.getByTestId("conflict")).toHaveCount(1);
+      await page.getByRole("button", { name: "Put mine next to it" }).click();
+      await expect(page.locator(".artboard").getByText(WORDS)).toBeVisible();
+    });
+  }
 
   test(`words in the ${place} are stored when the page is hidden, as one undo step`, async ({ page }) => {
     await open(page);
@@ -204,14 +256,44 @@ test("a text over the limit is not cut because the page is hidden for a moment",
   await expect(status(page)).toHaveText("Unsaved changes");
 });
 
-test("nothing is called saved while words fit neither into the document nor into a copy", async ({ page }) => {
+test("nothing is called saved while words fit neither into the document nor into a copy", async ({ page, context }) => {
   await open(page);
   const { id } = await find(page, "Release notes, drafted");
   const field = await PLACES.inspector!(page, id);
   await field.fill(LONG);
-  await tool(page, "patch_layers", { ops: [{ op: "update_text", nodeId: id, text: "Agent" }] });
+  // An agent in this window hears that somebody is typing. Another person has finished other words.
+  await expect(tool(page, "patch_layers", { ops: [{ op: "update_text", nodeId: id, text: "Agent" }] })).rejects.toThrow("A person is typing");
+  const other = await context.newPage();
+  await open(other);
+  await writeByHand(other, id, "From another person");
+  await expect.poll(() => textOf(page, id)).toBe("From another person");
   await field.press("Tab");
   await expect(page.getByTestId("draft-conflict")).toContainText("Text not saved");
   await page.waitForTimeout(2000);
-  expect(await status(page).textContent()).toBe("Unsaved changes");
+  expect(await status(page).textContent()).toBe("Text not saved.");
 });
+
+for (const what of ["layer", "group"]) {
+  test(`Hangul in composition on the canvas goes on when another window makes the ${what} invisible, and the words are stored`, async ({ page, context }) => {
+    await open(page);
+    const other = await context.newPage();
+    await open(other);
+    const { id } = await find(page, "Release notes, drafted");
+    const target = await PLACES.canvas!(page, id);
+    const nodeId = what === "layer" ? id : (await target.evaluate((element) => element.parentElement!.getAttribute("data-layer-id")))!;
+    await page.keyboard.press("ControlOrMeta+a");
+    const input = await context.newCDPSession(page);
+    await input.send("Input.imeSetComposition", { text: "한글", selectionStart: 2, selectionEnd: 2 });
+    await tool(other, "patch_layers", { ops: [{ op: "update_style", nodeId, styles: { visibility: "hidden" } }] });
+    await page.waitForTimeout(1500);
+    await expect(target, "the editor stays open").toBeFocused();
+    await expect(target).toHaveText("한글");
+    await expect(status(page)).toHaveText("Unsaved changes");
+    await input.send("Input.insertText", { text: "한글" });
+    await page.keyboard.press("Enter");
+    await expect(status(page)).toHaveText("Saved");
+    await expect.poll(() => textOf(other, id)).toBe("한글");
+    await expect(target, "the other window's change comes after that").toHaveCSS("visibility", "hidden");
+    await expect(page.getByTestId("conflict")).toHaveCount(0);
+  });
+}

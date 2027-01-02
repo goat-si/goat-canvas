@@ -12,7 +12,7 @@ const text = (value: string): LayerPatchOp => ({ op: "update_text", nodeId: "tit
 function typeInto(shown?: string) {
   const editor = new Editor(sampleDoc());
   const copies: { text: string }[] = [];
-  editor.sync = { saveDraft: async (doc: { nodes: Record<string, { text: string }> }, id: string) => void copies.push({ text: doc.nodes[id]!.text }) } as never;
+  editor.sync = { resume: () => {}, saveDraft: async (doc: { nodes: Record<string, { text: string }> }, id: string) => void copies.push({ text: doc.nodes[id]!.text }) } as never;
   let words = shown ?? "Hello";
   const open = new OpenText(editor, "title", () => words);
   return {
@@ -255,7 +255,7 @@ describe("a text editor that is open when the page is hidden", () => {
     const { open, type, agent, editor } = typeInto();
     const kept: string[] = [];
     let failures = 1;
-    editor.sync = { saveDraft: async (doc: { nodes: Record<string, { text: string }> }, id: string) => {
+    editor.sync = { resume: () => {}, saveDraft: async (doc: { nodes: Record<string, { text: string }> }, id: string) => {
       if (failures-- > 0) throw new Error("storage_timeout");
       kept.push(doc.nodes[id]!.text);
     } } as never;
@@ -297,7 +297,7 @@ describe("a text editor that is open when the page is hidden", () => {
   it("forgets a copy that could not be written after Escape, or if the words are in the document after all", async () => {
     for (const end of ["Escape", "typed back", "same words"]) {
       const { open, type, agent, editor, status } = typeInto();
-      editor.sync = { saveDraft: () => Promise.reject(new Error("storage_timeout")) } as never;
+      editor.sync = { resume: () => {}, saveDraft: () => Promise.reject(new Error("storage_timeout")) } as never;
       type("Draft");
       agent(text("Agent"));
       open.store(true);
@@ -426,7 +426,7 @@ describe("the copy of words that others stand in the way of", () => {
     expect(copiesIn(cells).map(([, { value }]) => ["First draft", "Second draft"].filter((words) => value!.includes(words)))).toEqual([["First draft"], ["Second draft"]]);
   });
 
-  it("is a new one for other words, so that it is not thrown away as an old one", async () => {
+  it("is never thrown away, however many there are, and other words get one of their own", async () => {
     const cells = new MemoryCells();
     const [mine, other] = [await openWindow(cells, "mine"), await openWindow(cells, "other")];
     mine.type("Words");
@@ -443,7 +443,7 @@ describe("the copy of words that others stand in the way of", () => {
     await settle(mine);
     other.collide("One more").close(true);
     await settle(other);
-    expect(copiesIn(cells)).toHaveLength(20);
+    expect(copiesIn(cells)).toHaveLength(22);
     expect(copiesIn(cells).filter(([, { value }]) => value!.includes("Final words"))).toHaveLength(1);
   });
 
@@ -457,7 +457,7 @@ describe("the copy of words that others stand in the way of", () => {
     expect(copiesIn(cells)).toHaveLength(1);
   });
 
-  it.each(["the page began to go away", "that failed", "another window was first"])("is a new one on closing if %s, because the earlier one can be discarded or old", async (before) => {
+  it.each(["the page began to go away", "that failed", "another window was first"])("is sent once more on closing if %s, as if there were none, because the earlier one can be discarded by now", async (before) => {
     const cells = new MemoryCells();
     const written: [string, number | undefined][] = [];
     let isBroken = before === "that failed";
@@ -481,14 +481,11 @@ describe("the copy of words that others stand in the way of", () => {
     }
     await settle(mine, other);
     isBroken = false;
-    // The key of a copy is its time.
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    const earlier = new Set(written.map(([key]) => key));
     written.length = 0;
     mine.open.close(true);
     await settle(mine, other);
-    expect(written.map(([key, rev]) => [earlier.has(key), rev])).toEqual([[false, 0]]);
-    expect(copiesIn(cells).some(([key, { value }]) => key === written[0]![0] && value!.includes("My words"))).toBe(true);
+    expect(written[0]![1], "a page that ends now does not depend on the earlier one").toBe(0);
+    expect(copiesIn(cells).filter(([, { value }]) => value!.includes("My words")), "there is still only one of them").toHaveLength(1);
     expect(mine.editor.state.drafts).toEqual([]);
   });
 

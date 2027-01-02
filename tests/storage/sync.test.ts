@@ -221,7 +221,7 @@ describe("DocSync", () => {
     const cells = new MemoryCells();
     const writer = await new Client(cells, "writer").open(withBrand(sampleDoc(), "brand"));
     const other = await new Client(cells, "other").open();
-    writer.doc = withBrand(writer.doc, "ink");
+    writer.doc = apply(withBrand(writer.doc, "ink"), [{ op: "rename", nodeId: "title", name: "Mine" }]);
     other.edit([text("title", "Theirs")]);
     await other.sync.flush();
     await writer.sync.flush();

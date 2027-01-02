@@ -187,6 +187,8 @@ export interface PatchResult {
   readonly notes?: readonly string[];
   /** Old and new IDs of each duplicate, by the place of the operation in the batch. */
   readonly copies?: readonly { readonly op: number; readonly ids: ReadonlyMap<string, string> }[];
+  /** The IDs that the caller has chosen for new layers, and those that the layers have got. */
+  readonly ids?: ReadonlyMap<string, string>;
   /** Everything the sanitizer removed, one readable line each. */
   readonly dropped: readonly string[];
   /** Top layers created by insert, duplicate and instantiate_component, in op order. */

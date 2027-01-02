@@ -4,6 +4,7 @@ import { createEngine } from "../mcp/engine.ts";
 import { drawPicture } from "../renderer/picture.ts";
 import { snapshot } from "../renderer/snapshot.ts";
 import type { Editor } from "../state/editor.ts";
+import { agentHost } from "./agentHost.ts";
 import { selectStorage } from "../storage/select.ts";
 import { DocSync } from "../storage/sync.ts";
 import { errorCode } from "../storage/types.ts";
@@ -24,7 +25,8 @@ export class Session {
     const storage = await selectStorage();
     const sync = new DocSync(storage, {
       getDoc: () => editor.state.doc,
-      adopt: (doc, changed) => editor.adopt(doc, changed),
+      adopt: (doc, changed, replaced) => editor.adopt(doc, changed, replaced),
+      typingGuard: () => editor.typingGuard(),
       onStatus: (status) => editor.set({ status }),
       onConflict: (notice) => editor.addConflict(notice),
     });
@@ -45,19 +47,10 @@ export class Session {
     };
     sync.start();
     void editor.discoverConflicts();
-    this.closeBridge = openBridge(createEngine({
-      live: true,
-      getDoc: () => editor.state.doc,
-      getPageId: () => editor.state.pageId,
-      getSelection: () => editor.state.selection,
-      commit: (result, label) => editor.commitPatch(result, label, "agent"),
-      comment: (anchor, author, body) => editor.comment(anchor, author, body, "agent"),
-      reply: (id, author, body) => editor.reply(id, author, body, "agent"),
-      resolve: (id, resolved) => editor.resolve(id, resolved, "agent"),
+    this.closeBridge = openBridge(createEngine(agentHost(editor, sync, {
       screenshot: (id, scale) => snapshot(editor.state.doc, id, scale),
-      working: editor.working,
       picture: (request) => drawPicture(editor.state.doc, request),
-    }));
+    })));
     document.addEventListener("visibilitychange", this.onHide);
     addEventListener("pagehide", this.onHide);
     // A save that begins at pagehide does not arrive when the page is loaded again. Here it has the time until the next page answers.
@@ -68,7 +61,7 @@ export class Session {
     const isLeaving = type !== "visibilitychange";
     if (!isLeaving && document.visibilityState !== "hidden") return;
     this.editor.openText?.store(isLeaving);
-    void this.sync?.flush();
+    void this.sync?.flush(isLeaving);
   };
 
   stop(): void {

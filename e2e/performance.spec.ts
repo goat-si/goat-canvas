@@ -1,4 +1,4 @@
-import { box, expect, frame, layer, open, saved, stylesOf, test, tool } from "./support.ts";
+import { box, expect, frame, layer, open, realId, row, saved, stylesOf, test, tool } from "./support.ts";
 
 const columns = 32;
 const rows = 16;
@@ -36,18 +36,18 @@ test("renders, selects and drags among 512 layers without rewriting other artboa
     styles: { left: 1360, top: 940, width: columns * pitch, height: rows * pitch, background: "#fff" },
   };
   const tile = children[6 * columns + 8]!;
-  const target = layer(page, tile.id);
   // Wall times include bridge/input dispatch and two animation frames for the UI to settle.
   const renderStart = performance.now();
   const result = await tool(page, "patch_layers", { ops: [{ op: "insert", parentId: "page-1", node: grid }] });
   await box(layer(page, grid.id));
   const renderMs = Math.round(performance.now() - renderStart);
-  expect(result).toMatchObject({ created: [grid.id], dropped: [] });
+  const target = layer(page, tile.id);
+  expect(result).toMatchObject({ created: [realId(page, grid.id)], dropped: [] });
   expect((await frame(page, grid.id)).layers).toBe(children.length);
   await expect(layer(page, grid.id).locator("[data-layer-id]")).toHaveCount(children.length);
   await saved(page);
 
-  await page.locator(`[data-row="${grid.id}"]`).click();
+  await row(page, grid.id).click();
   await page.keyboard.press("Shift+2");
   await page.keyboard.press("Escape");
   const start = await box(target);
@@ -67,7 +67,7 @@ test("renders, selects and drags among 512 layers without rewriting other artboa
   await box(page.getByTestId("selection-box"));
   const selectMs = Math.round(performance.now() - selectStart);
   const expectTileSelected = async () => expect((await tool(page, "read_selection")).selection).toMatchObject([
-    { id: tile.id, frameId: grid.id, kind: "layer" },
+    { id: realId(page, tile.id), frameId: realId(page, grid.id), kind: "layer" },
   ]);
   await expectTileSelected();
 
@@ -125,16 +125,16 @@ test("renders, selects and drags among 512 layers without rewriting other artboa
 
   // The list renders only a window, but selections and keyboard navigation stay reachable.
   const tree = page.getByRole("tree");
-  const selected = tree.locator(`[data-row="${tile.id}"]`);
+  const selected = tree.locator(row(page, tile.id));
   await expect(selected).toBeInViewport();
   expect(await tree.getByRole("treeitem").count()).toBeLessThan(100);
   await tree.evaluate((list) => { list.scrollTop = list.scrollHeight; });
-  const last = tree.locator('[data-row="tile-511"]');
+  const last = tree.locator(row(page, "tile-511"));
   await expect(last).toBeInViewport();
   await last.press("ArrowUp");
-  await expect(tree.locator('[data-row="tile-510"]')).toBeFocused();
+  await expect(tree.locator(row(page, "tile-510"))).toBeFocused();
   await page.getByPlaceholder("Search layers").fill("Tile 313");
-  await expect(tree.locator('[data-row="tile-313"]')).toBeInViewport();
+  await expect(tree.locator(row(page, "tile-313"))).toBeInViewport();
 });
 
 test("free previews preserve authored transforms through cancel and release", async ({ page }) => {

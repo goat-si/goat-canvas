@@ -93,7 +93,8 @@ const isObj = (v: unknown): v is RawRecord => typeof v === "object" && v !== nul
  */
 export function extractFrameAssets(
   serializedFrame: string,
-  options: { readonly chunkBytes?: number; readonly inlineLimit?: number } = {},
+  /** `hashes` keeps the hash of each image that was seen before. */
+  options: { readonly chunkBytes?: number; readonly inlineLimit?: number; readonly hashes?: Map<string, string> } = {},
 ): { readonly frameJson: string; readonly assets: readonly ChunkedAsset[] } {
   const chunkBytes = Math.max(1024, Math.min(ASSET_CHUNK_BYTES, options.chunkBytes ?? ASSET_CHUNK_BYTES));
   const inlineLimit = Math.max(0, options.inlineLimit ?? ASSET_INLINE_LIMIT);
@@ -113,7 +114,8 @@ export function extractFrameAssets(
     const chunkCount = Math.ceil(dataUrl.length / chunkBytes);
     // Keep writer and reader bounds identical so an oversized image fails cleanly via maxValueBytes instead of writing unreadable chunks.
     if (chunkCount > MAX_ASSET_CHUNKS) return dataUrl;
-    const hash = sha256Hex(dataUrl);
+    const hash = options.hashes?.get(dataUrl) ?? sha256Hex(dataUrl);
+    options.hashes?.set(dataUrl, hash);
     let asset = byHash.get(hash);
     if (!asset) {
       const chunks: string[] = [];

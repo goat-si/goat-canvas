@@ -133,16 +133,36 @@ rules for a conflict hold.
 `storage/sync.ts` writes with `expectedRev`, where `0` means that the key must not exist yet. All storage work runs one after
 another. Its rules:
 
-- On `Error("conflict")` the local artboard is stored under `conflict/<key>/<ts>` first. Only then the remote one is taken over
-  and a notice offers to restore the copy. Page lists and comment threads merge without loss, so they need no copy.
+- On `Error("conflict")` the newer artboard is taken over, and the unsaved edits of the person are put on top if that is certain to
+  be right (`storage/join.ts`). It is for text, styles and attributes of layers that still exist, and for new layers. Where an agent
+  has set the same field, the person's value stays, because the person wrote last. The step that made the edit now starts from the
+  agent's value (`rebaseHistory`), so undo leads back to it. Agents edit under names that begin with `0agent`, so that the notes in
+  `edits` tell them from people. If someone has taken the layer to another artboard, its text, styles and attributes follow it there.
+- If another person has set the same field, that is in doubt. Undo lives in one window only, so it is no place for the words of
+  someone else.
+- Everything else is in doubt: an order, a move, a name, a deletion, the place or size of an artboard, and an edit in an instance.
+  The name of a text layer that nobody has named follows its text, so it is no edit of its own.
+  Then the local artboard is stored under `conflict/<key>/<ts>` first. After that the remote one is taken over, and a notice offers
+  to restore the copy. Nothing that a person does in an artboard is lost without a word. It is in
+  the document or in a copy, or the window says that it is not saved.
+- The page list and comment threads merge. A new order of the artboards stays if only one side has changed it. If two windows change
+  the order of the same page, or the same page name or token, at the same moment, one of the two is lost.
+- No write asks the host for `keepConflict`, because the host would also keep a copy of what merges. A copy never changes. Its
+  key holds the minute and a number that follows from what it shows, so two windows give an equal copy the same key. IDs,
+  revisions and edit notes do not count.
+- While a person types in a layer, on the canvas or in the inspector, changes of others come in around it. The renderer never
+  takes the element out of the page. A change that would take its place away (a deletion, a move to another parent, artboard or
+  page, hiding it, making it invisible, detaching its instance) waits until the person has finished (`typingGuard`, `held`). Finished words go into the document like any other edit. If
+  the layer is gone by then, they are kept in a copy, and the window says so. A failed write keeps the draft visible for retry.
+  If the page goes away while a change waits like that, the version on screen becomes a copy at once (`keepHeld`), with the words
+  and with everything else that could not be saved meanwhile.
+  On startup, Studio offers saved copies again.
 - While a text editor is open, its words are only in the editor (`OpenText`). `typed` in the editor state says that they differ from
   the document, and `saveStatusOf` makes "Unsaved changes" of it, also for a draft that no copy could take yet.
 - `Session.onHide` puts the words into the document as an edit of its own and leaves the editor open, because the person can come back
   to it. Words that others stand in the way of stay in the editor, and go into a copy only when it is closed or the page goes away.
   A copy never makes them count as stored, because someone can discard it. It listens to `beforeunload` as well. A save that begins there mostly arrives, and one that begins at `pagehide` does not.
 - GOAT does not ask the page for unsaved work. It notices typing by itself and takes it for stored once a later write succeeds.
-- Both text editors compare the starting text and its field version at commit. A conflicting draft becomes a separate
-  artboard copy. A failed write keeps the draft visible for retry. On startup, Studio offers saved copies again.
 - Restoring records `restoredFrom` on the new artboard. A retry reuses a matching restored tree. Only after the stored
   tree and placement are checked does Studio dismiss the original at its expected revision. The restore journal remains
   readable if Undo interrupts cleanup, even when writes are rate-limited. An acknowledgment adds the destination
@@ -156,8 +176,9 @@ another. Its rules:
 - A layer's place and its content are two questions. Each field notes in `edits` how often it was edited and up to which
   edit each author is included (`core/versions.ts`). Where two stored versions meet, each field comes from the one that edited it more often, so
   text typed into a group survives when someone else moves the group.
-- Before a new picture replaces something on screen, a client looks for edits of its own that the new version was made without.
-  It keeps them in a conflict copy first and tells the person. So whoever has made an edit also looks after it.
+- Two versions of a layer can be stored in two artboards at the same moment. If that overtakes an edit, an order or a move of a
+  person without knowledge of it, their window keeps a copy of its version.
+- A save without an answer can have arrived. Before anything else is compared, the window looks up what has become of it.
 - A layer that changes its parent counts it in `moves`. Two keys cannot be written at once, so the new artboard is stored
   first. While both hold the layer, it is shown where the number is higher. If the new artboard cannot be stored, the old one
   keeps the layer on board and is not deleted either.
@@ -166,10 +187,16 @@ another. Its rules:
 - The page list names an artboard that is being deleted with its revision. If an edit brings the artboard back, its newer
   revision protects it.
 - A notice about a change stays queued until its revision was read, also while unsaved edits stand in the way.
-- Saves are coalesced and stay below the host's budget of 30 writes a minute. Deletes come first, because they make room.
+- If a deleted layer is stored in two artboards, its older version is saved away first, before the page list and the artboard that
+  had the newer one. Otherwise other windows would show the older version for a moment and could store it as their own.
+- Saves are coalesced and stay below the host's budget of 240 writes a minute for all windows. Deletes come first, because they
+  make room. Every window hears of every write, and agents stop at 200 of them. In their own window,
+  which allows itself 110, they stop after about 80. So a person's save still finds room.
 
 `tests/storage/sync.random.test.ts` plays three people and a watcher with late and lost answers, with and without a
 size limit, against these rules. `SYNC_SEEDS=2000 pnpm exec vitest run tests/storage/sync.random.test.ts` looks wider.
+`tests/storage/loss.random.test.ts` lets three people edit few layers in every way, often two at the same moment, and checks that
+nothing they do is lost without a word (`tests/facts.ts`). `LOSS_SEEDS` sets how many runs it makes.
 
 | Environment | Adapter |
 |---|---|
@@ -191,6 +218,106 @@ their anchors. The overlay reads selection, pulse and comment positions before w
 One engine (`src/mcp/engine.ts`) serves four doors: `window.goat.tools.handle`, `window.__GOAT_APP_MCP__`, JSON-RPC over
 `postMessage`, and the stdio server in `mcp-server/`.
 
+Several agents and people edit one document, each in a window of their own. In the open app a tool that changes something is
+stored record by record (`DocSync.transact`, `src/storage/agentWrite.ts`, `src/app/agentHost.ts`).
+
+1. The person's unsaved edits are saved first, if the storage takes them. The tool then works on a draft of the newest stored
+   document. Nobody sees the draft.
+2. If the draft touches more than one record, all of them are read once more before the first write. So two agents who want the
+   same artboards meet before anything is stored.
+3. Each record is one write with the revision it is based on. It is stored as a whole or not at all. What is stored stays, whatever
+   becomes of the rest. Nothing is taken back automatically. Only a new artboard is written once more if someone else has taken its
+   place on the page meanwhile, and only as long as nobody has worked in it.
+4. If someone else was faster, the newer version is loaded and the same operations run again, up to 20 times, with the same IDs for
+   new layers. If a part is stored already and would be something else now, the call stops there and says so.
+5. The window takes over what is stored like a change from another window. It becomes one undo step that leads back from exactly
+   those records. The step is there as soon as they are on screen. An artboard that comes later goes into the same step. If the person
+   has gone on editing, the operations run once more on what they see, so their unsaved edits stay.
+
+The caller hears after 10 seconds at the latest, because GOAT gives an app tool 15. After the answer the call writes nothing more.
+The calls of one window run one after another. They do not hold up the person's saves, except in an artboard that the call is just
+writing. There the save waits until the call has ended, for at most 10 seconds.
+On a host without revisions nothing would stop the two from overlapping. There the person's save waits for the call.
+
+| Outcome of an artboard | Meaning |
+|---|---|
+| `stored` | It is in the shared storage and stays |
+| `conflict` | Someone else has changed it, and nothing of this change is in it. Or it was deleted or changed while the change relied on it |
+| `unknown` | It was sent, and the storage has not confirmed it. Read the artboard once more. If the change is there, it was saved. A tool that reads waits up to 4 seconds for the storage then. If it still cannot tell, its answer has a `warning` |
+| `refused` | The storage does not take it. It is full, the writes of this minute are used up, or the artboard is too large |
+| `not_tried` | It was never sent. The agent can send exactly these operations again, with the IDs from the answer |
+
+| Answer | Meaning |
+|---|---|
+| result | Every artboard is stored. `artboards` and `rev` name them. A `warning` names an artboard of the change into which someone else has just put a link, an instance or a design token that needs something the change has deleted |
+| `conflict` | Nothing was applied. `currentRev` names the present revisions, `null` for an artboard that is gone |
+| `split_needed` | Nothing was applied. The artboards need each other, and the answer says how to split the change |
+| `not_saved` | Nothing was applied. `reason` says why the storage did not take it |
+| `partly_saved` | Some artboards are stored. `artboards` holds the outcome of each, `pageList` that of the page list, and `designTokens` that of the token list. `partly_stored` there means that the new names are saved and the old ones are still there as well |
+| `unconfirmed` | At least one outcome is `unknown`. `artboards` holds the others. Read before sending it again |
+
+A conflict is more than a stale `expectedRev`. Operations that fitted what the window showed when the call came, but not
+the newest document, are one. So are operations without `expectedRev` that would replace or delete something someone else
+has changed since then. Unsaved edits of the person count, and so does text that they are still typing in this window. No tool
+takes the layer away in which they type.
+Typing in another window is not known here. If an agent stores a new text for the same layer meanwhile, that is applied, and
+the person's words replace it when they finish. The agent sees the newer revision at its next call.
+
+**The order of the writes.** Two keys cannot be written at once, and a window can vanish after each write. So
+`src/storage/order.ts` puts the records in an order in which the stored document is valid after each of them. What others refer
+to comes first, for example a master before its instances and a new artboard before the links to it. Deletions come last, and the
+page list after them. For some changes there is no such order. They are refused with `split_needed` before anything is written.
+
+| Change | How to split it |
+|---|---|
+| Layers that change places between two artboards | One direction with each call |
+| New artboards that link to each other | Insert the artboards, then set the links |
+| Deleting artboards that link to each other | One artboard with each call |
+| New components with instances of each other | Create the components, then insert the instances |
+| A component that gains and loses layers, also by `replace`, with an instance in another artboard | Add the layers, then take the others out |
+
+Everything within one artboard works in one call, and so do several new artboards that do not need each other.
+
+**Design tokens and pages.** `patch_tokens` and `patch_pages` are stored in the same way. The token list and the page list are one record,
+`canvas/index`. A change that gives a token another name writes it twice: first with the new name next to the old one, then the artboards,
+and without the old name at the end. So no stored artboard uses a name that is not in the list. If the call stops in between, the
+answer names the old tokens, and `delete` with `replaceWith` finishes the work. If two agents set the same token or page name to different values,
+or if someone has just begun to use a token that the change removes, the answer is `conflict`. `expectedTokenHash` stands for the whole token list. A page is
+removed after its artboards, and not if someone else has just put an artboard there. `expectedRev` stands for artboards only, so names of pages
+and tokens are compared with what the agent could have read even then. An agent cannot use a token that is on the screen and not stored, because a
+person has just made it or someone has removed it. A token is not removed while an artboard that uses it cannot be read. Whoever removes a token looks for its uses after that,
+and whoever uses one looks for it after that. So at least one of two agents hears of the other, in a conflict or in a `warning`. If the storage does
+not answer that last look, or has no list that can be read, a `warning` says that it is not known. What counts is the name in the layer. A layer
+that names an alias follows it, so it is no conflict if someone gives the alias another target at the same moment.
+
+**Images.** An image of 32 KB or more is stored next to the artboard, in pieces under `canvas/asset/`. `FrameAssets`
+(`src/storage/frameAssets.ts`) takes artboards apart before they are written and puts them together after they are read. The rest of
+the storage code sees whole artboards only. All pieces are stored before the artboard that refers to them, and each one counts against
+the writes of the minute. If those run out, the pieces that are there stay, and the next try goes on from there. Once an agent has its
+answer, no further piece is sent. An artboard of which a piece is missing or damaged counts as unreadable, so that nobody saves it without the image.
+
+A layer that moves to another artboard is stored there first. Until the old artboard is stored as well, both hold it. It is shown
+once, in the new artboard, where its count of moves is higher. If the window vanishes in between, it stays like that, and the next
+save of the old artboard takes the layer out. A layer that only goes along with the group around it gives way to someone who has moved
+it on purpose at the same moment.
+
+**IDs.** Two agents can choose the same ID at the same moment, each for a layer in another artboard. The document would take them
+for one layer. So an ID that an agent chooses gets a random ending, and the chosen part stays readable in front. `ids` in the answer
+leads from the chosen IDs to the real ones. Later operations of the same call can use the chosen ID, also in `find`, `nodeIds` and
+`<use-layer>`: `patch.ts` turns it into the real one wherever an operation names a layer. IDs of layers that exist do not
+change, and the stdio server keeps every chosen ID, because nobody else writes to its file.
+
+**Names.** A call that runs again on a newer document looks its names up again. If `find` leads to another layer by then, the answer is
+`conflict`, because nobody has meant that one. With `all` it means whatever fits by then, and `found` in the answer names it.
+
+An older version of Canvas in another window writes with revisions as well, so neither overwrites the other. But its own agent
+still hears "applied" before anything is stored. Open windows have to be loaded again after an update.
+
+`tests/mcp/records.random.test.ts` lets three agents and a person change the same few artboards at the same moment, with refused and
+lost writes, and now and then a window vanishes. After each round the storage is compared with the answers, artboard by artboard
+(`RECORD_SEEDS`). `tests/mcp/lists.random.test.ts` does the same for design tokens, pages and large images (`LIST_SEEDS`). `tests/mcp/agents.random.test.ts` lets three agents and two people work on a storage with late, lost and refused
+answers (`AGENT_SEEDS`).
+
 ## What the tools cost an agent
 
 Everything a tool takes and answers stays in the conversation of the agent. So the cheap way has to be the one that an agent
@@ -203,7 +330,7 @@ takes without knowing better.
 - **Depth is folded, the end is never cut off.** `src/core/outline.ts` opens whole levels while they fit. A closed layer says how
   many are inside, so nothing is missing without a word.
 - **Names are resolved inside the batch.** `src/core/patch.ts` turns `find`, `as`, `update`, `replace` and `arrange` into plain
-  operations while the batch runs, and sends each through the same loop. So the batch stays atomic, edits inside instances become
+  operations while the batch runs, and sends each through the same loop. So one wrong operation still refuses the whole batch, edits inside instances become
   overrides, and a batch that runs again on a newer document looks its layers up again.
 - **A name never picks by chance.** It means the layers as they were before the batch. Several matches are an error, also if one
   of them is new or already gone. A part of a name does not count. `all` stays on one page unless the page is named, and `nth`
