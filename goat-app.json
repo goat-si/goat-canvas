@@ -289,7 +289,7 @@
                       },
                       "nth": {
                         "type": "integer",
-                        "description": "1 first, -1 last. Needs expectedRev"
+                        "description": "1 first, -1 last. Needs in and expectedRev"
                       }
                     }
                   },

@@ -29,7 +29,12 @@ export function readOutline(doc: CanvasDoc, head: Answer, roots: readonly string
 }
 
 export function readBrief(doc: CanvasDoc, head: Answer, id: string, maxChars: number | undefined): Answer {
-  const html = exportBriefHtml(doc, id);
+  let html: string;
+  try {
+    html = exportBriefHtml(doc, id);
+  } catch (error) {
+    throw new ToolError("not_html", `${error instanceof Error ? error.message : "This cannot be written as HTML"}. Edit its layers one by one`, { id });
+  }
   const limit = maxChars ?? DEFAULT_CHARS;
   if (html.length > limit) {
     throw new ToolError("too_large", `The brief HTML has ${html.length} characters, more than ${limit}. Read a layer inside it, or pass a larger maxChars`, { chars: html.length, hint: "format outline shows what is inside." });

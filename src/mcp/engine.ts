@@ -602,7 +602,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     (ops as readonly LoosePatchOp[]).forEach((op, opIndex) => {
       // Somebody can put a row on top of a list. Counting is only safe in a list that is as the caller has read it.
       const { nth, in: where } = typeof op.find === "object" && op.find ? op.find : {};
-      if (nth !== undefined && expectedRev === undefined && !where?.startsWith("@")) {
+      if (nth !== undefined && (expectedRev === undefined || expectedRev === null) && !where?.startsWith("@")) {
         throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}]: find.nth needs expectedRev, so that it counts the layers you have read`, { path: "patch_layers.expectedRev", opIndex });
       }
     });
