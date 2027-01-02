@@ -81,6 +81,7 @@ export function parseFrame(text: string, dropped: string[] = []): FrameRecord | 
     const isRoot = item.id === id;
     if (isRoot ? !isContainerTag(item.tag) : !isId(item.parentId)) continue;
     const name = cleanName(typeof item.name === "string" ? item.name : "") || item.tag;
+    if (item.text !== undefined && item.text !== null && typeof item.text !== "string" && typeof item.text !== "number") dropped.push(`stored layer "${name}": its text is not readable`);
     nodes[item.id] = {
       id: item.id, tag: item.tag, name, parentId: isRoot ? null : (item.parentId as string),
       children: Array.isArray(item.children) ? item.children.filter(isId) : [],

@@ -151,6 +151,20 @@ describe("locked layers", () => {
     expect(await fail("patch_layers", { ops: [first, { op: "move", nodeId: l, parentId: list, index: 3 }] })).toMatchObject({ code: "layer_locked", details: { locked: [l] } });
   });
 
+  it("cost no time by the square of their number", async () => {
+    const { call, doc } = await setup();
+    const { created: [list] } = await call("patch_layers", { ops: [{ op: "insert", parentId: "demo-hero", node: { tag: "div", children: Array.from({ length: 3000 }, (_, i) => ({ tag: "p", text: `${i}`, locked: true })) } }] });
+    expect(Object.values(doc().nodes).filter((node) => node.locked)).toHaveLength(3000);
+    // The best of three, so that a busy machine does not count.
+    const times: number[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const start = performance.now();
+      await call("patch_layers", { ops: [{ op: "insert", parentId: list, index: 0, node: { tag: "p", text: "New" } }] });
+      times.push(performance.now() - start);
+    }
+    expect(Math.min(...times)).toBeLessThan(600);
+  });
+
   it("are named with a way out that the tool really has", async () => {
     const { call, fail, id, doc } = await setup();
     await call("patch_layers", { ops: [{ op: "toggle", nodeId: "demo-hero", locked: true }, { op: "toggle", nodeId: id("Card"), locked: true }] });

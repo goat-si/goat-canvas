@@ -381,7 +381,8 @@ const SHORT_COPY = 30;
 /** Of more operations with `find` than this, an answer shows the first ones. */
 const MANY = 20;
 
-const MAKES: ReadonlySet<unknown> = new Set(["insert", "replace", "duplicate", "instantiate_component"]);
+/** New content of `replace` can hold layers that were there before, so it is not among them. */
+const MAKES: ReadonlySet<unknown> = new Set(["insert", "duplicate", "instantiate_component"]);
 
 /** What the next edit needs to know about the layers that `find` and `duplicate` have led to. */
 function receipts(before: CanvasDoc, ops: readonly LoosePatchOp[], { doc, found = [], copies = [], notes = [] }: PatchResult) {
