@@ -675,9 +675,10 @@ function replaceLayer(context: Context, op: LoosePatchOp): void {
     const changed = new Map<string, number>();
     for (const { sourceId, overrides } of Object.values(draft.nodes)) if (sourceId && overrides?.length && gone.has(sourceId)) changed.set(sourceId, (changed.get(sourceId) ?? 0) + 1);
     for (const id of gone) {
-      const { name, hidden, locked, linkToArtboardId } = draft.nodes[id]!;
+      const { name, hidden, locked, linkToArtboardId, instanceOf } = draft.nodes[id]!;
       const own = replacing.followed.has(id) || draft.nodes[id]!.sourceId ? [] : [hidden ? "that it was hidden" : "", locked ? "its lock" : "", linkToArtboardId ? "its link" : ""];
-      const lost = [...own, context.discussed.has(id) ? "the place of a comment" : "", changed.has(id) ? `changes in ${changed.get(id)} ${changed.get(id) === 1 ? "instance" : "instances"}` : ""].filter(Boolean);
+      // Whoever names an instance in the new content, and writes its markup out, may not know what goes with that.
+      const lost = [...own, instanceOf && replacing.wanted.has(id) ? "its tie to the component. Keep an instance with <use-layer id=\"...\"/>" : "", context.discussed.has(id) ? "the place of a comment" : "", changed.has(id) ? `changes in ${changed.get(id)} ${changed.get(id) === 1 ? "instance" : "instances"}` : ""].filter(Boolean);
       if (lost.length > 0) context.notes.push(`replace removed "${name}" (${id}) and with it ${lost.join(", ")}`);
     }
     for (const id of leftover) if (draft.nodes[id]) removeTree(draft, id);
@@ -686,7 +687,12 @@ function replaceLayer(context: Context, op: LoosePatchOp): void {
   };
   const inner = layer.keep !== undefined && replacing.inside.has(layer.keep) ? draft.nodes[layer.keep]! : undefined;
   const isInner = inner !== undefined && inner.tag === layer.tag && isOwn(inner);
+  /** A layer that comes out of its box keeps its own link, and a place has room for one. */
+  const tellLink = (one: LayerNode | undefined) => {
+    if (one?.linkToArtboardId && node.linkToArtboardId && one.linkToArtboardId !== node.linkToArtboardId) context.notes.push(`the link of "${one.name}" (${one.id}) took the place of the one of "${node.name}" (${node.id})`);
+  };
   if (!layer.use && layer.id === undefined && layer.tag === node.tag && !isWrapped && !isInner) {
+    tellLink(inner);
     replace(context, node.id, layer);
     follow(context, layer, node.id);
     finish();
@@ -709,7 +715,7 @@ function replaceLayer(context: Context, op: LoosePatchOp): void {
   // The place keeps its state and its link, whatever stands in it, unless the layer is still there. In an instance they are changes of its own.
   const own = draft.nodes[kept ?? ""];
   if (!replacing.taken.has(node.id)) context.edits.push({ root: id, set: [], own: { ...stateOf(node), ...(own ? stateOf(own) : {}) } });
-  if (own?.linkToArtboardId && node.linkToArtboardId && own.linkToArtboardId !== node.linkToArtboardId) context.notes.push(`"${own.name}" (${own.id}) keeps its own link. The one of "${node.name}" (${node.id}) is gone`);
+  tellLink(own ?? inner);
   follow(context, layer, id);
   context.leftover.push(node.id);
   finish();

@@ -623,7 +623,8 @@ describe("what the same reviewer found in the fixes", () => {
     }
     const both = apply(base, [{ op: "set_link", nodeId: "in", linkToArtboardId: "hero" }]).doc;
     const taken = apply(both, [{ op: "replace", nodeId: "box", node: { html: '<use-layer id="in"/>' } }]);
-    expect([taken.doc.nodes.in!.linkToArtboardId, taken.notes]).toEqual(["hero", ['"In" (in) keeps its own link. The one of "Box" (box) is gone']]);
+    for (const html of ['<div canvas-id="in">First</div>', '<section canvas-id="in">First</section>']) expect(apply(both, [{ op: "replace", nodeId: "box", node: { html } }]).notes?.join()).toContain('the link of "In" (in) took the place');
+    expect([taken.doc.nodes.in!.linkToArtboardId, taken.notes]).toEqual(["hero", ['the link of "In" (in) took the place of the one of "Box" (box)']]);
   });
 
   it("puts a box around a component and around an instance", () => {
@@ -636,6 +637,8 @@ describe("what the same reviewer found in the fixes", () => {
       expect(doc.nodes[doc.nodes[instance]!.children[0]!]!.text).toBe("New");
     }
     expect(refusal(base, [{ op: "replace", nodeId: instance, node: { html: "<div></div>" } }]).message).toContain("an instance looks like its component");
+    const held = apply(base, [{ op: "insert", parentId: "hero", node: { id: "holder", tag: "div", children: [{ id: "old", tag: "p" }] } }, { op: "move", nodeId: instance, parentId: "holder" }]).doc;
+    expect(apply(held, [{ op: "replace", nodeId: "holder", node: { html: `<div><div canvas-id="${instance}"><p>Plain</p></div></div>` } }]).notes?.join()).toContain("its tie to the component");
     expect(refusal(base, [{ op: "replace", nodeId: base.nodes[instance]!.children[0]!, node: { html: "<div></div>" } }]).message).toContain("detach the instance");
   });
 

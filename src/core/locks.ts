@@ -37,10 +37,21 @@ export function brokenLocks(before: CanvasDoc, after: CanvasDoc, { unlocked = []
     sameList(a.children, b.children) && sameList(a.overrides ?? [], b.overrides ?? []) && sameValues(a.styles, b.styles, resolveStyleTokens) && sameValues(a.attrs, b.attrs, resolveSvgAttrs, tokenAttribute));
   /** The layers or artboards among which this one has its place. */
   const around = (doc: CanvasDoc, { id, parentId }: LayerNode) => (parentId === null ? doc.pages.find((page) => page.frameIds.includes(id))?.frameIds : doc.nodes[parentId]?.children) ?? [];
+  /** Whether all locked layers of a list stand in the same order as before. Looked at once for each list, because a list can hold thousands. */
+  const orders = new Map<readonly string[], boolean>();
+  const heldInOrder = (old: readonly string[], now: readonly string[]) => {
+    let isSame = orders.get(old);
+    if (isSame === undefined) {
+      const [was, is] = [new Set(old), new Set(now)];
+      const held = (list: readonly string[], other: ReadonlySet<string>) => list.filter((id) => other.has(id) && isHeld(before.nodes[id]!));
+      orders.set(old, (isSame = sameList(held(old, is), held(now, was))));
+    }
+    return isSame;
+  };
   /** Others can come, go and change places beside a locked layer. It has moved if that was asked for, or if two locked ones have changed places. */
   const keepsPlace = (node: LayerNode) => {
     const [old, now] = [around(before, node), around(after, node)];
-    if (old === now) return true;
+    if (old === now || (!wentOn.has(node.id) && heldInOrder(old, now))) return true;
     const ahead = (list: readonly string[], other: ReadonlySet<string>) =>
       list.slice(0, list.indexOf(node.id)).filter((id) => other.has(id) && (wentOn.has(node.id) || isHeld(before.nodes[id]!))).sort();
     return sameList(ahead(old, new Set(now)), ahead(now, new Set(old)));
