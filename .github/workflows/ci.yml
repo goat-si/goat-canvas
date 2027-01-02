@@ -43,59 +43,15 @@ jobs:
         run: pnpm test
 
       - name: Build single-file bundle
-        run: pnpm build
+        run: |
+          set -euo pipefail
+          pnpm build
+          if git ls-files --error-unmatch dist/index.html >/dev/null 2>&1; then
+            git diff --exit-code -- dist/index.html
+          fi
 
       - name: Validate dist/index.html (<= 2 MiB) & goat-app.json schema
-        run: |
-          node --input-type=module -e '
-            import { readdirSync, readFileSync, statSync } from "node:fs";
-            import { TOOLS } from "./src/mcp/schemas.ts";
-
-            const MAX_BUNDLE_BYTES = 2 * 1024 * 1024; // 2 MiB (GOAT cap is 32 MiB)
-            const distFiles = readdirSync("dist");
-            if (distFiles.length !== 1 || distFiles[0] !== "index.html") {
-              throw new Error(`Expected dist/ to contain only index.html, found: ${distFiles.join(", ")}`);
-            }
-            const bundleSize = statSync("dist/index.html").size;
-            if (bundleSize <= 0 || bundleSize > MAX_BUNDLE_BYTES) {
-              throw new Error(`dist/index.html size ${bundleSize} exceeds 2 MiB cap (${MAX_BUNDLE_BYTES})`);
-            }
-            const html = readFileSync("dist/index.html", "utf8");
-            if (/<(script|link|img)[^>]+(src|href)="(?!data:)/i.test(html)) {
-              throw new Error("dist/index.html references external network assets");
-            }
-
-            const manifest = JSON.parse(readFileSync("goat-app.json", "utf8"));
-            if (manifest.schemaVersion !== 1) throw new Error("schemaVersion must be 1");
-            if (!/^\d+\.\d+\.\d+$/.test(manifest.minGoatVersion ?? "")) throw new Error("minGoatVersion must be semver");
-            if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(manifest.id ?? "")) throw new Error("id must be kebab-case");
-            if (!/^[a-z0-9_]+$/.test(manifest.slug ?? "")) throw new Error("slug must be snake_case");
-            if (manifest.level !== 1) throw new Error("level must be 1");
-            if (manifest.runtime?.entry !== "dist/index.html") throw new Error("runtime.entry must be dist/index.html");
-            if (typeof manifest.runtime?.bundleMaxBytes !== "number" || manifest.runtime.bundleMaxBytes > 33554432) {
-              throw new Error("runtime.bundleMaxBytes must be <= 32 MiB");
-            }
-            if (!Array.isArray(manifest.ui?.slots) || !manifest.ui.slots.includes(manifest.ui.defaultSlot)) {
-              throw new Error("ui.defaultSlot must be listed in ui.slots");
-            }
-            if (manifest.mcp?.namespace !== `app.${manifest.slug}`) {
-              throw new Error("mcp.namespace must match app.<slug>");
-            }
-            const expectedTools = TOOLS.map(({ name, description, readOnly, annotations, inputSchema }) => ({ name, description, readOnly, annotations, inputSchema }));
-            if (JSON.stringify(manifest.mcp?.tools) !== JSON.stringify(expectedTools)) {
-              throw new Error("goat-app.json mcp.tools must match src/mcp/schemas.ts TOOLS 1:1");
-            }
-            for (const tool of manifest.mcp.tools) {
-              if (typeof tool.name !== "string" || !tool.name) throw new Error("tool.name missing");
-              if (typeof tool.description !== "string" || !tool.description) throw new Error(`tool ${tool.name} description missing`);
-              if (typeof tool.readOnly !== "boolean") throw new Error(`tool ${tool.name} must declare boolean readOnly`);
-              if (!tool.annotations || typeof tool.annotations.readOnlyHint !== "boolean" || "consequentialHint" in tool.annotations) {
-                throw new Error(`tool ${tool.name} must declare standard MCP annotations only`);
-              }
-              if (tool.inputSchema?.type !== "object") throw new Error(`tool ${tool.name} inputSchema must be object`);
-            }
-            console.log(`Bundle OK: ${(bundleSize / 1024).toFixed(1)} KiB; manifest OK: ${manifest.id}@${manifest.version} (minGoatVersion ${manifest.minGoatVersion}, ${manifest.mcp.tools.length} tools)`);
-          '
+        run: node scripts/check-bundle.mjs
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
