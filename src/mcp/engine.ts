@@ -42,7 +42,7 @@ export interface McpHost {
   resolve(id: string, resolved: boolean): void | Promise<void>;
   screenshot(id: string, scale: 1 | 2): Promise<{ dataUrl: string; width: number; height: number }>;
   /** Runs one call on the newest document. A host whose document others can change too needs it. */
-  exclusive?<T>(writes: boolean, work: () => Promise<T>): Promise<T>;
+  exclusive?<T>(writes: boolean, work: (on?: McpHost) => Promise<T>): Promise<T>;
 }
 
 export class ToolError extends Error {
@@ -395,7 +395,7 @@ function receipts(before: CanvasDoc, ops: readonly LoosePatchOp[], { doc, found 
     ...(found.length > 0 ? { found: found.slice(0, MANY).map(({ op, ids, similar }) => shown(op, ids, similar)), ...(found.length > MANY ? { foundTotal: found.length } : {}) } : {}),
     // One copy is a plain map. Several can have the same originals.
     ...(wanted.length === 1 ? { copiedIds: wanted[0]!.ids } : wanted.length > 1 ? { copiedIds: wanted } : {}),
-    ...(notes.length > 0 ? { notes: notes.slice(0, MANY) } : {}),
+    ...(notes.length > 0 ? { notes: notes.slice(0, MANY), ...(notes.length > MANY ? { notesTotal: notes.length } : {}) } : {}),
   };
 }
 
@@ -595,12 +595,14 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     return foundLayers(doc, found, needle, limit);
   },
   patch_layers(host, { ops, expectedRev, label }) {
+    const made = new Set<unknown>();
     (ops as readonly LoosePatchOp[]).forEach((op, opIndex) => {
       // Somebody can put a row on top of a list. Counting is only safe in a list that is as the caller has read it.
       const { nth, in: where } = typeof op.find === "object" && op.find ? op.find : {};
-      if (nth !== undefined && (expectedRev === undefined || expectedRev === null) && !where?.startsWith("@")) {
+      if (nth !== undefined && (expectedRev === undefined || expectedRev === null) && !(where?.startsWith("@") && made.has(where.slice(1).split("/", 1)[0]))) {
         throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}]: find.nth needs expectedRev, so that it counts the layers you have read`, { path: "patch_layers.expectedRev", opIndex });
       }
+      made.add(op.as);
     });
     return patch(host, ops, expectedRev, label ? String(label).slice(0, 120) : "Agent edit", true);
   },
