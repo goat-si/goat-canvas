@@ -4,6 +4,7 @@ import { reactComponents, type ReactComponent } from "./reactComponents.ts";
 import { repairTree } from "./history.ts";
 import { createDoc } from "./pages.ts";
 import { parseComment, parseFrame, parseIndex, serializeComment, serializeFrame, serializeIndex } from "./records.ts";
+import { shortStyles } from "./css.ts";
 import { type HtmlChild, parseHtml } from "./html.ts";
 import { defaultName, isSvgTag, isVoidTag, KEEP_ID, KEEP_TEXT, scopeValue } from "./sanitizer.ts";
 import { toTailwind } from "./tailwind.ts";
@@ -251,7 +252,7 @@ export function exportBriefHtml(doc: CanvasDoc, id: string): string {
     const text = node.text ?? "";
     // Blanks that HTML would fold stand in an attribute, and so does a text that is there but empty.
     const isPlain = (node.text !== "" || node.children.length > 0) && ( node.tag === "pre" || node.tag === "textarea" || node.children.length > 0 || text === text.replace(/\s+/g, " ").trim());
-    const style = Object.entries(node.styles).map(([name, value]) => `${name}:${value}`).join(";");
+    const style = Object.entries(shortStyles(node.styles)).map(([name, value]) => `${name}:${value}`).join(";");
     const isNamed = node.attrs["aria-label"] === undefined ? node.name !== defaultName(node.tag, node.children.length > 0 ? undefined : node.text, node.styles) : node.attrs["aria-label"] !== node.name;
     const attrs = [
       ...(node !== top && (state || inMaster || discussed.has(node.id)) ? [[KEEP_ID, node.id]] : []), ...(isNamed ? [["data-name", node.name]] : []), ...Object.entries(node.attrs),
