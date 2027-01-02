@@ -10,6 +10,7 @@ import {
 } from "../renderer/snapshot.ts";
 import type { Editor } from "../state/editor.ts";
 import { toInput } from "../state/layerInput.ts";
+import { readDesignData, readSvgSource } from "./designData.ts";
 import { canHold } from "./drop.ts";
 
 export const LAYERS_TYPE = "application/x-goat-canvas";
@@ -124,6 +125,8 @@ interface Pasted {
   readonly frames: boolean;
   readonly items: readonly LayerNodeInput[];
   readonly dropped?: readonly string[];
+  /** What the copied data names but does not hold. */
+  readonly missing?: readonly string[];
 }
 
 const MAX_IMAGE_FILE_BYTES = 10 * 1024 * 1024;
@@ -229,10 +232,12 @@ function readPasted(editor: Editor, data: DataTransfer | null, frameWidth?: numb
       return { frames: false, items: [] };
     }
   }
+  const design = data && readDesignData(data);
+  if (design) return { frames: false, items: design.nodes, missing: design.dropped };
   const plain = data?.getData("text/plain") ?? "";
-  const rawHtml = /^\s*<[a-z][\s\S]*>\s*$/i.test(plain)
+  const rawHtml = (data && readSvgSource(data)) ?? (/^\s*<[a-z][\s\S]*>\s*$/i.test(plain)
     ? plain
-    : (data?.getData("text/html") ?? "").replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, "");
+    : (data?.getData("text/html") ?? "").replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, ""));
   if (rawHtml.trim()) {
     const imported = importHtml(rawHtml, { tokens: editor.state.doc.tokens, width: frameWidth });
     if (imported.nodes.length > 0) return { frames: false, items: imported.nodes, dropped: imported.dropped };
@@ -274,10 +279,12 @@ function isImageOnlyHtml(rawHtml: string): boolean {
 export function pasteInto(editor: Editor, data: DataTransfer | null): boolean {
   const hasLayers = Boolean(data?.getData(LAYERS_TYPE));
   const rawHtml = data?.getData("text/html") ?? "";
-  const preferImageFiles = !hasLayers && (!rawHtml.trim() || isImageOnlyHtml(rawHtml));
+  // Programs that copy a drawing often add a picture of it. The drawing itself is worth more.
+  const isDrawing = Boolean(data && readSvgSource(data));
+  const preferImageFiles = !hasLayers && !isDrawing && (!rawHtml.trim() || isImageOnlyHtml(rawHtml));
   if (preferImageFiles && data?.files && data.files.length > 0 && pasteImageFiles(editor, data.files)) return true;
   const target = pasteTarget(editor);
-  const { frames, items, dropped } = readPasted(editor, data, target?.frameWidth);
+  const { frames, items, dropped, missing } = readPasted(editor, data, target?.frameWidth);
   if (items.length === 0) return false;
   const { doc, pageId } = editor.state;
   if (frames) {
@@ -294,5 +301,6 @@ export function pasteInto(editor: Editor, data: DataTransfer | null): boolean {
   }
   editor.edit(items.map((input, i): LayerPatchOp => ({ op: "insert", parentId: target.parentId, index: target.at + i, node: input })), "Paste", ({ created }) => created);
   if (dropped?.length) editor.reportDropped(dropped);
+  if (missing?.length) editor.toast("Some parts were not in the copied data", { detail: missing.slice(0, 3).join(". ") });
   return true;
 }

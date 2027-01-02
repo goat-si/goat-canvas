@@ -13,6 +13,8 @@ import { PresentPreview } from "./components/Preview.tsx";
 import { SelectionBar } from "./components/SelectionBar.tsx";
 import { Shortcuts } from "./components/Shortcuts.tsx";
 import { TemplateGallery } from "./components/TemplateGallery.tsx";
+import { ToolRail } from "./components/ToolRail.tsx";
+import { useToolRail } from "./components/railLayout.ts";
 import { TopBar } from "./components/TopBar.tsx";
 import { CanvasView } from "./interaction/canvasView.ts";
 import { listenToKeyboard } from "./interaction/keyboard.ts";
@@ -117,6 +119,7 @@ function watchWidth(editor: Editor, workspace: HTMLElement | null): () => void {
 function Workspace({ editor }: { editor: Editor }) {
   const t = useT();
   const sheetStage = useSyncExternalStore(editor.subscribe, () => editor.state.sheetStage);
+  const rail = useToolRail();
   const workspace = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
@@ -134,8 +137,8 @@ function Workspace({ editor }: { editor: Editor }) {
   }, [editor]);
   const app = useMemo(() => (view ? { editor, view } : null), [editor, view]);
   return (
-    <div ref={workspace} className="workspace" data-sheet-stage={sheetStage}>
-      {app && <AppProvider value={app}><TopBar /><Panels /></AppProvider>}
+    <div ref={workspace} className="workspace" data-sheet-stage={sheetStage} data-layout={rail ? "rail" : undefined}>
+      {app && <AppProvider value={app}>{rail ? <ToolRail /> : <TopBar />}<Panels /></AppProvider>}
       <main className="stage" data-canvas="">
         <div ref={viewport} className="viewport" tabIndex={0} role="application" aria-label={t("Canvas. Use the layer list to reach every layer by keyboard")} data-testid="viewport">
           <div ref={world} className="world" />

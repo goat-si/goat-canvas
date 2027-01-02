@@ -7,22 +7,21 @@
 .token-kind { min-width: 54px; font-weight: 600; }
 .token-list { max-height: min(42vh, 388px); overflow: auto; scrollbar-width: thin; padding: 3px; margin: -3px; }
 .token-row { display: grid; gap: 5px; }
-.token-row + .token-row { margin-top: 8px; padding-top: 8px; border-top: var(--hairline-width) solid var(--line); }
+.token-row + .token-row { margin-top: 12px; }
 .token-row-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px; }
 .token-sample { width: 16px; height: 16px; border-radius: 5px; box-shadow: inset 0 0 0 var(--hairline-width) var(--line-strong); }
 .token-name, .token-value, .token-add input, .token-add select {
   width: 100%; min-width: 0; height: 28px; padding: 0 7px; color: var(--ink);
-  border: var(--hairline-width) solid var(--line-strong); border-radius: var(--radius);
-  background: var(--well); box-shadow: var(--shadow-well); font-size: 12px;
+  border: var(--hairline-width) solid var(--field-line); border-radius: var(--radius);
+  background: var(--field); font-size: 12px;
 }
 .token-name { font-weight: 600; }
 .token-value { font-family: var(--mono); }
 .token-delete:disabled { opacity: .45; }
 .token-bindings { flex: none; gap: 4px; }
 .token-bindings .button { min-height: 28px; padding: 3px 7px; font-size: 12px; }
-.token-bindings .button[aria-pressed="true"] { background: var(--press); box-shadow: var(--shadow-well); font-weight: 600; }
 .token-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
-.token-add select { grid-column: 1 / -1; background: var(--raised); }
+.token-add select { grid-column: 1 / -1; }
 .token-add input:first-of-type { grid-column: 1 / -1; }
 .token-add .button { min-height: 28px; padding-inline: 12px; }
 .token-contrast { flex-wrap: wrap; gap: 4px 10px; }
