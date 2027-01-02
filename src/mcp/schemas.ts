@@ -86,7 +86,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     description: "List pages and artboards: ID, name, place, size and rev. To see what is on a page, use read_layers or screenshot with the page ID.",
     readOnly: true,
     annotations: READ_ONLY,
-    inputSchema: object({ pageId: text("Page ID. Default: the open page. Use \"all\" for every page"), cursor: text("nextCursor of the answer before") }),
+    inputSchema: object({ pageId: text("Page ID. Default: the open page. Use \"all\" for every page"), cursor: text("nextCursor of the answer before"), full: { type: "boolean", description: "All artboards with all fields, whatever the size" } }),
   },
   {
     name: "read_layers",
@@ -134,15 +134,15 @@ export const TOOLS: readonly ToolDefinition[] = [
           additionalProperties: false,
           properties: {
             op: { type: "string", enum: ["insert", "update", "replace", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete", "create_component", "instantiate_component", "detach_instance", "set_link", "arrange"], description: "update: any of name, text, styles, attrs, hidden, locked at once. replace: node takes the place of a layer. arrange: artboards in rows" },
-            nodeId: text("Layer or artboard ID, or @name"),
+            nodeId: text("Layer or artboard ID, @name, or @name/ID for the copy of that layer"),
             nodeIds: { type: "array", minItems: 1, maxItems: 500, items: { type: "string" }, description: "Several instead of nodeId" },
             find: {
               type: ["string", "object"],
-              description: "Instead of nodeId: a name or text, or these fields. Several matches are refused",
+              description: "Instead of nodeId (insert: the parent): a whole name or text, or these fields. Several matches are refused",
               additionalProperties: false,
               properties: {
                 name: { type: "string" }, text: { type: "string" }, tag: { type: "string" }, like: text("ID of a layer with the same drawing or content"),
-                in: text("Artboard or page name, ID, or @name"), nth: { type: "integer", description: "1 first, -1 last" },
+                in: text("Artboard or page name, ID, or @name"), nth: { type: "integer", description: "1 first, -1 last. Needs expectedRev" },
               },
             },
             all: { type: "boolean", description: "find: change every match" },

@@ -80,6 +80,9 @@ export const root = (screen: Screen, inside: string) =>
 export const screenHtml = (screen: Screen) =>
   root(screen, `${rail(screen.active)}${sidebar()}${main(screen)}${composer()}</main>${details(screen)}`);
 
+/** The same markup as agents often write it: only the artboard has a name. */
+export const withoutNames = (html: string) => html.replace(/ aria-label="[^"]*"/g, (name, at: number) => (at < 10 ? name : ""));
+
 const FACTS: Screen["facts"] = [["people", "Customer", "Dana Whitfield"], ["calendar", "First order", "12 March"], ["folder", "Orders", "14"], ["clock", "Answer time", "38 min"], ["file", "Language", "English"]];
 const TALK: Screen["messages"] = [
   ["Dana Whitfield", "09:41", "Could you send the invoice again with our new address? The accountant needs it before Friday."],

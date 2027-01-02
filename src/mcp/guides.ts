@@ -49,36 +49,36 @@ Call \`read_guide\` with:
     title: "Short Edits",
     content: `# Short Edits
 
-All of this is one \`patch_layers\` call: one undo step, all ops or none.
+All of this is one \`patch_layers\` call: one undo step, all ops or none. Use IDs that you have. Names save a read when you know them.
 
 ## Edit without reading
 \`{"op":"update","find":"Pay now","text":"Pay later","styles":{"color":"#0b6b45"}}\`
-- \`find\` is a name or a text, or an object: \`{"name":"Title","in":"Checkout","tag":"h1","nth":1}\`. \`in\` takes the name or ID of an artboard or page, or the ID of a layer.
-- \`{"op":"update","find":"Terms","old":"14 days","text":"30 days"}\` exchanges only a part of a long text.
-- Whole names and texts win over parts. Delete, move and replace take only whole ones. Several matches are refused and listed with IDs. Then add \`in\`, \`tag\` or \`nth\`, or use the ID.
-- \`"all":true\` changes every match. If they are on several pages, name one in \`in\`. Instances follow their component and are left out.
-- The answer names the layers in \`found\`.
+- \`find\` is a whole name or text, or an object: \`{"name":"Title","in":"Checkout","tag":"h1"}\`. \`in\` takes the name or ID of an artboard or page, or the ID of a layer.
+- Several matches are refused and listed with IDs. \`"all":true\` changes every match on one page. Instances follow their component and are left out.
+- \`nth\` counts matches and needs \`expectedRev\`. Names and \`nth\` mean the layers as they were before the call.
+- \`{"op":"update","find":"14 days","old":"14","text":"30"}\` exchanges a part of a text. Only then a part of it is enough to find it.
+- \`found\` in the answer says what was hit. After a timeout, read before you send a copy or a delete again.
 
 ## Copy a screen and change it
-\`[{"op":"duplicate","find":"Checkout","as":"b","name":"Checkout, error","styles":{"left":1520,"top":0}},
- {"op":"update","find":{"name":"Title","in":"@b"},"text":"Payment failed"},
+\`[{"op":"duplicate","nodeId":"<screen>","as":"b","name":"Checkout, error","styles":{"left":1520,"top":0}},
+ {"op":"update","nodeId":"@b/<ID of the original title>","text":"Payment failed"},
  {"op":"delete","find":{"name":"Total","in":"@b"}}]\`
-\`as\` names what an op makes. Later ops write \`@b\` for its ID, also in \`nodeId\` and \`parentId\`.
+\`as\` names what an op makes. \`@b\` is its ID, and \`@b/<ID>\` the copy of that layer.
 
 ## Use a part again
-In the \`html\` of insert, replace and import_html, write a reference instead of the markup:
-\`<use-layer name="Rail" in="Checkout"/>\` or \`<use-layer id="n4k2..."/>\`
-With changes inside the copy, by name or text:
-\`<use-layer name="Row 1" in="Inbox" rename="Row 2" style="color:#5c636b"><set name="Title">New order</set><set name="Time" style="color:#0b6b45">09:41</set></use-layer>\`
+In the \`html\` of insert and replace, write a reference instead of the markup:
+\`<use-layer id="n4k2..."/>\` or \`<use-layer name="Rail" in="Checkout"/>\`
+With changes inside the copy, by name, text or the ID in the original:
+\`<use-layer name="Row 1" in="Inbox" rename="Row 2"><set name="Title">New order</set><set id="n7x1..." style="color:#0b6b45">09:41</set></use-layer>\`
 - It makes a copy. If the layer is a component, it makes a linked instance, and later changes of the component reach it.
 - To keep a set of icons and parts, put them by name on an artboard of their own, such as "Parts".
 
 ## Change one drawing everywhere
-\`{"op":"replace","find":{"name":"Icon bell"},"all":true,"node":{"html":"<svg ...>...</svg>"}}\`
-Drawings without a name: \`"find":{"like":"<ID of one of them>"}\` finds the same drawing in any size or color. A replaced layer keeps its ID and place.
+\`{"op":"replace","find":{"like":"<ID of one of them>"},"all":true,"node":{"html":"<svg ...>...</svg>"}}\`
+\`like\` finds the same drawing in any size or color. Outlines mark drawings without a name, such as \`svg@e8b8\`: the same mark is the same drawing. A replaced layer keeps its ID and place.
 
 ## Rewrite a part
-\`read_layers({ id, format: "brief" })\` gives short HTML in which drawings are references. Change it and send it back with replace.
+\`read_layers({ id, format: "brief" })\` gives short HTML in which drawings and components are references. Change it and send it back with replace. Leave the references in their parent.
 
 ## Many artboards
 \`{"op":"arrange","parentId":"<page ID>","columns":4,"gap":80}\` puts all artboards of a page in rows. With \`nodeIds\` it takes some, in this order. \`patch_pages\` makes and renames pages.`,

@@ -48,7 +48,7 @@ All 18 tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mc
 | Tool | `readOnly` | Purpose | Key Arguments |
 |---|---|---|---|
 | `read_guide` | `true` | Read curated Markdown authoring guides on demand | `topic` (`"canvas-instructions"\|"short-edits"\|"tokens-and-themes"\|"components-and-overrides"\|"tailwind-and-export"\|"layout-and-typography"`) |
-| `list_frames` | `true` | List pages and artboard frames with geometry, `rev`, and freshness hash | `pageId?` (`"all"` for every page), `cursor?` |
+| `list_frames` | `true` | List pages and artboard frames with geometry, `rev`, and freshness hash | `pageId?` (`"all"` for every page), `cursor?`, `full?` |
 | `read_layers` | `true` | Read a page, artboard or layer. Large ones come as an `outline`, one line a layer | `id`, `format?` (`"outline"\|"brief"\|"tree"\|"html"`), `depth?` (`0–48`), `styles?`, `drawings?`, `maxChars?`, `cursor?` |
 | `find_layers` | `true` | Search layers by text/name, tag, same drawing, or resolved CSS styles with `byFrame` breakdown | `query?`, `tag?`, `like?`, `styleFilters?`, `frameId?`, `limit?` (`1–200`) |
 | `patch_layers` | `false` | Atomically apply patch ops as one undo step with optimistic `expectedRev` | `ops[]` ([16 operations](docs/M0-CONTRACTS.md#contract-3-layer-model--atomic-patch-ops-goat-canvas), optional `parseTailwind` on `insert`), `expectedRev?`, `label?` |
@@ -66,7 +66,7 @@ All 18 tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mc
 | `list_fonts` | `true` | Inspect loaded browser fonts, built-in stacks, and document-used families, reporting `missing[]` non-fatally | `familyNames?` |
 | `patch_pages` | `false` | Atomically create, rename, reorder (full permutation), or delete pages (`force: true` for non-empty) | `ops[]` (`create\|rename\|reorder\|delete`), `expectedRev?`, `label?` |
 
-`patch_layers` is all-or-nothing: any invalid op or stale `expectedRev` applies zero mutations and returns a structured `ToolError` (`invalid_args`, `not_found`, `conflict`, etc.). Successful calls return `{ applied, created, createdIds, changed, dropped, frames, rev, summary }`, where `dropped[]` lists any unsafe HTML/CSS stripped by the sanitizer. Lists of more than 20 show the first 5 and their length as `changedTotal` or `droppedTotal`. `found` and `copiedIds` name the layers that `find` and `duplicate` led to.
+`patch_layers` is all-or-nothing: any invalid op or stale `expectedRev` applies zero mutations and returns a structured `ToolError` (`invalid_args`, `not_found`, `conflict`, etc.). Successful calls return `{ applied, created, createdIds, changed, dropped, frames, rev, summary }`, where `dropped[]` lists any unsafe HTML/CSS stripped by the sanitizer. A change of more than 20 layers answers `changedTotal` instead of `changed`. `found` and `copiedIds` name the layers that `find` and `duplicate` led to, and `notes` what is worth knowing.
 
 Both component tools return the same patch result. Send the master ID as `nodeId` and read the
 instance ID from `createdIds[0]`. For a guarded cross-artboard edit, pass an `expectedRev` map

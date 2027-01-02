@@ -235,18 +235,21 @@ export function exportReactTailwind(doc: CanvasDoc, id: string, options: ExportC
 }
 
 /**
- * The shortest HTML that gives the same layers when it is sent back to `insert` or `replace`. Styles are those that a layer
- * sets itself, names are kept, and each drawing and each instance is a reference to the one that is there.
+ * The shortest HTML that gives the same layers when it is sent back to `replace`. Styles are those that a layer sets itself, names
+ * are kept, and each drawing, component and instance is a reference to the one that is there. What HTML cannot say stands in a
+ * comment in front of the layer. It stays with the layer as long as its tag and name do.
  */
 export function exportBriefHtml(doc: CanvasDoc, id: string): string {
   const { node: top } = target(doc, id);
   const write = (node: LayerNode): string => {
-    if (node !== top && (node.tag === "svg" || node.instanceOf)) return `<use-layer id="${node.id}"/>`;
+    const state = [node.hidden ? "hidden" : "", node.locked ? "locked" : "", node.linkToArtboardId ? `opens ${node.linkToArtboardId}` : ""].filter(Boolean).join(", ");
+    const note = state ? `<!--${state}-->` : "";
+    if (node !== top && (node.tag === "svg" || node.instanceOf || node.component)) return `${note}<use-layer id="${node.id}"/>`;
     const text = node.text ?? "";
     const isEcho = text.trim() !== "" && text.replace(/\s+/g, " ").trim().startsWith(node.name);
     const style = Object.entries(node.styles).map(([name, value]) => `${name}:${value}`).join(";");
     const attrs = Object.entries(node.attrs).map(([name, value]) => ` ${name}="${escapeAttr(value)}"`).join("");
-    const open = `<${node.tag}${isEcho || node.attrs["aria-label"] === node.name ? "" : ` data-name="${escapeAttr(node.name)}"`}${attrs}${style ? ` style="${escapeAttr(style)}"` : ""}`;
+    const open = `${note}<${node.tag}${isEcho || node.attrs["aria-label"] === node.name ? "" : ` data-name="${escapeAttr(node.name)}"`}${attrs}${style ? ` style="${escapeAttr(style)}"` : ""}`;
     return isVoidTag(node.tag) ? `${open}>` : `${open}>${node.children.length > 0 ? node.children.map((child) => write(doc.nodes[child]!)).join("") : escapeText(text)}</${node.tag}>`;
   };
   return write(top);

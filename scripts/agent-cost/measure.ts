@@ -6,6 +6,9 @@
  *
  *   node scripts/agent-cost/measure.ts [--before v0.2.0] [--json] [--pixels]
  *
+ * "used" and "best" are the two ways with the older version. "no names" are the same screens without names for their layers, and an
+ * agent that has to look first.
+ *
  * --pixels also draws both results with an installed Chrome and compares every pixel.
  */
 import { execFileSync } from "node:child_process";
@@ -22,7 +25,8 @@ import { estimateDocLayout } from "../../src/renderer/snapshot.ts";
 import { after } from "./after.ts";
 import { best, used } from "./before.ts";
 import { samePixels } from "./pixels.ts";
-import { SCREENS, screenHtml } from "./fixture.ts";
+import { SCREENS, screenHtml, withoutNames } from "./fixture.ts";
+import { looking } from "./looking.ts";
 import { type Cost, type Flow, meter } from "./meter.ts";
 
 const here = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -31,14 +35,14 @@ const { values } = parseArgs({ options: { before: { type: "string", default: "v0
 const load = async (root: string) => {
   const at = (path: string) => import(pathToFileURL(join(root, path)).href);
   const [{ createEngine }, { openFileHost }] = await Promise.all([at("src/mcp/engine.ts"), at("mcp-server/fileHost.ts")]);
-  return async () => {
+  return async (named = true) => {
     const host = await openFileHost(null, false);
     // Only the size of a picture counts here, so nothing is drawn.
     const engine = createEngine({
       ...host, screenshot: async (id: string, scale: number) => ({ dataUrl: "", ...sizeOf(host.getDoc(), { ids: [id], scale }) }),
       picture: async (request: PictureRequest) => ({ dataUrl: "", ...sizeOf(host.getDoc(), request) }),
     });
-    await engine.call("patch_layers", { ops: SCREENS.map((screen) => ({ op: "insert", parentId: "page-1", node: { html: screenHtml(screen) } })) });
+    await engine.call("patch_layers", { ops: SCREENS.map((screen) => ({ op: "insert", parentId: "page-1", node: { html: named ? screenHtml(screen) : withoutNames(screenHtml(screen)) } })) });
     return { engine, doc: () => host.getDoc() as CanvasDoc };
   };
 };
@@ -52,16 +56,16 @@ function sizeOf(doc: CanvasDoc, request: PictureRequest) {
 }
 
 type Start = Awaited<ReturnType<typeof load>>;
-async function run(start: Start, flow: Flow): Promise<{ cost: Cost; doc: CanvasDoc }> {
-  const { engine, doc } = await start();
+async function run(start: Start, flow: Flow, named = true): Promise<{ cost: Cost; doc: CanvasDoc }> {
+  const { engine, doc } = await start(named);
   const { tools, cost } = meter(engine);
   await flow(tools);
   return { cost, doc: doc() };
 }
 
 /** The whole design without IDs: place, size and markup of every screen by name. */
-const design = (doc: CanvasDoc) => Object.fromEntries(Object.values(doc.frames)
-  .map(({ id, x, y, width, height }) => [doc.nodes[id]!.name, JSON.stringify([x, y, width, height, exportInlineHtml(doc, id)])]).sort());
+const design = (doc: CanvasDoc) => JSON.stringify(Object.values(doc.frames)
+  .map(({ id, x, y, width, height }) => [doc.nodes[id]!.name, x, y, width, height, exportInlineHtml(doc, id).replace(/ aria-label="[^"]*"/g, "")]).sort());
 
 const folder = mkdtempSync(join(tmpdir(), "goat-canvas-cost-"));
 try {
@@ -69,9 +73,9 @@ try {
   execFileSync("tar", ["-x", "-C", folder], { input: archive });
   const [old, now] = await Promise.all([load(folder), load(here)]);
   const rows = await Promise.all(Object.keys(used).map(async (task) => {
-    const [a, b, c] = await Promise.all([run(old, used[task]!), run(old, best[task]!), run(now, after[task]!)]);
-    const same = [b, c].every((other) => JSON.stringify(design(a.doc)) === JSON.stringify(design(other.doc)));
-    return { task, used: a.cost, best: b.cost, now: c.cost, same, docs: [a.doc, c.doc] as const };
+    const [a, b, c, d] = await Promise.all([run(old, used[task]!), run(old, best[task]!), run(now, after[task]!), run(now, looking[task]!, false)]);
+    const same = [b, c, d].every((other) => design(a.doc) === design(other.doc));
+    return { task, used: a.cost, best: b.cost, now: c.cost, looking: d.cost, same, docs: [a.doc, c.doc] as const };
   }));
   // In one session an agent looks each tool up once, and reads what the tools tell it to read first.
   const guide = async (start: Start, topics: readonly string[]) => {
@@ -86,19 +90,19 @@ try {
   else {
     const text = (cost: Cost) => cost.sent + cost.received;
     const less = (a: number, b: number) => `${Math.round((1 - b / a) * 1000) / 10}%`;
-    const line = (a: number, b: number, c: number) => ({ "used": a, "best": b, "now": c, "less than used": less(a, c), "less than best": less(b, c) });
-    const sum = (key: "used" | "best" | "now", read: (cost: Cost) => number) => report.reduce((total, row) => total + read(row[key]), 0);
+    const line = (a: number, b: number, c: number, d: number) => ({ "used": a, "best": b, "now": c, "less than used": less(a, c), "less than best": less(b, c), "now, no names": d, "less than used ": less(a, d) });
+    const sum = (key: "used" | "best" | "now" | "looking", read: (cost: Cost) => number) => report.reduce((total, row) => total + read(row[key]), 0);
     console.log(`Characters sent and received, ${values.before} against this folder`);
     console.table(Object.fromEntries([
-      ...report.map((row) => [row.task, { ...line(text(row.used), text(row.best), text(row.now)), "same design": row.same, ...(pixels ? { "same pixels": (row as { pixels?: boolean }).pixels } : {}) }]),
-      ["all five", line(sum("used", text), sum("best", text), sum("now", text))],
-      ["all five, definitions, guides", line(...([["used", oldGuide], ["best", oldGuide], ["now", newGuide]] as const).map(([key, guides]) => {
+      ...report.map((row) => [row.task, { ...line(text(row.used), text(row.best), text(row.now), text(row.looking)), "same design": row.same, ...(pixels ? { "same pixels": (row as { pixels?: boolean }).pixels } : {}) }]),
+      ["all five", line(sum("used", text), sum("best", text), sum("now", text), sum("looking", text))],
+      ["all five, definitions, guides", line(...([["used", oldGuide], ["best", oldGuide], ["now", newGuide], ["looking", newGuide]] as const).map(([key, guides]) => {
         const definitions: Record<string, number> = Object.assign({}, ...report.map((row) => row[key].definitions));
         return sum(key, text) + guides + Object.values(definitions).reduce((total, size) => total + size, 0);
-      }) as [number, number, number])],
-      ["picture pixels", line(sum("used", (cost) => cost.pixels), sum("best", (cost) => cost.pixels), sum("now", (cost) => cost.pixels))],
+      }) as [number, number, number, number])],
+      ["picture pixels", line(sum("used", (cost) => cost.pixels), sum("best", (cost) => cost.pixels), sum("now", (cost) => cost.pixels), sum("looking", (cost) => cost.pixels))],
     ]));
-    console.log(`Largest answer now: ${Math.max(...report.map((row) => row.now.largest.size))} characters`);
+    console.log(`Largest answer now: ${Math.max(...report.flatMap((row) => [row.now.largest.size, row.looking.largest.size]))} characters`);
   }
   if (report.some((row) => !row.same || (row as { pixels?: boolean }).pixels === false)) process.exitCode = 1;
 } finally {

@@ -1,7 +1,7 @@
 import { nextFrameRevision } from "./frameRevision.ts";
 import { mergeRecord, parsePx, sanitizeStyles } from "./css.ts";
 import { containsComponent, detachInstance, insideMaster, instanceRoot, isTransition, localEdit, MAX_LAYERS, reconcileComponents, remapLinks } from "./components.ts";
-import { findLayers, pathOf } from "./find.ts";
+import { holdsContent, layersIn, matchLayers, pathOf, scopeOf } from "./find.ts";
 import { createId, isId } from "./ids.ts";
 import { type CleanNode, cleanName, isContainerTag, isVoidTag, mayUse, sanitizeAttrs, sanitizeInput, takeText, UseError } from "./sanitizer.ts";
 import { changedNodes, isInside, rootIdOf, shallowEqual, subtreeIds } from "./tree.ts";
@@ -33,13 +33,17 @@ const MAX_TARGETS = 500;
 /** How many layers the references of one batch may copy, so that a short text cannot fill the memory. */
 const MAX_COPIED = MAX_LAYERS * 4;
 const SHOWN_MATCHES = 5;
-/** A part of a name is not enough to move or remove something. */
-const NEEDS_WHOLE = new Set(["delete", "replace", "move"]);
 const FRAME_ONLY = new Set(["position", "right", "bottom", "margin-top", "margin-right", "margin-bottom", "margin-left", "transform", "float"]);
 
-type TailwindHtmlParser = (html: string, options: { readonly tokens?: CanvasDoc["tokens"]; readonly width?: number; readonly uses: true }) => { readonly nodes: readonly LayerTreeInput[]; readonly dropped: readonly string[] };
+type TailwindHtmlParser = (html: string, options: { readonly tokens?: CanvasDoc["tokens"]; readonly width?: number; readonly uses: boolean }) => { readonly nodes: readonly LayerTreeInput[]; readonly dropped: readonly string[] };
 
 type Draft = { doc: CanvasDoc; nodes: Record<string, LayerNode>; frames: Record<string, ArtboardFrame>; pages: CanvasPage[] };
+/** What an operation has made or found, as it was then. `originals` leads from the IDs of a source to those of its copy. */
+interface Named {
+  readonly id: string;
+  readonly layers: readonly LayerNode[];
+  readonly originals: ReadonlyMap<string, string>;
+}
 interface Context {
   readonly draft: Draft;
   readonly dropped: string[];
@@ -48,8 +52,16 @@ interface Context {
   readonly parseTailwindHtml?: TailwindHtmlParser;
   readonly copiesByParent: Map<string, Map<string, string>>;
   /** Layers that operations of this batch have named with `as`. */
-  readonly names: Map<string, string>;
-  readonly found: { readonly op: number; readonly ids: readonly string[] }[];
+  readonly names: Map<string, Named>;
+  /** The document as the caller knows it. Names and `nth` mean the layers in it, whatever the batch has done to them so far. */
+  readonly before: CanvasDoc;
+  /** Layers of `before` by the scope they were looked for in. */
+  readonly scopes: Map<string, readonly LayerNode[]>;
+  readonly found: { readonly op: number; readonly ids: readonly string[]; readonly similar?: number }[];
+  /** Things worth knowing that are no mistakes. */
+  readonly notes: string[];
+  /** Whether HTML may refer to layers. Only an agent's own edit may. */
+  readonly references: boolean;
   readonly copies: { readonly op: number; readonly ids: ReadonlyMap<string, string> }[];
   readonly instances: { readonly op: number; readonly root: string }[];
   /** What references of the present operation led to, so that a name that is used often is looked up once. */
@@ -68,10 +80,15 @@ function fail(context: Context, code: PatchErrorCode, message: string, details?:
   throw new PatchError(code, context.index, message, details);
 }
 
-/** `@name` stands for what an earlier operation has named with `as`. An ID cannot start with this sign. */
+const named = (context: Context, name: string): Named => context.names.get(name) ?? fail(context, "not_found", `no earlier op of this batch has as: ${JSON.stringify(name)}`);
+
+/** `@name` stands for what an earlier operation has named with `as`, and `@name/ID` for the copy of that layer. No ID holds these signs. */
 function real<T>(context: Context, id: T): T | string {
   if (typeof id !== "string" || !id.startsWith("@")) return id;
-  return context.names.get(id.slice(1)) ?? fail(context, "not_found", `no earlier op of this batch has as: ${JSON.stringify(id.slice(1))}`);
+  const [name, original] = id.slice(1).split("/", 2) as [string, string?];
+  const meant = named(context, name);
+  if (original === undefined) return meant.id;
+  return meant.originals.get(original) ?? fail(context, "not_found", `@${name} holds no copy of a layer ${original}`);
 }
 
 const describe = (query: string | LayerQuery) => JSON.stringify(query).slice(0, 120);
@@ -81,52 +98,107 @@ const matchList = (doc: CanvasDoc, nodes: readonly LayerNode[]) => nodes.slice(0
   id: node.id, path: [pathOf(doc, node.id), node.name].filter(Boolean).join(" / ").slice(-70), ...(node.text ? { text: node.text.slice(0, 30).toWellFormed() } : {}),
 }));
 
-/** The layers that `query` means. Without `all` there must be exactly one, so that an edit never hits a layer by chance. */
-function search(context: Context, given: string | LayerQuery, options: { readonly inside?: string; readonly all?: boolean; readonly whole?: boolean; readonly fits?: (node: LayerNode) => boolean; readonly prefer?: (node: LayerNode) => boolean } = {}): LayerNode[] {
-  const doc = live(context.draft);
-  const query = typeof given === "string" ? real(context, given) : { ...given, ...(given.in === undefined ? {} : { in: real(context, given.in) }), ...(given.like === undefined ? {} : { like: real(context, given.like) }) };
+interface SearchOptions {
+  /** Looks only in this layer as it is now. */
+  readonly inside?: string;
+  readonly all?: boolean;
+  /** Takes layers of which only a part of the name or text fits, if none fits as a whole. */
+  readonly part?: boolean;
+  /** Narrows the matches down if at least one of them passes. */
+  readonly fits?: (node: LayerNode) => boolean;
+}
+
+/** Where to look: the layers as the caller knows them, and the document that they are from. */
+function knownLayers(context: Context, where: string | undefined): readonly [doc: CanvasDoc, layers: readonly LayerNode[]] {
+  if (where?.startsWith("@") && !where.includes("/")) return [live(context.draft), named(context, where.slice(1)).layers];
+  const key = where ?? "";
+  let layers = context.scopes.get(key);
+  if (!layers) {
+    const scope = where === undefined ? context.before.pages.flatMap((page) => page.frameIds) : scopeOf(context.before, real(context, where) as string);
+    context.scopes.set(key, (layers = layersIn(context.before, scope)));
+  }
+  return [context.before, layers];
+}
+
+/**
+ * The layers that `given` means. Without `all` there must be exactly one, so that an edit never hits a layer by chance. They are
+ * looked up as they were before the batch, so that an earlier operation changes neither their names nor their order.
+ */
+function search(context: Context, given: string | LayerQuery, { inside, all = false, part = false, fits }: SearchOptions = {}): LayerNode[] {
+  const { draft } = context;
+  const now = live(draft);
+  const query: string | LayerQuery = typeof given === "string" ? (real(context, given) as string) : { ...given, ...(given.like === undefined ? {} : { like: real(context, given.like) as string }) };
   if (typeof query === "string" ? !query.trim() : !query || ![query.name, query.text, query.tag, query.like].some((value) => typeof value === "string" && value.trim())) {
     fail(context, "invalid_op", "find needs a name, text, tag or like");
   }
-  const own = typeof query === "string" && isId(query) && doc.nodes[query] && (options.inside === undefined || isInside(doc, query, options.inside)) ? doc.nodes[query] : undefined;
-  const inside = options.inside === undefined ? {} : { inside: options.inside };
-  let matches = own ? [own] : [...findLayers(doc, query, { ...inside, ...(options.whole ? { whole: true } : {}) })];
-  if (matches.length === 0 && options.whole) {
-    const near = findLayers(doc, query, inside);
-    if (near.length > 0) fail(context, "not_found", `only a part of a name or text matches find ${describe(given)}. Give the whole one or an ID to move, replace or delete`, { matches: matchList(doc, near), total: near.length });
+  const { in: where, nth, like } = typeof query === "string" ? ({} as LayerQuery) : query;
+  if (like !== undefined) {
+    const model = nodeAt(context, like, "like");
+    if (!holdsContent(model)) fail(context, "invalid_target", `"${model.name}" holds nothing that other layers could hold too`);
   }
-  for (const narrow of [options.fits, options.prefer]) if (narrow && matches.some(narrow)) matches = matches.filter(narrow);
+  if (nth !== undefined && (!Number.isInteger(nth) || nth === 0)) fail(context, "invalid_op", "nth counts from 1, or from -1 for the last one");
+  const narrow = (layers: readonly LayerNode[]) => (fits && layers.some(fits) ? layers.filter(fits) : layers);
+
+  let matches: readonly LayerNode[];
+  let looked: readonly [CanvasDoc, readonly LayerNode[]];
+  if (typeof query === "string" && isId(query) && draft.nodes[query] && (inside === undefined || isInside(now, query, inside))) {
+    matches = [draft.nodes[query]];
+    looked = [now, matches];
+  } else {
+    looked = inside !== undefined ? [now, layersIn(now, [inside])] : knownLayers(context, where);
+    matches = narrow(matchLayers(...looked, query, true));
+    if (inside === undefined) {
+      const scope = () => layersIn(now, where === undefined ? now.pages.flatMap((page) => page.frameIds) : scopeOf(now, real(context, where) as string));
+      const isNew = context.created.length > 0 || context.copies.length > 0;
+      if (matches.length === 0) looked = [now, scope()];
+      // What the batch has made counts too, so that a new layer of the same name is not passed over in silence.
+      const more = matches.length === 0 ? looked[1] : isNew && nth === undefined ? scope().filter((node) => !context.before.nodes[node.id] && !matches.some((match) => match.id === node.id)) : [];
+      matches = [...matches, ...narrow(matchLayers(now, more, query, true))];
+    }
+  }
+  const nearly = () => matchLayers(...looked, query).filter((node) => draft.nodes[node.id] && !matches.some((match) => match.id === node.id));
+  if (matches.length === 0) {
+    const near = nearly();
+    if (part && near.length > 0) matches = near;
+    else if (near.length > 0) fail(context, "not_found", `only a part of a name or text matches find ${describe(given)}. Give the whole one or an ID`, { matches: matchList(now, near), total: near.length });
+  }
   const total = matches.length;
-  const nth = typeof query === "string" ? undefined : query.nth;
-  if (nth !== undefined) {
-    if (!Number.isInteger(nth) || nth === 0) fail(context, "invalid_op", "nth counts from 1, or from -1 for the last one");
-    matches = matches.slice(nth > 0 ? nth - 1 : nth, nth > 0 ? nth : nth + 1 || undefined);
-  }
+  if (nth !== undefined) matches = matches.slice(nth > 0 ? nth - 1 : nth, nth > 0 ? nth : nth + 1 || undefined);
   if (matches.length === 0) fail(context, "not_found", total > 0 ? `find ${describe(given)} has only ${total} matches` : `nothing matches find ${describe(given)}`);
-  if (options.all) {
+  const there = matches.flatMap(({ id }) => draft.nodes[id] ?? []);
+  if (there.length === 0) fail(context, "not_found", `what find ${describe(given)} means was removed by an earlier op of this batch`);
+  if (all) {
     // A copy in an instance follows its master by itself. An edit of its own would cut it off from later changes.
-    const ids = new Set(matches.map((node) => node.id));
-    matches = matches.filter((node) => !ids.has(node.sourceId ?? "") && !ids.has(node.instanceOf ?? ""));
+    const ids = new Set(there.map((node) => node.id));
+    const own = there.filter((node) => !ids.has(node.sourceId ?? "") && !ids.has(node.instanceOf ?? ""));
     // Another page can be the work of somebody else. Whoever means it has to say so.
     const counts = new Map<string, number>();
-    for (const node of matches) {
-      const pageId = doc.frames[rootIdOf(doc, node.id)!]!.pageId;
+    for (const node of own) {
+      const pageId = now.frames[rootIdOf(now, node.id)!]!.pageId;
       counts.set(pageId, (counts.get(pageId) ?? 0) + 1);
     }
-    if (counts.size > 1 && (typeof query === "string" || query.in === undefined)) {
-      const pages = doc.pages.filter((page) => counts.has(page.id)).slice(0, SHOWN_MATCHES * 2).map(({ id, name }) => ({ id, name: name.slice(0, 30), matches: counts.get(id) }));
-      fail(context, "ambiguous", `find ${describe(given)} has matches on ${counts.size} pages. Set find.in to the page or artboard you mean`, { pages, total: matches.length });
+    if (counts.size > 1 && where === undefined) {
+      const pages = now.pages.filter((page) => counts.has(page.id)).slice(0, SHOWN_MATCHES * 2).map(({ id, name }) => ({ id, name: name.slice(0, 30), matches: counts.get(id) }));
+      fail(context, "ambiguous", `find ${describe(given)} has matches on ${counts.size} pages. Set find.in to the page or artboard you mean`, { pages, total: own.length });
     }
-    if (matches.length > MAX_TARGETS) fail(context, "invalid_op", `find ${describe(given)} has ${matches.length} matches, more than ${MAX_TARGETS}`);
-    return matches;
+    if (own.length > MAX_TARGETS) fail(context, "invalid_op", `find ${describe(given)} has ${own.length} matches, more than ${MAX_TARGETS}`);
+    return own;
   }
+  // One that is gone counts too. Otherwise a new layer of the same name would be taken for it.
   if (matches.length > 1) {
-    fail(context, "ambiguous", `find ${describe(given)} has ${total} matches. Add in, tag or nth, use an ID, or set all: true`, {
-      matches: matchList(doc, matches),
-      total,
-    });
+    fail(context, "ambiguous", `find ${describe(given)} has ${total} matches. Use an ID, add in, tag or nth, or set all: true`, { matches: matchList(now, there), total });
   }
-  return matches;
+  return there;
+}
+
+/** How many other layers hold the searched words only as a part. Worth a word when every match was meant. */
+function similarTo(context: Context, given: string | LayerQuery, found: number): number {
+  const wanted = typeof given === "string" ? given : given.name ?? given.text;
+  if (!wanted || (typeof given !== "string" && given.in?.startsWith("@"))) return 0;
+  const needle = wanted.replace(/\s+/g, " ").trim().toLowerCase();
+  const [, layers] = knownLayers(context, typeof given === "string" ? undefined : given.in);
+  const fields = (node: LayerNode) => (typeof given === "string" ? [node.name, node.text] : given.name !== undefined ? [node.name] : [node.text]);
+  return Math.max(0, layers.filter((node) => !node.sourceId && fields(node).some((value) => value?.replace(/\s+/g, " ").toLowerCase().includes(needle))).length - found);
 }
 
 function nodeAt(context: Context, id: unknown, field = "nodeId"): LayerNode {
@@ -244,7 +316,7 @@ function copyTree(context: Context, sourceId: string, parentId: string | null, i
 function place(context: Context, input: UseInput, parentId: string, id: string): void {
   const { draft } = context;
   const key = JSON.stringify(input.use);
-  const sourceId = context.sources.get(key) ?? search(context, input.use, { prefer: (node) => !!node.component })[0]!.id;
+  const sourceId = context.sources.get(key) ?? search(context, input.use, { fits: (node) => !!node.component })[0]!.id;
   context.sources.set(key, sourceId);
   const source = draft.nodes[sourceId]!;
   const doc = live(draft);
@@ -354,7 +426,7 @@ function guard<T>(context: Context, read: () => T): T {
   }
 }
 /** Content from outside as checked layers. A reference to a layer may stand in it. */
-const clean = (context: Context, input: LayerNodeInput): CleanNode[] => guard(context, () => sanitizeInput(input, context.dropped, true));
+const clean = (context: Context, input: LayerNodeInput): CleanNode[] => guard(context, () => sanitizeInput(input, context.dropped, context.references));
 
 function insert(context: Context, op: Extract<LayerPatchOp, { op: "insert" }>): void {
   const { draft } = context;
@@ -368,10 +440,10 @@ function insert(context: Context, op: Extract<LayerPatchOp, { op: "insert" }>): 
     const width = typeof ext.viewportWidth === "number" && Number.isFinite(ext.viewportWidth)
       ? ext.viewportWidth
       : parentFrameId ? draft.frames[parentFrameId]?.width : undefined;
-    const imported = guard(context, () => context.parseTailwindHtml!((op.node as { html: string }).html, { tokens: draft.doc.tokens, width, uses: true }));
+    const imported = guard(context, () => context.parseTailwindHtml!((op.node as { html: string }).html, { tokens: draft.doc.tokens, width, uses: context.references }));
     context.dropped.push(...imported.dropped);
     // Nodes returned by importHtml have already been sanitized; avoid duplicating dropped reports.
-    layers = imported.nodes.flatMap((item) => sanitizeInput(item, [], true));
+    layers = imported.nodes.flatMap((item) => sanitizeInput(item, [], context.references));
   } else {
     layers = clean(context, op.node);
   }
@@ -391,8 +463,8 @@ function insert(context: Context, op: Extract<LayerPatchOp, { op: "insert" }>): 
 }
 
 /**
- * Puts new content in the place of a layer. Layers that keep their tag and place keep their ID too, so that links, comments, and
- * the changes of instances stay with them.
+ * Puts new content in the place of a layer. Layers that keep their tag, name and place keep their ID too, so that links, comments,
+ * and the changes of instances stay with them. Under another name a layer is a new one, which must not inherit that it was hidden.
  */
 function replace(context: Context, id: string, clean: CleanNode, isRoot = true): void {
   const { draft } = context;
@@ -407,7 +479,7 @@ function replace(context: Context, id: string, clean: CleanNode, isRoot = true):
     }
     const was = old.children[i] === undefined ? undefined : draft.nodes[old.children[i]];
     const isNeeded = was && clean.children.some((other) => other.use?.use === was.id);
-    if (was && !isNeeded && !kept.has(was.id) && !child.use && child.id === undefined && was.tag === child.tag && !was.component && !was.instanceOf) {
+    if (was && !isNeeded && !kept.has(was.id) && !child.use && child.id === undefined && was.tag === child.tag && was.name === child.name && !was.component && !was.instanceOf) {
       kept.add(was.id);
       replace(context, was.id, child, false);
       return was.id;
@@ -427,8 +499,14 @@ function replaceLayer(context: Context, op: LoosePatchOp): void {
   if (instanceRoot(live(draft), node.id)) fail(context, "invalid_target", "change the component, or detach the instance before changing its layers");
   const [layer, ...more] = clean(context, op.node!);
   if (!layer || more.length > 0) fail(context, "invalid_op", "replace needs exactly one new layer");
+  const masters = subtreeIds(draft.nodes, node.id).slice(1).filter((id) => draft.nodes[id]!.component);
+  const check = () => {
+    const lost = masters.filter((id) => !draft.nodes[id]);
+    if (lost.length > 0) fail(context, "invalid_target", "this would remove a component. Keep it with <use-layer id=\"...\"/> in the same parent, or delete it by itself", { components: lost.slice(0, 10) });
+  };
   if (!layer.use && layer.id === undefined && layer.tag === node.tag) {
     replace(context, node.id, layer);
+    check();
     return;
   }
   if (node.component) fail(context, "invalid_target", `a component keeps its outer <${node.tag}>. Replace what is inside it`);
@@ -438,6 +516,7 @@ function replaceLayer(context: Context, op: LoosePatchOp): void {
   plant(context, layer.named || layer.use ? layer : { ...layer, name: node.name }, parent.id, id);
   setChildren(draft, parent.id, parent.children.map((child, i) => (i === at ? id : child)));
   removeTree(draft, node.id);
+  check();
   context.created.push(id);
 }
 
@@ -464,6 +543,21 @@ function arrange(context: Context, op: LoosePatchOp, ids: readonly string[]): vo
     row.forEach((board, column) => { draft.frames[board.id] = { ...board, x: clampPlace(left + column * (width + gap)), y: clampPlace(y) }; });
     y += Math.max(...row.map((board) => board.height)) + gap;
   }
+  const others = Object.values(draft.frames).filter((frame) => !ids.includes(frame.id) && frame.pageId === boards[0]!.pageId);
+  for (const id of ids) {
+    const board = draft.frames[id]!;
+    const under = others.find((other) => board.x < other.x + other.width && other.x < board.x + board.width && board.y < other.y + other.height && other.y < board.y + board.height);
+    if (under) context.notes.push(`"${draft.nodes[id]!.name}" now lies on "${draft.nodes[under.id]!.name}" (${under.id})`);
+  }
+}
+
+/** From the IDs of the source to those in the copy or instance at `root`. */
+function originalsOf({ draft, copies }: Context, root: string): ReadonlyMap<string, string> {
+  const copy = copies.find(({ ids }) => ids.values().next().value === root);
+  return copy?.ids ?? new Map(subtreeIds(draft.nodes, root).flatMap((id) => {
+    const { sourceId, instanceOf } = draft.nodes[id]!;
+    return sourceId || (id === root && instanceOf) ? [[(sourceId ?? instanceOf)!, id] as const] : [];
+  }));
 }
 
 /** The plain operations behind `update`, and behind the fields that other operations set on a layer they have just made. */
@@ -483,8 +577,8 @@ const holdsText = (node: LayerNode) => node.children.length === 0 && !isVoidTag(
 /** The layers an operation works on. */
 function targetsOf(context: Context, op: LoosePatchOp): string[] {
   if ([op.nodeId, op.nodeIds, op.find].filter((way) => way !== undefined).length > 1) fail(context, "invalid_op", "use one of nodeId, nodeIds and find");
-  if (op.op === "insert") {
-    if (op.find !== undefined || op.nodeIds !== undefined) fail(context, "invalid_op", "insert takes parentId and no find");
+  if (op.op === "insert" && op.find === undefined) {
+    if (op.nodeIds !== undefined || op.all !== undefined) fail(context, "invalid_op", "insert puts a layer into one parent");
     return [];
   }
   if (op.nodeIds !== undefined) {
@@ -498,10 +592,10 @@ function targetsOf(context: Context, op: LoosePatchOp): string[] {
     return [real(context, op.nodeId) as string];
   }
   const isText = op.op === "update_text" || (op.op === "update" && op.text !== undefined);
-  const ids = search(context, op.find, {
-    all: op.all === true, whole: NEEDS_WHOLE.has(op.op), ...(isText ? { fits: holdsText } : {}), ...(op.op === "instantiate_component" ? { prefer: (node) => !!node.component } : {}),
-  }).map((node) => node.id);
-  context.found.push({ op: context.index, ids });
+  const fits = isText ? holdsText : op.op === "instantiate_component" ? (node: LayerNode) => !!node.component : undefined;
+  const ids = search(context, op.find, { all: op.all === true, part: op.old !== undefined, ...(fits ? { fits } : {}) }).map((node) => node.id);
+  const similar = op.all ? similarTo(context, op.find, ids.length) : 0;
+  context.found.push({ op: context.index, ids, ...(similar > 0 ? { similar } : {}) });
   return ids;
 }
 
@@ -690,13 +784,18 @@ function likelyTargets(context: Context, op: LoosePatchOp): string[] {
   }
 }
 
-type PatchOptions = { readonly newId?: (prefix: string) => string; readonly parseTailwindHtml?: TailwindHtmlParser };
+type PatchOptions = {
+  readonly newId?: (prefix: string) => string;
+  readonly parseTailwindHtml?: TailwindHtmlParser;
+  /** Lets `<use-layer>` in HTML stand for a layer of the document. Not for HTML that comes from somewhere else. */
+  readonly references?: boolean;
+};
 /** The same pairs, but for the link that an operation has set on purpose. */
 const withoutLink = (copies: ReadonlyMap<string, string>, { linkToArtboardId }: LayerNode) => new Map([...copies].filter(([id]) => id !== linkToArtboardId));
 const newContext = (doc: CanvasDoc, options: PatchOptions = {}): Context => ({
   draft: { doc, nodes: { ...doc.nodes }, frames: { ...doc.frames }, pages: [...doc.pages] },
   dropped: [], created: [], newId: options.newId ?? createId, ...(options.parseTailwindHtml ? { parseTailwindHtml: options.parseTailwindHtml } : {}), index: 0, copiesByParent: new Map(),
-  names: new Map(), found: [], copies: [], instances: [], sources: new Map(), edits: [], linked: new Set(), copied: 0,
+  names: new Map(), before: doc, scopes: new Map(), notes: [], references: options.references === true, found: [], copies: [], instances: [], sources: new Map(), edits: [], linked: new Set(), copied: 0,
 });
 
 /**
@@ -741,9 +840,11 @@ export function applyLayerPatches(doc: CanvasDoc, ops: readonly (LayerPatchOp | 
     if (!given || typeof given !== "object") fail(context, "invalid_op", "not an object");
     // The layers of an instance exist only after they were copied from its master, and a name can mean one of them.
     if (stale && (given.find !== undefined || (given.node && mayUse(given.node)))) settleLinks();
-    const op = { ...given, ...(typeof given.parentId === "string" ? { parentId: real(context, given.parentId) as string } : {}) };
+    const asked = { ...given, ...(typeof given.parentId === "string" ? { parentId: real(context, given.parentId) as string } : {}) };
     const madeBefore = context.created.length;
-    const targets = targetsOf(context, op);
+    const targets = targetsOf(context, asked);
+    // For insert, find names the parent.
+    const op = asked.op === "insert" && asked.find !== undefined ? { ...asked, parentId: targets[0]! } : asked;
     if (op.op === "update") {
       const changes = updates(op, "x");
       if (changes.length === 0) fail(context, "invalid_op", "update needs name, text, styles, attrs, hidden, locked or linkToArtboardId");
@@ -770,14 +871,19 @@ export function applyLayerPatches(doc: CanvasDoc, ops: readonly (LayerPatchOp | 
       const { root, name, styles, set } = context.edits.shift()!;
       updates({ op: "update", ...(name ? { name } : {}), ...(styles ? { styles } : {}) }, root).forEach(run);
       for (const edit of set) {
-        const [target] = search(context, edit.find, { inside: root, ...(edit.text !== undefined ? { fits: holdsText } : {}) });
+        const copy = typeof edit.find === "string" ? originalsOf(context, root).get(edit.find) : undefined;
+        const [target] = search(context, copy ?? edit.find, { inside: root, ...(edit.text !== undefined ? { fits: holdsText } : {}) });
         updates({ op: "update", ...(edit.text !== undefined ? { text: edit.text } : {}), ...(edit.styles ? { styles: edit.styles } : {}), ...(edit.hidden !== undefined ? { hidden: edit.hidden } : {}) }, target!.id).forEach(run);
       }
     }
     if (op.as !== undefined) {
       if (typeof op.as !== "string" || !/^[\w-]{1,40}$/.test(op.as)) fail(context, "invalid_op", "as takes letters, digits, - and _");
       const meant = made ?? targets[0];
-      if (meant) context.names.set(op.as, meant);
+      if (meant && draft.nodes[meant]) {
+        // The layers of an instance are there only after they came from the component.
+        if (draft.nodes[meant]!.instanceOf) settleLinks();
+        context.names.set(op.as, { id: meant, layers: layersIn(live(draft), [meant]), originals: originalsOf(context, meant) });
+      }
     }
   });
   // Siblings, including the frames of a page, may point to copies made later in the same batch.
@@ -801,6 +907,7 @@ export function applyLayerPatches(doc: CanvasDoc, ops: readonly (LayerPatchOp | 
     dropped: context.dropped,
     created: context.created.filter((id) => next.nodes[id]),
     ...(context.found.length > 0 ? { found: context.found } : {}),
+    ...(context.notes.length > 0 ? { notes: context.notes } : {}),
     ...(copies.length > 0 ? { copies } : {}),
     changed,
     frames,

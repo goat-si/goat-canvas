@@ -1,18 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { exportInlineHtml } from "../../src/core/codegen.ts";
+import { exportBriefHtml, exportInlineHtml } from "../../src/core/codegen.ts";
 import { applyLayerPatches, framesTouchedBy, PatchError } from "../../src/core/patch.ts";
 import { parseFrame, serializeFrame } from "../../src/core/records.ts";
 import type { CanvasDoc, LoosePatchOp } from "../../src/core/types.ts";
 import { sampleDoc, treeProblems } from "../helpers.ts";
 
 const apply = (doc: CanvasDoc, ops: LoosePatchOp[]) => {
-  const result = applyLayerPatches(doc, ops);
+  const result = applyLayerPatches(doc, ops, { references: true });
   expect(treeProblems(result.doc)).toEqual([]);
   return result;
 };
 function refusal(doc: CanvasDoc, ops: LoosePatchOp[]): PatchError {
   try {
-    applyLayerPatches(doc, ops);
+    applyLayerPatches(doc, ops, { references: true });
   } catch (error) {
     if (error instanceof PatchError) return error;
     throw error;
@@ -45,15 +45,14 @@ describe("layers named by what they show", () => {
     for (const word of ["constructor", "__proto__", "toString"]) expect(refusal(doc, [{ op: "delete", find: { name: "A", in: word } }]).code).toBe("not_found");
   });
 
-  it("takes whole words before parts of them, and a part only if it is the only one", () => {
+  it("takes whole names and texts, and a part of one only to exchange that part", () => {
     const { doc } = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { id: "long", tag: "p", text: "Hello there" } }, { op: "update_style", find: "Hello", styles: { color: "#ff0000" } }]);
     expect(doc.nodes.title!.styles.color).toBe("#ff0000");
     expect(doc.nodes.long!.styles.color).toBeUndefined();
-    expect(apply(doc, [{ op: "update_text", find: "hello th", text: "Bye" }]).doc.nodes.long!.text).toBe("Bye");
-    // What moves or removes a layer needs more than a part of its name.
-    for (const op of ["delete", "move", "replace"] as const) {
-      expect(refusal(doc, [{ op, find: "hello th", parentId: "hero", node: { html: "<p>New</p>" } }])).toMatchObject({ code: "not_found", details: { total: 1, matches: [{ id: "long" }] } });
+    for (const op of ["update_text", "delete", "move", "replace", "toggle"] as const) {
+      expect(refusal(doc, [{ op, find: "hello th", text: "x", hidden: true, parentId: "hero", node: { html: "<p>New</p>" } }])).toMatchObject({ code: "not_found", details: { total: 1, matches: [{ id: "long" }] } });
     }
+    expect(apply(doc, [{ op: "update", find: "hello th", old: "there", text: "you" }]).doc.nodes.long!.text).toBe("Hello you");
     expect(apply(doc, [{ op: "delete", find: "hello there" }]).doc.nodes.long).toBeUndefined();
   });
 
@@ -99,7 +98,6 @@ describe("edits that reach other pages", () => {
     expect(refusal(doc, ops())).toMatchObject({ code: "ambiguous", details: { total: 2, pages: [{ id: "page-1", matches: 1 }, { id: "page-2", name: "Flows", matches: 1 }] } });
     expect(apply(doc, ops("page-1")).changed).toEqual(["a"]);
     expect(apply(doc, ops("Flows")).changed).not.toContain("a");
-    expect(refusal(doc, [{ op: "insert", parentId: "row", find: "A", node: { tag: "p" } }]).code).toBe("invalid_op");
   });
 });
 
@@ -236,35 +234,130 @@ describe("layers used again inside new HTML", () => {
   });
 });
 
-/** Whatever earlier operations of a batch did to a component, a name means the same as if they had been sent one by one. */
-it.each(Array.from({ length: 150 }, (_, seed) => seed))("a batch gives the same design as its operations one by one (seed %i)", (seed) => {
+describe("names in a batch", () => {
+  it("mean the layers as they were before it, whatever it has done to them", () => {
+    const list = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { html: [1, 2, 3, 4, 5].map((i) => `<li data-name="Row">Row text ${i}</li>`).join("") } }]).doc;
+    const texts = (doc: CanvasDoc) => doc.nodes.side!.children.map((id) => doc.nodes[id]!.text);
+    expect(texts(apply(list, [2, 3].map((nth) => ({ op: "delete", find: { name: "Row", in: "Side", nth } }))).doc)).toEqual(["Row text 1", "Row text 4", "Row text 5"]);
+    const { doc } = apply(sampleDoc(), [{ op: "update_text", find: "Hello", text: "Bye" }, { op: "update_style", find: "Hello", styles: { color: "#ff0000" } }, { op: "rename", find: "Title", name: "Other" }]);
+    expect(doc.nodes.title).toMatchObject({ name: "Other", text: "Bye", styles: { color: "#ff0000" } });
+    expect(apply(sampleDoc(), [{ op: "rename", nodeId: "title", name: "Other" }, { op: "delete", find: "Other" }]).doc.nodes.title).toBeUndefined();
+    expect(refusal(sampleDoc(), [{ op: "delete", find: "A" }, { op: "update_text", find: "A", text: "x" }]).message).toContain("removed by an earlier op");
+    // A layer that the batch has made under the same name is not passed over in silence, nor taken for one that is gone.
+    expect(refusal(sampleDoc(), [{ op: "duplicate", nodeId: "a" }, { op: "delete", nodeId: "a" }, { op: "update_text", find: "A", text: "x" }]).code).toBe("ambiguous");
+    expect(refusal(sampleDoc(), [{ op: "duplicate", nodeId: "a" }, { op: "update_text", find: "A", text: "x" }]).code).toBe("ambiguous");
+  });
+
+  it("reach copies through the IDs of their originals", () => {
+    const made = apply(sampleDoc(), [
+      { op: "duplicate", nodeId: "hero", as: "b" }, { op: "update_text", nodeId: "@b/title", text: "Copy" }, { op: "delete", nodeIds: ["@b/a"] },
+      { op: "insert", find: { name: "Row", in: "Hero" }, node: { tag: "i", text: "Found parent" } }, { op: "insert", parentId: "@b/row", node: { html: '<div><use-layer id="title"><set id="title" style="color:#ff0000">Third</set></use-layer></div>' } },
+    ]);
+    const { doc, copies } = made;
+    const copy = (id: string) => doc.nodes[copies![0]!.ids.get(id)!];
+    expect([copy("title")!.text, copy("a"), doc.nodes.title!.text]).toEqual(["Copy", undefined, "Hello"]);
+    expect(doc.nodes.row!.children).toHaveLength(3);
+    const box = doc.nodes[copy("row")!.children[1]!]!;
+    expect(doc.nodes[box.children[0]!]).toMatchObject({ text: "Third", styles: { color: "#ff0000", "font-size": "40px" } });
+    const linked = apply(apply(sampleDoc(), [{ op: "create_component", nodeId: "row" }]).doc, [{ op: "instantiate_component", nodeId: "row", parentId: "side", as: "i" }, { op: "update_text", nodeId: "@i/b", text: "Mine" }]);
+    expect(linked.doc.nodes[linked.doc.nodes[linked.created[0]!]!.children[1]!]).toMatchObject({ text: "Mine", sourceId: "b", overrides: ["text"] });
+    expect(refusal(sampleDoc(), [{ op: "duplicate", nodeId: "row", as: "b" }, { op: "delete", nodeId: "@b/title" }]).message).toContain("holds no copy");
+  });
+});
+
+describe("what must not get lost or mixed up", () => {
+  it("does not take one picture for another, or empty boxes for each other", () => {
+    const image = (data: string) => `<img alt="x" src="data:image/png;base64,${data}">`;
+    const doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { html: `${image("AAAA")}${image("BBBB")}${image("AAAA").replace("<img", '<img width="9"')}<div></div><hr>` } }]).doc;
+    const [logo, photo, again, empty] = doc.nodes.side!.children as [string, string, string, string];
+    const { found } = apply(doc, [{ op: "replace", find: { like: logo }, all: true, node: { html: image("CCCC") } }]);
+    expect(found![0]!.ids).toEqual([logo, again]);
+    expect(found![0]!.ids).not.toContain(photo);
+    expect(refusal(doc, [{ op: "delete", find: { like: empty }, all: true }]).code).toBe("invalid_target");
+  });
+
+  it("keeps a component that the new content refers to, and refuses to remove one by the way", () => {
+    const base = apply(sampleDoc(), [{ op: "insert", parentId: "row", node: { html: ICON } }]).doc;
+    const icon = base.nodes.row!.children[2]!;
+    const doc = apply(base, [{ op: "create_component", nodeId: icon }, { op: "instantiate_component", nodeId: icon, parentId: "side" }]).doc;
+    const brief = exportBriefHtml(doc, "row");
+    expect(brief).toContain(`<use-layer id="${icon}"/>`);
+    expect(apply(doc, [{ op: "replace", nodeId: "row", node: { html: brief } }]).doc.nodes).toEqual(doc.nodes);
+    for (const tag of ["div", "section"]) expect(refusal(doc, [{ op: "replace", nodeId: "row", node: { html: `<${tag}><p>New</p></${tag}>` } }])).toMatchObject({ code: "invalid_target", details: { components: [icon] } });
+  });
+
+  it("does not hide or link new content because of what stood in its place", () => {
+    const doc = apply(sampleDoc(), [{ op: "toggle", nodeId: "b", hidden: true }, { op: "set_link", nodeId: "b", linkToArtboardId: "side" }]).doc;
+    const bar = (second: string) => `<div data-name="Row"><button data-name="A">First</button><button data-name="${second}">Help</button></div>`;
+    const changed = apply(doc, [{ op: "replace", nodeId: "row", node: { html: bar("Help") } }]).doc;
+    const [first, second] = changed.nodes.row!.children as [string, string];
+    expect(first).toBe("a");
+    expect(changed.nodes[second]!.hidden).toBeUndefined();
+    expect(changed.nodes[second]!.linkToArtboardId).toBeUndefined();
+    expect(apply(doc, [{ op: "replace", nodeId: "row", node: { html: bar("B") } }]).doc.nodes.b).toMatchObject({ text: "Help", hidden: true, linkToArtboardId: "side" });
+    expect(exportBriefHtml(doc, "row")).toContain("<!--hidden, opens side--><button");
+  });
+
+  it("says which artboards lie on others after arranging some of them", () => {
+    const three = apply(sampleDoc(), [{ op: "duplicate", nodeId: "side" }]).doc;
+    const { notes } = apply(three, [{ op: "arrange", nodeIds: ["hero", three.pages[0]!.frameIds[2]!], gap: 80 }]);
+    expect(notes).toEqual(['"Side copy" now lies on "Side" (side)']);
+  });
+
+  it("counts layers that only partly fit when all others are changed", () => {
+    const doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { html: "<p>Price</p><p>Price per month</p><p>Old price</p>" } }]).doc;
+    expect(apply(doc, [{ op: "update_style", find: { text: "Price" }, all: true, styles: { color: "#ff0000" } }]).found).toEqual([{ op: 0, ids: [doc.nodes.side!.children[0]], similar: 2 }]);
+  });
+
+  it("does not let HTML from elsewhere copy layers out of the document", () => {
+    const { doc, dropped, created } = applyLayerPatches(sampleDoc(), [{ op: "insert", parentId: "side", node: { html: '<div><use-layer text="Hello"></use-layer></div>' } }]);
+    expect(dropped.join()).toContain("turned into a box");
+    expect(JSON.stringify(created.map((id) => doc.nodes[doc.nodes[id]!.children[0]!]))).not.toContain("Hello");
+  });
+});
+
+/** Names are looked up before the batch. So it does the same as its operations with IDs, sent one by one. */
+it.each(Array.from({ length: 150 }, (_, seed) => seed))("a batch with names does the same as single edits with IDs (seed %i)", (seed) => {
   let state = seed * 7919 + 1;
   const random = (below: number) => (state = (state * 48271) % 2147483647) % below;
-  const doc = apply(sampleDoc(), [{ op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side", name: "Copy" }]).doc;
-  const names = ["A", "B", "Title", "Row", "Copy", "A", "B"];
-  const ops = Array.from({ length: 6 + random(10) }, (_, i): LoosePatchOp => {
-    const where = ["Hero", "Side"][random(2)]!;
-    const find = { name: names[random(names.length)]!, in: where };
+  const doc = apply(sampleDoc(), [
+    { op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side", as: "i", name: "Copy" }, { op: "insert", parentId: "page-1", node: { id: "third", tag: "div", name: "Third" } },
+    { op: "rename", nodeId: "@i/a", name: "Copied A" }, { op: "rename", nodeId: "@i/b", name: "Copied B" },
+  ]).doc;
+  const idOf = (name: string) => Object.values(doc.nodes).find((node) => node.name === name)!.id;
+  const names = ["A", "B", "Title", "Row", "Copy", "Copied A", "Copied B"];
+  const pairs = Array.from({ length: 6 + random(10) }, (_, i): [byName: LoosePatchOp, byId: LoosePatchOp] => {
+    const name = names[random(names.length)]!;
     const styles = { color: `#0000${10 + random(80)}` };
+    const both = (op: Partial<LoosePatchOp> & Pick<LoosePatchOp, "op">): [LoosePatchOp, LoosePatchOp] => [{ ...op, find: name }, { ...op, nodeId: idOf(name) }];
+    const same = (op: LoosePatchOp): [LoosePatchOp, LoosePatchOp] => [op, op];
     return [
-      (): LoosePatchOp => ({ op: "update_text", find, text: `Text ${i}` }), (): LoosePatchOp => ({ op: "update", find, styles, hidden: random(2) === 0 }),
-      (): LoosePatchOp => ({ op: "insert", parentId: "row", node: { html: `<p data-name="New ${i}">New ${i}</p>` } }), (): LoosePatchOp => ({ op: "delete", find }),
-      (): LoosePatchOp => ({ op: "insert", parentId: "side", node: { html: `<div><use-layer name="Row" in="Hero" rename="Used ${i}"><set name="A" style="color:#00ff00">Used ${i}</set></use-layer></div>` } }),
-      (): LoosePatchOp => ({ op: "update_style", find: { tag: "button" }, all: true, styles }), (): LoosePatchOp => ({ op: "replace", find, node: { html: `<button data-name="A" style="color:#123456">Again ${i}</button>` } }),
-    ][random(7)]!();
+      () => both({ op: "update_text", text: `Text ${i}` }), () => both({ op: "update", styles, hidden: random(2) === 0 }), () => both({ op: "delete" }), () => both({ op: "rename", name: `Renamed ${i}` }),
+      () => both({ op: "replace", node: { html: `<button data-name="Again" style="color:#123456">Again ${i}</button>` } }),
+      () => same({ op: "insert", parentId: "row", node: { html: `<p data-name="New ${i}">New ${i}</p>` } }),
+      () => same({ op: "insert", parentId: "third", node: { html: `<div><use-layer id="row" rename="Used ${i}"><set id="b" style="color:#00ff00">Used ${i}</set></use-layer></div>` } }),
+    ][random(7)]!() as [LoosePatchOp, LoosePatchOp];
   });
-  const look = (at: CanvasDoc) => ["hero", "side"].map((id) => html(at, id));
+  const look = (at: CanvasDoc) => ["hero", "side", "third"].map((id) => html(at, id));
   let single: CanvasDoc = doc;
   const fitting: LoosePatchOp[] = [];
-  for (const op of ops) {
+  const attempt = (at: CanvasDoc, ops: LoosePatchOp[]): CanvasDoc | PatchError => {
     try {
-      single = applyLayerPatches(single, [op]).doc;
-      fitting.push(op);
+      return applyLayerPatches(at, ops, { references: true }).doc;
     } catch (error) {
-      expect(error).toBeInstanceOf(PatchError);
-      // What is refused alone is refused in a batch too, and takes the whole batch with it.
-      expect(() => applyLayerPatches(doc, [...fitting, op])).toThrow(PatchError);
+      if (error instanceof PatchError) return error;
+      throw error;
     }
+  };
+  for (const [byName, byId] of pairs) {
+    const [next, batch] = [attempt(single, [byId]), attempt(doc, [...fitting, byName])];
+    // After a copy of the row there are two layers of one name, and a batch must not guess which one is meant.
+    const isDoubled = JSON.stringify(fitting).includes("use-layer") && typeof byName.find === "string";
+    if (batch instanceof PatchError && batch.code === "ambiguous" && isDoubled) continue;
+    expect(batch instanceof PatchError).toBe(next instanceof PatchError);
+    if (next instanceof PatchError) continue;
+    single = next;
+    fitting.push(byName);
   }
   expect(look(apply(doc, fitting).doc)).toEqual(look(single));
 });

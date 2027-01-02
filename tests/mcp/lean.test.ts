@@ -65,17 +65,22 @@ describe("short answers", () => {
       expect([name, weight(answer) <= 4000]).toEqual([name, true]);
       expect(answer).toMatchObject({ truncated: true, hint: expect.any(String) });
     }
+    // What is not whole does not stand where the whole used to stand.
+    expect(answers.frames).not.toHaveProperty("frames");
     expect(answers.found).toMatchObject({ total: 96, frames: 96 });
     expect([...Object.keys(answers.styles.styles), ...answers.styles.omitted]).toEqual(ids);
 
     const seen: string[] = [];
     for (let cursor: string | undefined, first = true; first || cursor; first = false) {
       const page = await call("list_frames", cursor ? { cursor } : {});
-      seen.push(...page.frames.map((frame: { id: string }) => frame.id));
+      seen.push(...page.lines.split("\n").map((line: string) => line.split(" ")[0]!));
       cursor = page.nextCursor;
     }
     expect(new Set(seen).size).toBe(102);
     expect(seen).toHaveLength(102);
+    const { frames } = await call("list_frames", { full: true });
+    expect(frames.map((frame: { id: string }) => frame.id)).toEqual(seen);
+    expect(frames[0]).toMatchObject({ pageId: "page-1", layers: 277, hidden: false, locked: false });
   });
 
   it("finds the same drawing under other names and sizes", async () => {
@@ -104,7 +109,11 @@ describe("edits without a read before them", () => {
     expect(JSON.parse(long.message.slice(long.message.indexOf(" {\"opIndex")))).toMatchObject({ total: 6 });
     await call("patch_layers", { ops: [{ op: "rename", find: { name }, all: true, name: "State" }] });
     const answer = await call("patch_layers", { ops: [{ op: "update_text", find: { name: "Title", in: "Inbox, late" }, text: "Hello" }], expectedRev: 3 });
-    expect(answer).toMatchObject({ found: [{ op: 0, ids: [error.details.matches[3].id] }], rev: { [screens[3]!]: 4 } });
+    expect(answer).toMatchObject({ found: [{ op: 0, id: error.details.matches[3].id, name: "Title", in: "Inbox, late" }], rev: { [screens[3]!]: 4 } });
+    // Counting is only safe in a list that is as it was read.
+    const nth = [{ op: "delete", find: { name: "Message", in: "Inbox", nth: 2 } }];
+    expect(await fail("patch_layers", { ops: nth })).toMatchObject({ code: "invalid_args", details: { path: "patch_layers.expectedRev" } });
+    expect((await call("patch_layers", { ops: nth, expectedRev: 3 })).found[0]).toMatchObject({ name: "Message", removed: true });
   });
 
   it("checks revisions of artboards that were only named", async () => {
@@ -124,7 +133,7 @@ describe("edits without a read before them", () => {
     const copy = await call("patch_layers", { ops: [{ op: "duplicate", nodeId: id }] });
     expect(weight(copy)).toBeLessThan(600);
     expect(copy).toMatchObject({ changedTotal: 277 + 1 });
-    expect(copy).not.toHaveProperty("copiedIds");
+    for (const key of ["copiedIds", "changed"]) expect(copy).not.toHaveProperty(key);
     const { copiedIds, created } = await call("patch_layers", { ops: [{ op: "duplicate", nodeId: id, copiedIds: true }] });
     expect(copiedIds[id!]).toBe(created[0]);
     expect(Object.keys(copiedIds)).toHaveLength(278);
@@ -133,15 +142,20 @@ describe("edits without a read before them", () => {
     expect(Object.keys((await call("patch_layers", { ops: [{ op: "duplicate", nodeId: title }] })).copiedIds)).toContain(title);
   });
 
-  it("uses parts again in Tailwind imports too, and applies nothing if one is missing", async () => {
+  it("uses parts again in Tailwind HTML of its own, but not in HTML that it imports", async () => {
     const { call, fail, host } = await inbox();
     const html = (name: string) => `<div class="flex gap-4"><use-layer name="${name}" in="Inbox"/><p class="text-sm">New</p></div>`;
-    const { created, dropped } = await call("import_html", { parentId: "page-1", html: html("Rail") });
+    const insert = (name: string) => ({ ops: [{ op: "insert", parentId: "page-1", parseTailwind: true, node: { html: html(name) } }] });
+    const { created, dropped } = await call("patch_layers", insert("Rail"));
     expect(dropped).toEqual([]);
-    expect(host.getDoc().nodes[created[0]]!.children.map((id) => host.getDoc().nodes[id]!.name)).toEqual(["Rail", "New"]);
+    const inside = (id: string) => host.getDoc().nodes[id]!.children.map((child) => host.getDoc().nodes[child]!);
+    expect(inside(created[0]).map((node) => [node.name, node.children.length])).toEqual([["Rail", 7], ["New", 0]]);
     const before = host.getDoc();
-    expect(await fail("import_html", { parentId: "page-1", html: html("Nothing") })).toMatchObject({ code: "not_found" });
+    expect(await fail("patch_layers", insert("Nothing"))).toMatchObject({ code: "not_found" });
     expect(host.getDoc()).toBe(before);
+    const foreign = await call("import_html", { parentId: "page-1", html: html("Rail") });
+    expect(foreign.dropped.join()).toContain("turned into a box");
+    expect(inside(foreign.created[0])[0]!.children).toEqual([]);
   });
 });
 
@@ -168,9 +182,10 @@ describe("pictures that cost less", () => {
     const { key } = await call("screenshot", { id });
     const result = await callForMcp(engine, "screenshot", { id, unless: key });
     expect(result.content.map((item) => item.type)).toEqual(["text"]);
-    const { picture: _picture, ...old } = (await inbox()).host;
-    const { fail } = await inbox({ ...old, picture: undefined as never });
-    expect(await fail("screenshot", { id: "page-1" })).toMatchObject({ code: "not_supported" });
+    // Clients that show a model only structuredContent would leave the picture out.
+    const drawn = await callForMcp(engine, "screenshot", { id });
+    expect(drawn.content.map((item) => item.type)).toEqual(["image", "text"]);
+    expect(drawn).not.toHaveProperty("structuredContent");
   });
 });
 

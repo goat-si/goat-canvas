@@ -198,16 +198,22 @@ takes without knowing better.
 
 - **Answers have a budget.** A read that names no size stays below 4,000 characters or 7,000 UTF-8 bytes (`src/mcp/budget.ts`).
   If the whole answer fits, it is the whole answer. If not, a shorter form comes with `truncated`, `hint` and, for lists,
-  `nextCursor`. Calls that name a size (`format`, `depth`, `limit`, `fields`, `maxChars`) get what they ask for.
+  `nextCursor`. Calls that name a size (`format`, `depth`, `limit`, `fields`, `maxChars`, `full`) get what they ask for. A list
+  that is not whole does not stand under the name of the whole one, so that a script fails instead of missing some.
 - **Depth is folded, the end is never cut off.** `src/core/outline.ts` opens whole levels while they fit. A closed layer says how
   many are inside, so nothing is missing without a word.
 - **Names are resolved inside the batch.** `src/core/patch.ts` turns `find`, `as`, `update`, `replace` and `arrange` into plain
   operations while the batch runs, and sends each through the same loop. So the batch stays atomic, edits inside instances become
-  overrides, and a batch that runs again on a newer document looks its layers up again. Several matches are an error. `delete`,
-  `move` and `replace` do not accept a part of a name.
+  overrides, and a batch that runs again on a newer document looks its layers up again.
+- **A name never picks by chance.** It means the layers as they were before the batch. Several matches are an error, also if one
+  of them is new or already gone. A part of a name does not count. `all` stays on one page unless the page is named, and `nth`
+  needs `expectedRev`, because somebody can put a row on top of a list.
 - **`<use-layer>` never reaches storage.** It becomes ordinary layers or an instance before the batch is settled. Documents hold
-  nothing that an older version does not know. Only the patch engine resolves it. In pasted or imported code of a person it is an
-  unknown element like any other. One batch copies at most 20,000 layers this way.
+  nothing that an older version does not know. Only `patch_layers` resolves it. In `import_html`, and in code that a person pastes,
+  it is an unknown element like any other, so that HTML from elsewhere cannot copy layers out of a document. One batch copies at
+  most 20,000 layers this way.
+- **`replace` continues what was there.** A layer inside keeps its ID, links and state if its tag, name and place stay. A
+  component never disappears by the way: the call is refused.
 - **Parts are components.** A part is found by the name of a master. There is no second list of names to keep in step.
 - **Pictures have a key** (`src/core/picture.ts`) made from the exported markup, not from `rev`: a new name raises `rev` and looks
   the same, and a changed token looks different and does not raise it. The app and the file server draw from one plan.
