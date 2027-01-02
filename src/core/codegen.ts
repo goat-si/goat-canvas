@@ -18,10 +18,19 @@ const NUMERIC = new Set(["colspan", "rowspan", "rows", "cols", "start"]);
 export const escapeText = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\u00a0/g, "&nbsp;");
 export const escapeAttr = (text: string) => escapeText(text).replace(/"/g, "&quot;");
 
-/** Attributes for an export: IDs scoped to the artboard, and the tokens of a drawing as values. */
-function exportAttrs(doc: CanvasDoc, node: LayerNode, root: string): [string, string][] {
+export interface ExportCodeOptions {
+  /** When true, emit `data-node-id` for traceability. When false (default), strip internal canvas IDs. */
+  readonly includeNodeIds?: boolean;
+}
+
+/** Attributes for an export: IDs scoped to the artboard, `data-*` stripped for safety, and drawing tokens resolved. */
+function exportAttrs(doc: CanvasDoc, node: LayerNode, root: string, includeNodeIds = false): [string, string][] {
   const attrs = isSvgTag(node.tag) ? resolveSvgAttrs(node.attrs, doc.tokens) : node.attrs;
-  return Object.entries(attrs).map(([name, value]) => [name, scopeValue(name, value, root)]);
+  const result = Object.entries(attrs)
+    .filter(([name]) => !name.startsWith("data-"))
+    .map(([name, value]): [string, string] => [name, scopeValue(name, value, root)]);
+  if (includeNodeIds) result.push(["data-node-id", node.id]);
+  return result;
 }
 
 function target(doc: CanvasDoc, id: string): { node: LayerNode; root: string } {
@@ -69,10 +78,10 @@ const inlineRun = (doc: CanvasDoc, node: LayerNode) => visibleChildren(doc, node
 const plainSvgPart = (node: LayerNode) => isSvgTag(node.tag) && node.tag !== "svg";
 
 /** Writes one tree as HTML. `attribute` turns the finished styles of a layer into its style or class attribute. */
-function writeHtml(doc: CanvasDoc, top: LayerNode, root: string, attribute: (node: LayerNode) => string): string {
+function writeHtml(doc: CanvasDoc, top: LayerNode, root: string, attribute: (node: LayerNode) => string, includeNodeIds = false): string {
   const write = (node: LayerNode, depth: number, compact: boolean): string => {
     const pad = compact ? "" : "  ".repeat(depth);
-    const attrs = exportAttrs(doc, node, root).map(([name, value]) => (BOOLEAN.has(name) ? ` ${name}` : ` ${name}="${escapeAttr(value)}"`)).join("");
+    const attrs = exportAttrs(doc, node, root, includeNodeIds).map(([name, value]) => (BOOLEAN.has(name) ? ` ${name}` : ` ${name}="${escapeAttr(value)}"`)).join("");
     const extra = node.tag === "button" ? ' type="button"' : node.tag === "svg" ? ' xmlns="http://www.w3.org/2000/svg"' : "";
     const open = `<${node.tag}${extra}${attrs}${attribute(node)}>`;
     if (isVoidTag(node.tag)) return `${pad}${open}`;
@@ -88,14 +97,14 @@ function writeHtml(doc: CanvasDoc, top: LayerNode, root: string, attribute: (nod
 const declarations = (styles: Readonly<Record<string, string>>, root: string) => Object.entries(styles).map(([name, value]) => `${name}: ${scopeValue(name, value, root)}`);
 
 /** One artboard or layer as HTML with inline styles. The writer escapes everything and only sees checked layers. */
-export function exportInlineHtml(doc: CanvasDoc, id: string): string {
+export function exportInlineHtml(doc: CanvasDoc, id: string, options: ExportCodeOptions = {}): string {
   const { node: top, root } = target(doc, id);
   return writeHtml(doc, top, root, (node) => {
     const styles = resolveStyleTokens(node === top ? topStyles(doc, node, ROOT_STYLES) : effectiveStyles(node), doc.tokens);
     const boxed: Record<string, string> = needsBorderBox(styles) && !isSvgTag(node.tag) ? { "box-sizing": "border-box" } : {};
     const css = declarations({ ...(plainSvgPart(node) ? {} : baselineFor(node.tag)), ...boxed, ...joinSides(styles) }, root).join("; ");
     return css ? ` style="${escapeAttr(css)}"` : "";
-  });
+  }, options.includeNodeIds);
 }
 
 const className = (node: LayerNode) => {
@@ -107,7 +116,7 @@ const className = (node: LayerNode) => {
  * One artboard or layer as a complete page: a small reset, the tokens as custom properties and one named class per look.
  * It loads nothing from anywhere.
  */
-export function exportStandaloneHtml(doc: CanvasDoc, id: string, options: { readonly lang?: string; readonly title?: string } = {}): string {
+export function exportStandaloneHtml(doc: CanvasDoc, id: string, options: ExportCodeOptions & { readonly lang?: string; readonly title?: string } = {}): string {
   const { node: top, root } = target(doc, id);
   const looks = new Map<string, string>();
   const taken = new Set<string>();
@@ -124,7 +133,7 @@ export function exportStandaloneHtml(doc: CanvasDoc, id: string, options: { read
       looks.set(css, name);
     }
     return ` class="${name}"`;
-  });
+  }, options.includeNodeIds);
   const css = [BASELINE_CSS.trim(), tokensToCss(doc.tokens), ...[...looks].map(([rule, name]) => `.${name} {\n${rule}\n}`)].filter(Boolean).join("\n\n");
   const lang = /^[A-Za-z]{2,3}(-[A-Za-z0-9]+)*$/.test(options.lang ?? "") ? options.lang : "en";
   return `<!doctype html>
@@ -169,7 +178,8 @@ export function componentName(name: string): string {
  * One artboard or layer as a React component with Tailwind 4 classes. Tailwind's own reset gives the same base styles.
  * The tokens it uses are defined on its top element, so that the component also works outside this document.
  */
-export function exportReactTailwind(doc: CanvasDoc, id: string): string {
+export function exportReactTailwind(doc: CanvasDoc, id: string, options: ExportCodeOptions = {}): string {
+  const includeNodeIds = Boolean(options.includeNodeIds);
   const { node: top, root } = target(doc, id);
   const values: string[] = [];
   const collect = (node: LayerNode): void => {
@@ -183,7 +193,7 @@ export function exportReactTailwind(doc: CanvasDoc, id: string): string {
     const styles = Object.fromEntries(Object.entries(own).map(([name, value]) => [name, scopeValue(name, value, root)]));
     return [...toTailwind(styles), ...(node === top ? toTailwind(tokens) : [])].join(" ");
   };
-  const attrsOf = (node: LayerNode) => Object.fromEntries(exportAttrs(doc, node, root).map(([name, value]) =>
+  const attrsOf = (node: LayerNode) => Object.fromEntries(exportAttrs(doc, node, root, includeNodeIds).map(([name, value]) =>
     [jsxName(name), BOOLEAN.has(name) ? true : NUMERIC.has(name) && /^\d+$/.test(value) ? Number(value) : value]));
   const calls = new Map<string, string>();
   const write = (node: LayerNode, depth: number, compact: boolean, template?: ReactComponent): string => {
@@ -194,7 +204,7 @@ export function exportReactTailwind(doc: CanvasDoc, id: string): string {
     const styleProp = template?.prop(node, "ClassName", classesOf);
     const className = styleProp ? ` className={${styleProp}}` : classes ? jsxAttr("className", classes) : "";
     const attrProp = template?.prop(node, "Attrs", attrsOf);
-    const attrs = attrProp ? ` {...${attrProp}}` : exportAttrs(doc, node, root).map(([name, value]) => jsxAttr(name, value)).join("");
+    const attrs = attrProp ? ` {...${attrProp}}` : exportAttrs(doc, node, root, includeNodeIds).map(([name, value]) => jsxAttr(name, value)).join("");
     const open = `<${node.tag}${node.tag === "button" ? ' type="button"' : ""}${attrs}${className}`;
     const tight = compact || inlineRun(doc, node);
     const children: string[] = [];
@@ -215,13 +225,53 @@ export function exportReactTailwind(doc: CanvasDoc, id: string): string {
     const inner = children.join(tight ? "" : "\n");
     return tight ? `${pad}${open}>${inner}</${node.tag}>` : `${pad}${open}>\n${inner}\n${pad}</${node.tag}>`;
   };
-  const definitions = reactComponents(doc, top, componentName).map((template) => {
+  const definitions = includeNodeIds ? [] : reactComponents(doc, top, componentName).map((template) => {
     const body = write(template.master, 2, false, template);
     for (const [id, call] of template.calls()) calls.set(id, call);
     return template.define(body);
   });
   const main = `export function ${componentName(top.name)}() {\n  return (\n${write(top, 2, false)}\n  );\n}`;
   return [main, ...definitions].join("\n\n") + "\n";
+}
+
+function jsxStylePropName(name: string): string {
+  if (name.startsWith("--")) return name;
+  return name.startsWith("-webkit-") ? `Webkit${camel(name.slice(8)).replace(/^./, (c) => c.toUpperCase())}` : camel(name);
+}
+
+function formatJsxStyle(styles: Readonly<Record<string, string>>, root: string): string {
+  const obj: Record<string, string> = {};
+  for (const [name, value] of Object.entries(styles)) {
+    obj[jsxStylePropName(name)] = scopeValue(name, value, root);
+  }
+  const keys = Object.keys(obj);
+  if (keys.length === 0) return "";
+  const serialized = JSON.stringify(obj).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+  return ` style={${serialized}}`;
+}
+
+/** One artboard or layer as a self-contained React component using inline JSX `style={{ ... }}` objects. */
+export function exportReactInline(doc: CanvasDoc, id: string, options: ExportCodeOptions = {}): string {
+  const includeNodeIds = Boolean(options.includeNodeIds);
+  const { node: top, root } = target(doc, id);
+  const write = (node: LayerNode, depth: number, compact: boolean): string => {
+    const pad = compact ? "" : "  ".repeat(depth);
+    const resolved = resolveStyleTokens(node === top ? topStyles(doc, node, ROOT_STYLES) : effectiveStyles(node), doc.tokens);
+    const boxed: Record<string, string> = needsBorderBox(resolved) && !isSvgTag(node.tag) ? { "box-sizing": "border-box" } : {};
+    const styles = { ...(plainSvgPart(node) ? {} : baselineFor(node.tag)), ...boxed, ...joinSides(resolved) };
+    const attrs = exportAttrs(doc, node, root, includeNodeIds).map(([name, value]) => jsxAttr(name, value)).join("");
+    const open = `<${node.tag}${node.tag === "button" ? ' type="button"' : ""}${attrs}${formatJsxStyle(styles, root)}`;
+    const children = visibleChildren(doc, node);
+    if (children.length === 0) {
+      if (isVoidTag(node.tag) || !node.text) return `${pad}${open} />`;
+      if (node.tag === "textarea") return `${pad}${open} defaultValue={${JSON.stringify(node.text)}} />`;
+      return `${pad}${open}>${jsxText(node.text)}</${node.tag}>`;
+    }
+    const tight = compact || inlineRun(doc, node);
+    const inner = children.map((child) => write(child, depth + 1, tight)).join(tight ? "" : "\n");
+    return tight ? `${pad}${open}>${inner}</${node.tag}>` : `${pad}${open}>\n${inner}\n${pad}</${node.tag}>`;
+  };
+  return `export function ${componentName(top.name)}() {\n  return (\n${write(top, 2, false)}\n  );\n}\n`;
 }
 
 export const CANVAS_FILE_FORMAT = "goatcanvas";

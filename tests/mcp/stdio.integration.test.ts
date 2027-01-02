@@ -107,7 +107,7 @@ describe("mcp-server raw stdio JSON-RPC integration", () => {
     expect(pong.result).toEqual({});
     expect(harness.strayMessages).toEqual([]);
 
-    // 3. tools/list (all 10 tools with readOnly + MCP annotations.readOnlyHint)
+    // 3. tools/list (all tools with readOnly + full MCP annotations)
     const listed = await harness.request(3, "tools/list");
     expect(listed.error).toBeUndefined();
     expect(listed.result.tools).toHaveLength(TOOLS.length);
@@ -116,7 +116,7 @@ describe("mcp-server raw stdio JSON-RPC integration", () => {
       expect(found).toMatchObject({
         name: expected.name,
         readOnly: expected.readOnly,
-        annotations: { readOnlyHint: expected.readOnly },
+        annotations: expected.annotations,
       });
     }
 
@@ -206,6 +206,42 @@ describe("mcp-server raw stdio JSON-RPC integration", () => {
       arguments: { action: "list", includeResolved: true },
     });
     expect(allList.result.structuredContent.comments).toHaveLength(1);
+
+    // 8. Dual McpHost (stdio fileHost) parity for new tools: read_guide, patch_tokens, list_tokens, import_html, read_styles, measure_layers, list_fonts, patch_pages
+    const guide = await harness.request(14, "tools/call", { name: "read_guide", arguments: { topic: "canvas-instructions" } });
+    expect(guide.result.isError).toBeUndefined();
+    expect(guide.result.structuredContent.content).toContain("GOAT Canvas");
+
+    const tokPatch = await harness.request(15, "tools/call", {
+      name: "patch_tokens",
+      arguments: { ops: [{ op: "upsert", name: "primary", kind: "Color", value: "#0b6b45" }] },
+    });
+    expect(tokPatch.result.isError).toBeUndefined();
+    expect(tokPatch.result.structuredContent.tokens["color-primary"]).toBe("#0b6b45");
+
+    const tokList = await harness.request(16, "tools/call", { name: "list_tokens", arguments: { format: "tailwind" } });
+    expect(tokList.result.structuredContent.css).toContain("--color-primary: #0b6b45;");
+
+    const imported = await harness.request(17, "tools/call", {
+      name: "import_html",
+      arguments: { parentId: "demo-mobile", html: '<div class="p-4 bg-(--color-primary) text-white">Stdio TW</div>' },
+    });
+    expect(imported.result.isError).toBeUndefined();
+    const importedId = imported.result.structuredContent.createdIds[0] as string;
+
+    const styles = await harness.request(18, "tools/call", { name: "read_styles", arguments: { ids: [importedId] } });
+    expect(styles.result.structuredContent.styles[importedId]["background-color"]).toBe("#0b6b45");
+
+    const measured = await harness.request(19, "tools/call", { name: "measure_layers", arguments: { ids: [importedId] } });
+    expect(measured.result.structuredContent.nodes[0]).toMatchObject({ id: importedId, measured: false, textContent: "Stdio TW" });
+
+    const fonts = await harness.request(20, "tools/call", { name: "list_fonts", arguments: { familyNames: ["sans-serif", "MissingFontXYZ"] } });
+    expect(fonts.result.structuredContent.missing).toContain("MissingFontXYZ");
+
+    const pageCreated = await harness.request(21, "tools/call", { name: "patch_pages", arguments: { ops: [{ op: "create", name: "Stdio Page 2" }] } });
+    expect(pageCreated.result.isError).toBeUndefined();
+    expect(pageCreated.result.structuredContent.pages).toHaveLength(2);
+
     expect(harness.stderr).toEqual([]);
   });
 });

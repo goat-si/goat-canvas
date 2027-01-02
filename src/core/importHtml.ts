@@ -28,6 +28,7 @@ export interface ImportResult {
 type Styles = Record<string, string>;
 type Context = { readonly tokens: TokenMap; readonly own: Styles };
 
+export const MAX_IMPORT_HTML_BYTES = 512 * 1024;
 const MAX_SOURCE = 2_000_000;
 /** Custom properties one element may define. Real pages stay far below it. */
 const MAX_DEFINITIONS = 1000;
@@ -156,6 +157,167 @@ const border = (sides: readonly string[]): Reader => (value, context) => {
 const track = (property: string): Reader => one(property, (value) => (value.arbitrary ? value.text : /^[1-9]\d?$/.test(value.text) ? `repeat(${value.text}, minmax(0, 1fr))` : /^(none|subgrid)$/.test(value.text) ? value.text : null));
 const span = (property: string): Reader => one(property, (value) => (value.arbitrary ? value.text : value.text === "full" ? "1 / -1" : /^\d+$/.test(value.text) ? `span ${value.text} / span ${value.text}` : null));
 
+const ORDER_WORDS: Readonly<Record<string, string>> = { first: "-9999", last: "9999", none: "0" };
+const RAW_HTML_TAGS = new Set("script style iframe noembed noframes noscript xmp plaintext textarea title".split(" "));
+
+/** Finds `</tagName` ASCII case-insensitively in linear time, matching `parseHtml`'s raw-text closing scan. */
+function findClosingRawTag(source: string, tagName: string, from: number): number {
+  const needle = `</${tagName}`;
+  const nLen = needle.length;
+  const sLen = source.length;
+  for (let i = from; i <= sLen - nLen; i += 1) {
+    if (source.charCodeAt(i) !== 60 || source.charCodeAt(i + 1) !== 47) continue; // '</'
+    let matched = true;
+    for (let k = 2; k < nLen; k += 1) {
+      let c = source.charCodeAt(i + k);
+      if (c >= 65 && c <= 90) c += 32; // ASCII A-Z -> a-z
+      if (c !== needle.charCodeAt(k)) { matched = false; break; }
+    }
+    if (!matched) continue;
+    const closeGt = source.indexOf(">", i + nLen);
+    return closeGt < 0 ? sLen : closeGt + 1;
+  }
+  return sLen;
+}
+
+/**
+ * Single-pass linear detector for JSX child expressions in a text slice (comments, arrows, `&&`,
+ * ternaries before tags, spread, method calls), keeping `{{name}}` placeholders valid.
+ */
+function detectJsxTextExpression(slice: string, followedByTag: boolean): string | null {
+  if (!slice.includes("{")) return null;
+  if (/\{\s*\/\*/.test(slice)) return "JSX comments ({/* ... */}) are not supported; pass plain HTML";
+  if (/\{\s*\.\.\./.test(slice)) return "JSX spread expressions ({...}) are not supported; pass plain HTML";
+  let i = 0;
+  const len = slice.length;
+  while (i < len) {
+    const start = slice.indexOf("{", i);
+    if (start < 0) break;
+    // Allow plain double-brace template placeholders like `{{name}}` unless they contain JSX syntax.
+    if (slice[start + 1] === "{") {
+      const close = slice.indexOf("}}", start + 2);
+      if (close > start + 2) {
+        const inner = slice.slice(start + 2, close);
+        if (!/\/\*|=>|&&|\.\.\./.test(inner)) {
+          i = close + 2;
+          continue;
+        }
+      }
+    }
+    // Scan balanced brace expression respecting quotes.
+    let j = start + 1;
+    let depth = 1;
+    let quote = "";
+    while (j < len && depth > 0) {
+      const ch = slice[j]!;
+      if (quote) {
+        if (ch === "\\") { j += 2; continue; }
+        if (ch === quote) quote = "";
+      } else if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+      } else if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+      }
+      j += 1;
+    }
+    const unclosed = depth > 0;
+    const expr = slice.slice(start + 1, unclosed ? len : j - 1);
+    if (
+      expr.includes("=>")
+      || expr.includes("&&")
+      || (unclosed && followedByTag && /[?(&|:]\s*$/.test(expr))
+      || /\.[A-Za-z_$][\w$]*\s*\(/.test(expr)
+    ) {
+      return "JSX child expressions ({...}) are not supported; pass plain HTML";
+    }
+    // If unclosed, `expr` already spans the entire remainder of `slice`; stop immediately so scan stays strictly linear.
+    if (unclosed) break;
+    i = j;
+  }
+  return null;
+}
+
+/**
+ * Detects unsupported JSX syntax (fragments `<>`/`</> `, attribute expressions `attr={...}`, spread `{...x}`,
+ * JSX child expressions, self-closing raw-text tags like `<textarea />`, or JSX comments `{/* ... *\/}`)
+ * outside HTML comments and raw-text tag bodies in single-pass linear time.
+ */
+export function detectJsxSyntax(source: string): string | null {
+  if (typeof source !== "string") return null;
+  if (!source.includes("{") && !source.includes("<>") && !source.includes("</>") && !source.includes("/>")) return null;
+  let i = 0;
+  const len = source.length;
+  while (i < len) {
+    const open = source.indexOf("<", i);
+    const textSlice = open < 0 ? source.slice(i) : source.slice(i, open);
+    const followedByTag = open >= 0 && /[A-Za-z>]/.test(source[open + 1] ?? "");
+    const textErr = detectJsxTextExpression(textSlice, followedByTag);
+    if (textErr) return textErr;
+    if (open < 0) break;
+    if (source.startsWith("<!--", open)) {
+      const end = source.indexOf("-->", open + 4);
+      i = end < 0 ? len : end + 3;
+      continue;
+    }
+    if (source.startsWith("<>", open) || source.startsWith("</>", open)) {
+      return "JSX fragments (<>...</>) are not supported; pass plain HTML";
+    }
+    const next = source[open + 1] ?? "";
+    if (!/[A-Za-z/]/.test(next)) {
+      i = open + 1;
+      continue;
+    }
+    // Scan tag header respecting quoted strings and brace expressions so `attr={() => ...}>` is caught cleanly.
+    let j = open + 1;
+    let quote = "";
+    let brace = 0;
+    let sawAttrExpr = false;
+    let afterEq = false;
+    while (j < len) {
+      const ch = source[j]!;
+      if (quote) {
+        if (ch === quote) quote = "";
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+        afterEq = false;
+      } else if (ch === "=") {
+        afterEq = true;
+      } else if (ch === "{") {
+        if (afterEq || source.startsWith("{...", j) || source.startsWith("{/*", j)) {
+          sawAttrExpr = true;
+          break;
+        }
+        brace += 1;
+        afterEq = false;
+      } else if (ch === "}" && brace > 0) {
+        brace -= 1;
+      } else if (ch === ">" && brace === 0) {
+        break;
+      } else if (!/\s/.test(ch)) {
+        afterEq = false;
+      }
+      j += 1;
+    }
+    if (sawAttrExpr) {
+      return "JSX attribute expressions (attr={...} or {...spread}) are not supported; pass plain HTML with class/className=\"...\" and inline style=\"...\"";
+    }
+    const rawBody = source.slice(open + 1, j);
+    const nameMatch = /^\/?([^\s/>]+)/.exec(rawBody);
+    const tagName = (nameMatch?.[1] ?? "").toLowerCase();
+    if (!rawBody.startsWith("/") && RAW_HTML_TAGS.has(tagName)) {
+      if (/\/\s*$/.test(rawBody)) {
+        return `Self-closing JSX <${tagName} /> is not valid HTML; write <${tagName}></${tagName}>`;
+      }
+      i = findClosingRawTag(source, tagName, j + 1);
+      continue;
+    }
+    i = j + 1;
+  }
+  return null;
+}
+
 /** Names starting with @ are parts that only make sense together. `compose` turns them into one property. */
 const READERS: Readonly<Record<string, Reader>> = {
   ...Object.fromEntries(Object.entries(sideMap).flatMap(([key, sides]) => [
@@ -204,7 +366,7 @@ const READERS: Readonly<Record<string, Reader>> = {
     return width ? { "@ring-width": width } : one("@ring-color", color)(value, context);
   },
   opacity: one("opacity", (value) => (value.arbitrary ? value.text : /^\d+(\.\d+)?$/.test(value.text) ? String(Number(value.text) / 100) : null)),
-  z: one("z-index", (value) => (value.text === "auto" ? "auto" : integer(value))), order: one("order", (value) => ({ first: "-9999", last: "9999", none: "0" })[value.text] ?? integer(value)),
+  z: one("z-index", (value) => (value.text === "auto" ? "auto" : integer(value))), order: one("order", (value) => (Object.hasOwn(ORDER_WORDS, value.text) ? ORDER_WORDS[value.text]! : integer(value))),
   flex: one("flex", integer), grow: (value) => (value ? one("flex-grow", integer)(value, NOTHING) : { "flex-grow": "1" }), shrink: (value) => (value ? one("flex-shrink", integer)(value, NOTHING) : { "flex-shrink": "1" }),
   "grid-cols": track("grid-template-columns"), "grid-rows": track("grid-template-rows"), "col-span": span("grid-column"), "row-span": span("grid-row"),
   col: one("grid-column", (value) => (value.arbitrary || value.text === "auto" ? value.text : null)), row: one("grid-row", (value) => (value.arbitrary || value.text === "auto" ? value.text : null)),
@@ -501,7 +663,7 @@ function checkStyles(declarations: Iterable<readonly [string, string]>, job: Job
 /** The styles of one element from its parent's spread, its classes and its inline style, in rising order. */
 function readStyles(element: HtmlElement, place: Place, job: Job, where: string): { styles: Styles; between: Styles; context: Context } {
   const { class: classes, classname, style } = element.attrs;
-  const classText = classes ?? classname ?? "";
+  const classText = [classes, classname].filter((part): part is string => Boolean(part && part.trim())).join(" ");
   const inline = splitTopLevel(oneLine(style ?? ""), ";").flatMap((part) => Object.entries(parseDeclarations(part)));
   const defined: Styles = {};
   for (const [, name, value] of classText.matchAll(/(?:^|\s)\[--([\w-]+):(\S*)\](?=\s|$)/g)) defined[name!] = unbracket(value!);
@@ -528,6 +690,13 @@ function convert(element: HtmlElement, place: Place, job: Job): LayerTreeInput {
   if (isSvgTag(element.tag)) for (const [name, value] of Object.entries(attrs)) attrs[name] = linkVars(value, context);
   const body = element.tag === "body";
   const name = attrs["data-name"] ?? attrs["aria-label"] ?? (body ? "Page" : undefined);
+  // Strip all data-* attributes (e.g. data-hx-on, data-x-init, data-bs-html) so framework directives cannot enter exports.
+  for (const key of Object.keys(attrs)) {
+    if (key.startsWith("data-")) {
+      if (key !== "data-name") job.dropped.push(`attribute ${key.slice(0, 60)} on ${where}: data-* attributes are stripped`);
+      delete attrs[key];
+    }
+  }
   const inside: Place = { own: context.own, between, boxed: /flex|grid/.test(styles.display ?? "") };
   return { tag: body ? "div" : element.tag, styles, attrs, ...(name ? { name } : {}), ...(hidden !== undefined ? { hidden: true } : {}), ...convertContent(element, place.boxed, inside, job) };
 }
@@ -557,9 +726,11 @@ function convertContent(element: HtmlElement, boxed: boolean, inside: Place, job
   };
 }
 
-/** Turns pasted HTML, with inline styles or Tailwind classes, into checked layers. Nothing in it ever runs or loads. */
+/** Turns pasted HTML with inline styles or Tailwind classes into checked layers. Rejects JSX expressions/fragments. Nothing in it ever runs or loads. */
 export function importHtml(html: string, options: ImportOptions = {}): ImportResult {
   if (typeof html !== "string" || html.length > MAX_SOURCE) return { root: null, nodes: [], dropped: ["html: not a text of reasonable size"] };
+  const jsxReason = detectJsxSyntax(html);
+  if (jsxReason) return { root: null, nodes: [], dropped: [jsxReason] };
   const job: Job = { options, tokens: options.tokens ?? {}, dropped: [], unknown: new Set() };
   const outside: Place = { own: {}, between: {}, boxed: true };
   const tops = unwrap(parseHtml(html)).filter((child) => typeof child !== "string" || child.trim() !== "")
