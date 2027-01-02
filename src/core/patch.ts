@@ -5,7 +5,7 @@ import { createId, isId } from "./ids.ts";
 import { type CleanNode, cleanName, isContainerTag, isVoidTag, sanitizeAttrs, sanitizeInput, takeText } from "./sanitizer.ts";
 import { changedNodes, isInside, rootIdOf, shallowEqual, subtreeIds } from "./tree.ts";
 import { createAuthor, noteEdits } from "./versions.ts";
-import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode, LayerPatchOp, PatchResult, StyleInput } from "./types.ts";
+import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode, LayerPatchOp, LayerTreeInput, PatchResult, StyleInput } from "./types.ts";
 
 export type PatchErrorCode = "invalid_op" | "not_found" | "invalid_target" | "id_in_use";
 
@@ -27,12 +27,15 @@ export const DEFAULT_FRAME = { width: 1440, height: 900 };
 const FRAME_GAP = 80;
 const FRAME_ONLY = new Set(["position", "right", "bottom", "margin-top", "margin-right", "margin-bottom", "margin-left", "transform", "float"]);
 
+type TailwindHtmlParser = (html: string, options: { readonly tokens?: CanvasDoc["tokens"]; readonly width?: number }) => { readonly nodes: readonly LayerTreeInput[]; readonly dropped: readonly string[] };
+
 type Draft = { doc: CanvasDoc; nodes: Record<string, LayerNode>; frames: Record<string, ArtboardFrame>; pages: CanvasPage[] };
 interface Context {
   readonly draft: Draft;
   readonly dropped: string[];
   readonly created: string[];
   readonly newId: (prefix: string) => string;
+  readonly parseTailwindHtml?: TailwindHtmlParser;
   readonly copiesByParent: Map<string, Map<string, string>>;
   index: number;
 }
@@ -234,7 +237,20 @@ function insert(context: Context, op: Extract<LayerPatchOp, { op: "insert" }>): 
 
   const target = pageAt(draft, op.parentId);
   const parent = target ? null : containerAt(context, op.parentId);
-  const clean = sanitizeInput(op.node, context.dropped);
+  const ext = op as Extract<LayerPatchOp, { op: "insert" }> & { readonly parseTailwind?: boolean; readonly viewportWidth?: number };
+  let clean: CleanNode[];
+  if (ext.parseTailwind && "html" in op.node && context.parseTailwindHtml) {
+    const parentFrameId = parent ? rootIdOf(live(draft), parent.id) : null;
+    const width = typeof ext.viewportWidth === "number" && Number.isFinite(ext.viewportWidth)
+      ? ext.viewportWidth
+      : parentFrameId ? draft.frames[parentFrameId]?.width : undefined;
+    const imported = context.parseTailwindHtml(op.node.html, { tokens: draft.doc.tokens, width });
+    context.dropped.push(...imported.dropped);
+    // Nodes returned by importHtml have already been sanitized; avoid duplicating dropped reports.
+    clean = imported.nodes.flatMap((item) => sanitizeInput(item, []));
+  } else {
+    clean = sanitizeInput(op.node, context.dropped);
+  }
   if (clean.length === 0) fail(context, "invalid_op", "nothing is left of the inserted layer after removing disallowed content");
   clean.forEach((node, offset) => {
     const index = op.index === undefined ? undefined : op.index + offset;
@@ -427,12 +443,12 @@ export function framesTouchedBy(doc: CanvasDoc, ops: readonly LayerPatchOp[]): s
 export function applyLayerPatches(
   doc: CanvasDoc,
   ops: readonly LayerPatchOp[],
-  options: { readonly newId?: (prefix: string) => string } = {},
+  options: { readonly newId?: (prefix: string) => string; readonly parseTailwindHtml?: TailwindHtmlParser } = {},
 ): PatchResult {
   if (!Array.isArray(ops)) throw new PatchError("invalid_op", 0, "ops is not a list");
   const context: Context = {
     draft: { doc, nodes: { ...doc.nodes }, frames: { ...doc.frames }, pages: [...doc.pages] },
-    dropped: [], created: [], newId: options.newId ?? createId, index: 0, copiesByParent: new Map(),
+    dropped: [], created: [], newId: options.newId ?? createId, parseTailwindHtml: options.parseTailwindHtml, index: 0, copiesByParent: new Map(),
   };
   let pending = false;
   ops.forEach((op, index) => {

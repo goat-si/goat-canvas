@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { FrameLocator, Page } from "@playwright/test";
+import { TOOLS } from "../src/mcp/schemas.ts";
 import { expect, test } from "./support.ts";
 
 /** The policy a GOAT app frame runs under. */
@@ -96,7 +97,7 @@ test("runs in GOAT's sandbox: an agent's patch shows at once, pulses and is stor
   const app = await embed(page, BRIDGE);
   await expect(app.getByTestId("save-status")).toHaveAttribute("data-storage", "goat");
   await expect(app.getByTestId("save-status")).toHaveText("Saved");
-  await expect.poll(() => page.evaluate(() => (window as any).host.registered)).toEqual(["list_frames", "read_layers", "find_layers", "patch_layers", "read_selection", "screenshot", "read_code", "comments", "create_component", "instantiate_component"]);
+  await expect.poll(() => page.evaluate(() => (window as any).host.registered)).toEqual(TOOLS.map((tool) => tool.name));
   const { value: found } = await call(page, "find_layers", { query: "Choose Team", tag: "button" });
   const { id, rev } = found.layers[0];
   const result = await call(page, "patch_layers", { expectedRev: rev, ops: [{ op: "update_text", nodeId: id, text: "Agent was here" }, { op: "update_style", nodeId: id, styles: { background: "#0b6b45" } }] });
@@ -104,7 +105,23 @@ test("runs in GOAT's sandbox: an agent's patch shows at once, pulses and is stor
   await expect(app.locator(`[data-layer-id="${id}"]`)).toHaveText("Agent was here");
   await expect(app.getByTestId("pulse")).toHaveAttribute("data-pulse-for", id);
   await expect.poll(() => page.evaluate(() => (window as any).host.cells.get("canvas/frame/demo-pricing").value)).toContain("Agent was here");
-  expect(await call(page, "patch_layers", { expectedRev: rev, ops: [{ op: "delete", nodeId: id }] })).toMatchObject({ ok: false, code: "conflict" });
+  expect(await call(page, "patch_layers", { expectedRev: rev, ops: [{ op: "delete", nodeId: id }] })).toMatchObject({
+    ok: false,
+    code: "conflict",
+    message: expect.stringContaining('"currentRev"'),
+  });
+  const fonts = await call(page, "list_fonts", { familyNames: ["sans-serif", "Definitely Missing Font 123"] });
+  expect(fonts).toMatchObject({ ok: true, value: { missing: ["Definitely Missing Font 123"] } });
+  const measured = await call(page, "measure_layers", { ids: [id] });
+  expect(measured.ok).toBe(true);
+  expect(measured.value.measured).toBe(true);
+  expect(measured.value.nodes[0].bounds.width).toBeGreaterThan(0);
+  // Hide parent and verify descendant reports bounds: null instead of stale off-screen coordinates.
+  const parentId = measured.value.nodes[0].parentId as string;
+  await call(page, "patch_layers", { ops: [{ op: "toggle", nodeId: parentId, hidden: true }] });
+  const hiddenMeasured = await call(page, "measure_layers", { ids: [id] });
+  expect(hiddenMeasured.value.nodes[0].bounds).toBeNull();
+  await call(page, "patch_layers", { ops: [{ op: "toggle", nodeId: parentId, hidden: false }] });
   const shot = await call(page, "screenshot", { id: "demo-pricing" });
   expect(shot.value).toMatchObject({ width: 1280, height: 600, mimeType: "image/png" });
 });

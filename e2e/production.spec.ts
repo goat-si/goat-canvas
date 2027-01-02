@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { FrameLocator, Page } from "@playwright/test";
+import { TOOLS } from "../src/mcp/schemas.ts";
 import { expect, layer, open, test } from "./support.ts";
 
 const VIEWPORTS = [
@@ -196,19 +197,8 @@ test.describe("Production GOAT Bridge E2E Journey", () => {
       expect(entry.keepConflict).toBe(true);
     }
 
-    // 2. Verify all 10 tools are registered on window.goat.tools.handle
-    await expect.poll(() => page.evaluate(() => (window as any).host.registered)).toEqual([
-      "list_frames",
-      "read_layers",
-      "find_layers",
-      "patch_layers",
-      "read_selection",
-      "screenshot",
-      "read_code",
-      "comments",
-      "create_component",
-      "instantiate_component",
-    ]);
+    // 2. Verify all tools are registered on window.goat.tools.handle
+    await expect.poll(() => page.evaluate(() => (window as any).host.registered)).toEqual(TOOLS.map((tool) => tool.name));
 
     // 3. Tool 1: list_frames
     const framesRes = await invokeTool(page, "list_frames");
