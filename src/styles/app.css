@@ -17,6 +17,10 @@
   --solid: var(--ink);
   --solid-hover: light-dark(#363e49, #fff);
   --on-solid: light-dark(#fff, #0b0b0d);
+  /* Fields, groups of buttons and keys are told apart by their fill. Their border is clear, and a forced or stronger contrast shows it. */
+  --field: light-dark(color-mix(in srgb, var(--well) 96%, #15171b), color-mix(in srgb, var(--well) 76%, #0b0b0d));
+  --field-hover: light-dark(color-mix(in srgb, var(--well) 91%, #15171b), var(--well));
+  --field-line: transparent;
   --select-soft: color-mix(in srgb, var(--select) 16%, transparent);
   --on-select: var(--on-solid);
   --agent: light-dark(#9a4708, #fcd34d);
@@ -32,6 +36,7 @@
   --font: -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+@media (prefers-contrast: more) { :root { --field-line: var(--ink-3); } }
 @media (resolution >= 1.5x) {
   :root { --hairline-width: 0.5px; --line: light-dark(rgb(21 23 27 / 0.11), rgb(255 255 255 / 0.11)); }
 }
