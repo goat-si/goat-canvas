@@ -3,7 +3,7 @@
 Clean-room MIT HTML/CSS visual UI design canvas — runs standalone in any modern browser or inside **GOAT** (`minGoatVersion: 0.1.5`) as a Level 1 sandboxed app with optimistic revision sync, composer chips, and Everywhere ACP/MCP tools.
 
 - **Real HTML & CSS artboards.** Every artboard renders inside its own Shadow DOM root and exports cleanly to React + Tailwind or inline-CSS HTML.
-- **People and agents edit together.** 18 typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, draw, export code, and comment live with visual pulse feedback. Reads that name no size answer in at most 4,000 characters. Exports of code, and of tokens as CSS, are always whole.
+- **People and agents edit together.** Typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, draw, export code, and comment live with visual pulse feedback. Reads that name no size answer in at most 4,000 characters. Exports of code, and of tokens as CSS, are always whole.
 - **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create) with `keepConflict: true` preserves competing HTTP 409 writes under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
 - **Zero network, single-file bundle.** `vite build` inlines all JS/CSS into a single `dist/index.html` (< 2 MiB, well under GOAT's 32 MiB cap) that runs under strict CSP (`default-src 'none'`).
 
@@ -43,7 +43,7 @@ GOAT Apps v1 (`goat-app.json`) installs directly from GitHub pinned to an exact 
 
 ## MCP Tools (`app.goat_canvas.*`)
 
-All 18 tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mcp/schemas.ts`, synced 1:1 with `goat-app.json` and standard MCP annotations):
+All tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mcp/schemas.ts`, synced 1:1 with `goat-app.json` and standard MCP annotations):
 
 | Tool | `readOnly` | Purpose | Key Arguments |
 |---|---|---|---|
@@ -55,9 +55,13 @@ All 18 tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mc
 | `read_selection` | `true` | Read currently selected frame/layer IDs (composer chips) | `full?` |
 | `screenshot` | `true` | Draw a layer, an artboard, a part of it, or several on one sheet as PNG | `id` or `ids[]`, `scale?` (`0.1–3`), `maxWidth?`, `region?`, `pad?`, `unless?` |
 | `read_code` | `true` | Export React+Tailwind, React inline-style, HTML fragment, standalone HTML, or `@theme` CSS | `id?`, `format?` (`"react"\|"react-inline"\|"html"\|"html-standalone"\|"theme-css"`), `includeNodeIds?` |
+| `read_asset` | `true` | Export vector SVG, a clickable prototype of a page, or the whole document, up to 30,000 characters | `format` (`"svg"\|"prototype-html"\|"canvas-json"`), `id?` |
 | `comments` | `false` | List, add, reply to, resolve, or reopen canvas comment pins | `action?` (`"list"\|"add"\|"reply"\|"resolve"\|"reopen"`), `id?`, `commentId?`, `body?`, `author?`, `pageId?`, `includeResolved?` |
 | `create_component` | `false` | Mark a layer or artboard as a master in place | `nodeId`, `expectedRev?` |
 | `instantiate_component` | `false` | Create a linked instance in a container or on a page | `nodeId` (master), `parentId`, `index?`, `expectedRev?` |
+| `list_components` | `true` | List components with place, number of instances and the names of the texts inside | *(none)* |
+| `reset_instance_overrides` | `false` | Give an instance, or one layer in it, back to its component | `nodeId`, `fields?`, `expectedRev?` |
+| `arrange_layers` | `false` | Align, distribute or tidy up artboards or absolute layers, from where they are drawn | `nodeIds[]`, `mode`, `gap?`, `expectedRev?` |
 | `list_tokens` | `true` | List design tokens (`Color`, `Spacing`, `Radius`, `Font`) as JSON, `:root` CSS, or Tailwind `@theme` CSS | `prefix?`, `format?` (`"json"\|"css"\|"tailwind"`), `includeUsage?` |
 | `patch_tokens` | `false` | Atomically upsert, rename, or delete tokens (with optional `replaceWith`) using `expectedTokenHash` | `ops[]` (`upsert\|rename\|delete`), `expectedTokenHash?`, `label?` |
 | `import_html` | `false` | Convert sanitized plain HTML+Tailwind (`<= 512 KiB`, no JSX expressions) into canvas layers | `parentId`, `html`, `index?`, `viewportWidth?`, `expectedRev?`, `label?` |
