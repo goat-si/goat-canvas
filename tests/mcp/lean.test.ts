@@ -110,6 +110,10 @@ describe("short answers", () => {
     // An artboard can have the sign of a name that stands for a layer of the batch.
     await call("patch_layers", { ops: [{ op: "rename", nodeId: id, name: "@home" }] });
     expect(await fail("patch_layers", { ops: [{ op: "delete", find: { tag: "span", in: "@home", nth: 1 } }] })).toMatchObject({ code: "invalid_args", details: { path: "patch_layers.expectedRev" } });
+    const nth = (first: object) => ({ ops: [first, { op: "update", find: { tag: "span", in: "@s", nth: 1 }, styles: { gap: 1 } }] });
+    // A name for a layer that was there before says nothing about what is in it now.
+    expect(await fail("patch_layers", nth({ op: "rename", nodeId: id, name: "Home", as: "s" }))).toMatchObject({ code: "invalid_args" });
+    expect(await call("patch_layers", nth({ op: "duplicate", nodeId: id, as: "s" }))).toMatchObject({ applied: 2 });
     expect((await call("list_frames", { full: true })).pages).toHaveLength(91);
   });
 

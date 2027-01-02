@@ -55,6 +55,7 @@ export class Session {
       reply: (id, author, body) => editor.reply(id, author, body, "agent"),
       resolve: (id, resolved) => editor.resolve(id, resolved, "agent"),
       screenshot: (id, scale) => snapshot(editor.state.doc, id, scale),
+      working: editor.working,
       picture: (request) => drawPicture(editor.state.doc, request),
     }));
     document.addEventListener("visibilitychange", this.onHide);

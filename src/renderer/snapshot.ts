@@ -161,7 +161,7 @@ export function prepareForPicture(doc: CanvasDoc, frameId: string, rootEl: Eleme
 }
 
 /** Isolates a sub-layer inside its artboard by hiding non-target elements without altering layout geometry. */
-function applyTransparentIsolation(doc: CanvasDoc, rootEl: Element, frameId: string, targetId: string): void {
+export function applyTransparentIsolation(doc: CanvasDoc, rootEl: Element, frameId: string, targetId: string): void {
   if (targetId === frameId) {
     if (rootEl instanceof HTMLElement) {
       rootEl.style.background = "transparent";
@@ -176,7 +176,8 @@ function applyTransparentIsolation(doc: CanvasDoc, rootEl: Element, frameId: str
       const isAncestor = isInside(doc, targetId, layerId);
       if (el instanceof HTMLElement || el instanceof SVGElement) {
         if (inTarget) {
-          el.style.visibility = "visible";
+          // Layers inside follow it, unless the design hides them.
+          if (layerId === targetId && !el.style.visibility) el.style.visibility = "visible";
         } else if (isAncestor) {
           el.style.visibility = "hidden";
         } else {

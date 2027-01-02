@@ -1,11 +1,11 @@
 import { nextFrameRevision } from "./frameRevision.ts";
-import { mergeRecord, parsePx, sanitizeStyles } from "./css.ts";
+import { mergeRecord, parsePx, sanitizeStyles, toKebab } from "./css.ts";
 import { containsComponent, detachInstance, insideMaster, instanceRoot, isTransition, localEdit, MAX_LAYERS, reconcileComponents, remapLinks } from "./components.ts";
 import { holdsContent, isQuery, layersIn, layersWithin, matchLayers, pathOf, scopeOf } from "./find.ts";
 import { createId, isId } from "./ids.ts";
 import { type CleanNode, cleanName, isContainerTag, isVoidTag, mayUse, nameFromText, sanitizeAttrs, sanitizeInput, takeText, UseError } from "./sanitizer.ts";
 import { changedNodes, isInside, rootIdOf, shallowEqual, subtreeIds, topMost } from "./tree.ts";
-import { createAuthor, noteEdits } from "./versions.ts";
+import { createAuthor, noteEdits, withOverrides } from "./versions.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode, LayerNodeInput, LayerPatchOp, LayerQuery, LayerTreeInput, LoosePatchOp, PatchResult, StyleInput, UseEdit, UseInput } from "./types.ts";
 
 export type PatchErrorCode = "invalid_op" | "not_found" | "invalid_target" | "id_in_use" | "ambiguous";
@@ -99,6 +99,8 @@ interface Context {
   /** Layers by scope as they are at the start of the present operation. */
   readonly present: Map<string, readonly LayerNode[]>;
   reached: number;
+  readonly moved: Set<string>;
+  readonly unlocked: Set<string>;
   /** Whether the batch has put layers into the document that were not there before. */
   hasNew: boolean;
   copied: number;
@@ -197,6 +199,7 @@ function search(context: Context, given: string | LayerQuery, { inside, all = fa
 
   let matches: readonly LayerNode[];
   let looked: readonly [CanvasDoc, readonly LayerNode[]];
+  let isIdToo = false;
   const isThere = (id: string) => isId(id) && draft.nodes[id] !== undefined && (inside === undefined || inside.some((node) => node.id === id));
   if (typeof query !== "string" && query.id !== undefined) {
     if (!isThere(query.id)) fail(context, "not_found", `no layer ${query.id}${inside ? " in the copy" : ""}`);
@@ -217,6 +220,7 @@ function search(context: Context, given: string | LayerQuery, { inside, all = fa
     // A word can be the ID of one layer and the name of another. Both are meant as far as anybody can tell.
     if (typeof query === "string" && isThere(query) && !matches.some((match) => match.id === query)) {
       matches = [draft.nodes[query]!, ...matches];
+      isIdToo = true;
       if (all && matches.length > 1) fail(context, "ambiguous", `${describe(given)} is the ID of one layer and the name or text of others. Use nodeId for the one, or find {"name": ...} or {"text": ...} for the others`, { matches: matchList(now, matches), total: matches.length });
     }
   }
@@ -250,7 +254,7 @@ function search(context: Context, given: string | LayerQuery, { inside, all = fa
   }
   // One that is gone counts too. Otherwise a new layer of the same name would be taken for it.
   if (matches.length > 1) {
-    fail(context, "ambiguous", `find ${describe(given)} has ${total} matches. Use an ID, add in, tag or nth, or set all: true`, { matches: matchList(now, there), total });
+    fail(context, "ambiguous", `find ${describe(given)} has ${total} matches. ${isIdToo ? "It is the ID of one of them. Use nodeId for that one, or find by name or text" : "Use an ID, add in, tag or nth, or set all: true"}`, { matches: matchList(now, there), total });
   }
   return there;
 }
@@ -680,9 +684,11 @@ function replaceLayer(context: Context, op: LoosePatchOp): void {
     const lost = masters.filter((id) => !draft.nodes[id]);
     if (lost.length > 0) fail(context, "invalid_target", "this would remove a component. Keep it with <use-layer id=\"...\"/>, or delete it by itself", { components: lost.slice(0, 10) });
   };
-  const isInner = layer.keep !== undefined && replacing.inside.has(layer.keep);
+  const inner = layer.keep !== undefined && replacing.inside.has(layer.keep) ? draft.nodes[layer.keep]! : undefined;
+  const isInner = inner !== undefined && inner.tag === layer.tag && isOwn(inner);
   if (!layer.use && layer.id === undefined && layer.tag === node.tag && !isWrapped && !isInner) {
     replace(context, node.id, layer);
+    follow(context, layer, node.id);
     finish();
     return;
   }
@@ -701,11 +707,32 @@ function replaceLayer(context: Context, op: LoosePatchOp): void {
   else if (!layer.use) replace(context, kept, layer, false);
   setChildren(draft, parent.id, parent.children.map((child, i) => (i === at ? id : child)));
   // The place keeps its state and its link, whatever stands in it, unless the layer is still there. In an instance they are changes of its own.
-  if (!replacing.taken.has(node.id)) context.edits.push({ root: id, set: [], own: kept === undefined ? stateOf(node) : { ...stateOf(node), ...stateOf(draft.nodes[kept]!) } });
+  const own = draft.nodes[kept ?? ""];
+  if (!replacing.taken.has(node.id)) context.edits.push({ root: id, set: [], own: { ...stateOf(node), ...(own ? stateOf(own) : {}) } });
+  if (own?.linkToArtboardId && node.linkToArtboardId && own.linkToArtboardId !== node.linkToArtboardId) context.notes.push(`"${own.name}" (${own.id}) keeps its own link. The one of "${node.name}" (${node.id}) is gone`);
+  follow(context, layer, id);
   context.leftover.push(node.id);
   finish();
   context.replaced = id;
   if (kept === undefined) context.created.push(id);
+}
+
+/** Lets go of local changes of an instance, or of one layer in it. The next propagation fills in what the component has. */
+function resetOverrides(context: Context, op: LoosePatchOp, nodeId: string): void {
+  const { nodes } = context.draft;
+  const node = nodeAt(context, nodeId);
+  if (!node.instanceOf && !node.sourceId) fail(context, "invalid_target", `"${node.name}" is not an instance and not a layer of one`);
+  // A link and its transition are one change.
+  const wanted = op.fields?.flatMap((field) => (field === "linkToArtboardId" || field === "transition" ? ["linkToArtboardId", "transition"] : field.startsWith("styles.") ? [`styles.${toKebab(field.slice(7))}`] : [field]));
+  const isMeant = (field: string) => !wanted || wanted.some((name) => field === name || field.startsWith(`${name}.`));
+  const ids = node.instanceOf ? subtreeIds(nodes, node.id) : [node.id];
+  const own = ids.flatMap((id) => nodes[id]!.overrides ?? []);
+  if (op.fields && !own.some(isMeant)) fail(context, "invalid_op", `"${node.name}" has no change of its own in ${op.fields.slice(0, 5).join(", ")}`, { changed: [...new Set(own)].slice(0, 20) });
+  if (own.length === 0) context.notes.push(`"${node.name}" (${node.id}) has no change of its own`);
+  for (const id of ids) {
+    const layer = nodes[id]!;
+    if (layer.overrides?.some(isMeant)) nodes[id] = withOverrides(layer, layer.overrides.filter((field) => !isMeant(field)));
+  }
 }
 
 /** The whole new text of a layer if only a part of it changes. */
@@ -875,11 +902,13 @@ function applyOp(context: Context, op: LayerPatchOp | (LoosePatchOp & { readonly
       if (typeof op.hidden !== "boolean" && typeof op.locked !== "boolean") fail(context, "invalid_op", "hidden or locked is missing");
       const nextHidden = typeof op.hidden === "boolean" ? op.hidden : hidden;
       const nextLocked = typeof op.locked === "boolean" ? op.locked : locked;
+      if (op.locked === false) context.unlocked.add(node.id);
       draft.nodes[node.id] = { ...node, ...(nextHidden ? { hidden: true } : {}), ...(nextLocked ? { locked: true } : {}) };
       return;
     }
     case "move": {
       const node = nodeAt(context, op.nodeId);
+      context.moved.add(node.id);
       const frame = draft.frames[node.id];
       const target = pageAt(draft, op.parentId);
       if (frame) {
@@ -999,7 +1028,7 @@ const withoutLink = (copies: ReadonlyMap<string, string>, { linkToArtboardId }: 
 const newContext = (doc: CanvasDoc, options: PatchOptions = {}): Context => ({
   draft: { doc, nodes: { ...doc.nodes }, frames: { ...doc.frames }, pages: [...doc.pages] },
   dropped: [], created: [], newId: options.newId ?? ((prefix) => createId(prefix)), ...(options.parseTailwindHtml ? { parseTailwindHtml: options.parseTailwindHtml } : {}), index: 0, copiesByParent: new Map(),
-  names: new Map(), before: doc, scopes: new Map(), notes: [], references: options.references === true, found: [], copies: [], instances: [], sources: new Map(), edits: [], linked: new Set(), claimed: new Set(), leftover: [], replacing: null, replaced: undefined, discussed: new Set(Object.values(doc.comments).map((comment) => comment.nodeId)), present: new Map(), reached: 0, hasNew: false, copied: 0, referred: 0, changes: 0,
+  names: new Map(), before: doc, scopes: new Map(), notes: [], references: options.references === true, found: [], copies: [], instances: [], sources: new Map(), edits: [], linked: new Set(), claimed: new Set(), leftover: [], replacing: null, replaced: undefined, discussed: new Set(Object.values(doc.comments).map((comment) => comment.nodeId)), present: new Map(), moved: new Set(), unlocked: new Set(), reached: 0, hasNew: false, copied: 0, referred: 0, changes: 0,
 });
 
 /**
@@ -1071,6 +1100,10 @@ export function applyLayerPatches(doc: CanvasDoc, ops: readonly (LayerPatchOp | 
     if (op.op === "arrange") {
       if (targets.length === 0) fail(context, "not_found", "there is no artboard to arrange");
       arrange(context, op, targets);
+    } else if (op.op === "reset_overrides") {
+      for (const id of targets) resetOverrides(context, op, id);
+      pending = true;
+      stale = true;
     } else if (op.op === "move" && targets.length > 1 && op.index !== undefined) {
       moveTogether(op as LoosePatchOp & { readonly op: "move" }, targets);
     } else {
@@ -1137,6 +1170,8 @@ export function applyLayerPatches(doc: CanvasDoc, ops: readonly (LayerPatchOp | 
     ...(context.found.length > 0 ? { found: context.found } : {}),
     ...(context.notes.length > 0 ? { notes: context.notes } : {}),
     ...(copies.length > 0 ? { copies } : {}),
+    ...(context.moved.size > 0 ? { moved: [...context.moved] } : {}),
+    ...(context.unlocked.size > 0 ? { unlocked: [...context.unlocked] } : {}),
     changed,
     frames,
   };

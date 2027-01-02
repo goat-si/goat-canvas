@@ -33,6 +33,8 @@ Other tools: \`import_html\` (HTML+Tailwind), \`patch_tokens\`, \`patch_pages\`,
 
 ## Concurrency & Safety
 - Pass the frame \`rev\` you read as \`expectedRev\` on \`patch_layers\`, \`import_html\`, \`create_component\`, \`instantiate_component\`, and \`patch_pages\` (when deleting pages). When an edit touches multiple artboards (including linked component instances), pass \`{ [artboardId]: rev }\`.
+- Locked layers and artboards, and everything in them, are refused with \`layer_locked\`. If you are meant to change one, unlock it in the same call with \`{op: "toggle", locked: false}\`, or pass \`overrideLocked: true\`. A new value or name of a token is no edit of the layers that use it.
+- Edits show the person a quiet frame around the artboard for 30 seconds. Before a longer job call \`mark_working({ nodeIds, label })\`, and \`clear_working()\` at the end.
 - Pass \`contentHash.tokens\` as \`expectedTokenHash\` on \`patch_tokens\`.
 - All HTML/CSS inputs pass through a strict sanitizer. Disallowed tags (\`<script>\`, \`<iframe>\`), event handlers (\`on*\`), \`javascript:\` URLs, \`data-*\` attributes, and external \`url()\` values are stripped and listed in \`dropped[]\`. JSX expressions/fragments are rejected with \`jsx_not_supported\`.
 
@@ -124,7 +126,8 @@ Any container layer or artboard without nested components can become a reusable 
 1. **Promote**: \`create_component({ nodeId, expectedRev })\` marks a frame or container as a master (\`component: true\`).
 2. **Instantiate**: \`instantiate_component({ nodeId, parentId, index?, expectedRev })\` creates a linked instance (\`instanceOf: masterId\`) whose descendants map back via \`sourceId\`. Pass a page ID as \`parentId\` to instantiate a frame component as a new artboard.
 3. **Override locally**: Edit an instance or descendant with \`patch_layers\` (\`update_text\`, \`update_style\`, \`update_attrs\`, \`rename\`, \`toggle\`, \`set_link\`). Changed fields are recorded in \`overrides[]\` and stay preserved when the master updates.
-4. **Detach**: Use \`patch_layers\` with \`{ op: "detach_instance", nodeId }\` before structurally inserting, moving, duplicating, or deleting child layers inside an instance.
+4. **Find and reset**: \`list_components()\` lists all masters with their instances and texts. \`reset_instance_overrides({ nodeId, fields? })\` gives an instance back to its master, or only fields such as \`["text"]\`.
+5. **Detach**: Use \`patch_layers\` with \`{ op: "detach_instance", nodeId }\` before structurally inserting, moving, duplicating, or deleting child layers inside an instance.
 
 ## Revision Guards on Propagation
 When editing a master component whose instances live on other artboards, propagation updates every linked artboard in the same transaction. Supply \`expectedRev\` as \`{ [masterFrameId]: rev, [instanceFrameId]: rev }\`. On a conflict, read the \`details.currentRev\` map and retry.`,

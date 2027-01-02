@@ -58,6 +58,11 @@
 
 .ov-pulse { box-shadow: 0 0 0 2px var(--agent), 0 0 0 6px color-mix(in srgb, var(--agent) 28%, transparent); border-radius: 2px; animation: pulse 1.8s ease-out both; }
 .ov-pulse span { position: absolute; left: -2px; bottom: 100%; margin-bottom: 6px; padding: 1px 6px; border-radius: 4px; background: var(--agent); color: var(--panel); font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
+/* Monochrome and slow, so that it says "somebody is here" without calling for attention. */
+.ov-working { border-radius: 2px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 45%, transparent); }
+.ov-working::before { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: 0 0 0 5px color-mix(in srgb, var(--ink) 11%, transparent); animation: working 2.4s ease-in-out infinite alternate; }
+.ov-working span { position: absolute; right: -1px; bottom: 100%; max-width: min(100%, 260px); margin-bottom: 6px; padding: 1px 6px; overflow: hidden; border-radius: 4px; background: var(--solid); color: var(--on-solid); font-size: 12px; font-weight: 600; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+@keyframes working { from { opacity: .35; } to { opacity: 1; } }
 @keyframes pulse { 0% { opacity: 0; } 12% { opacity: 1; } 60% { opacity: 1; } 100% { opacity: 0; } }
 
 .minimap { position: absolute; bottom: 14px; right: 12px; display: grid; justify-items: end; gap: 6px; z-index: 10; }
