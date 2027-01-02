@@ -7,10 +7,16 @@ const SPLIT = {
   move: "Move the layers in one direction first, and those in the other direction with a second call",
   link: "Insert the artboards first, and set the links with a second call",
   unlink: "Delete one artboard with each call",
-  use: "Create the components first, and insert their instances with a second call",
+  use: "Create or change the components first, and insert their instances with a second call",
   change: "Add layers to the component first, and take the others out with a second call",
 } as const;
 type Reason = keyof typeof SPLIT;
+/** `reason` says why `first` has to be stored first. Without one it only should, if nothing else speaks against it. */
+interface Edge {
+  readonly first: string;
+  readonly then: string;
+  readonly reason: Reason | null;
+}
 
 /** Artboards that each need the other one stored first. No order of single writes leads there without a broken state in between. */
 export class Tangled extends Error {
@@ -37,8 +43,8 @@ export function writeOrder(before: CanvasDoc, next: CanvasDoc, slots: ReadonlyMa
   const { homes: is, guests } = surveyOf(next, slots);
   const was = homesOf(before);
   const keys = new Set(Object.keys({ ...before.frames, ...next.frames }).filter((id) => before.frames[id] !== next.frames[id]).map((id) => FRAME_PREFIX + id));
-  const edges: { readonly first: string; readonly then: string; readonly reason: Reason }[] = [];
-  const order = (first: string | undefined, then: string | undefined, reason: Reason) => {
+  const edges: Edge[] = [];
+  const order = (first: string | undefined, then: string | undefined, reason: Reason | null) => {
     if (first && then && first !== then) edges.push({ first: FRAME_PREFIX + first, then: FRAME_PREFIX + then, reason });
   };
 
@@ -74,14 +80,17 @@ export function writeOrder(before: CanvasDoc, next: CanvasDoc, slots: ReadonlyMa
   for (const [layer, home] of is) {
     const master = next.nodes[layer]!.instanceOf;
     if (!master || !isMaster(next.nodes[master])) continue;
-    if (!isMaster(before.nodes[master]) || before.nodes[layer]?.instanceOf !== master) {
+    // If the master cannot be stored, its instances need not be tried.
+    order(is.get(master), home, null);
+    if (!isMaster(before.nodes[master])) {
       order(is.get(master), home, "use");
       continue;
     }
+    const isNew = before.nodes[layer]?.instanceOf !== master;
     const [old, now] = [inside(before, master), inside(next, master)];
     // Until both are stored, readers fill the instance from the master. They add what is missing, but they take nothing away.
-    if ([...old].some((id) => !now.has(id))) order(home, is.get(master), "change");
-    if ([...now].some((id) => !old.has(id))) order(is.get(master), home, "change");
+    if (!isNew && [...old].some((id) => !now.has(id))) order(home, is.get(master), "change");
+    if ([...now].some((id) => !old.has(id))) order(is.get(master), home, isNew ? "use" : "change");
   }
   for (const [layer, home] of was) {
     const master = before.nodes[layer]!.instanceOf;
@@ -95,19 +104,21 @@ export function writeOrder(before: CanvasDoc, next: CanvasDoc, slots: ReadonlyMa
 }
 
 /** All windows sort alike, so that two that write the same artboards meet at the first one, where nothing is stored yet. */
-function sortKeys(keys: ReadonlySet<string>, edges: readonly { readonly first: string; readonly then: string; readonly reason: Reason }[], isDeleted: (key: string) => boolean): string[] {
+function sortKeys(keys: ReadonlySet<string>, edges: readonly Edge[], isDeleted: (key: string) => boolean): string[] {
   const left = [...keys].sort().sort((a, b) => Number(isDeleted(a)) - Number(isDeleted(b)));
   let open = edges.filter(({ first, then }) => keys.has(first) && keys.has(then));
   const sorted: string[] = [];
   while (left.length > 0) {
-    const at = left.findIndex((key) => !open.some(({ then }) => then === key));
+    const isFree = (key: string) => !open.some(({ then }) => then === key);
+    if (!left.some(isFree)) open = open.filter(({ reason }) => reason);
+    const at = left.findIndex(isFree);
     if (at < 0) {
       // What only waits for the others is not a part of the knot.
       for (let size = -1; size !== open.length; ) {
         size = open.length;
         open = open.filter(({ then }) => open.some(({ first }) => first === then));
       }
-      throw new Tangled([...new Set(open.map(({ first }) => first.slice(FRAME_PREFIX.length)))], open.map(({ reason }) => reason));
+      throw new Tangled([...new Set(open.map(({ first }) => first.slice(FRAME_PREFIX.length)))], open.flatMap(({ reason }) => reason ?? []));
     }
     const [key] = left.splice(at, 1);
     sorted.push(key!);

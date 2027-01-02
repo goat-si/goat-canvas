@@ -47,6 +47,10 @@ describe("the order in which the artboards of one change are stored", () => {
     ["a new layer in a component before the instances get it", withMaster(use("row", "side")), [box("new", "row")], ["hero", "side"]],
     ["a layer leaves the instances before the component", withMaster(use("row", "side")), [del("a")], ["side", "hero"]],
     ["a new look of a component", withMaster(use("row", "side")), [{ op: "update_style", nodeId: "a", styles: { color: "red" } }], ["hero", "side"]],
+    ["a new look of a component whose artboard comes later in the alphabet", apply(sampleDoc(), [box("card", "side"), make("card"), use("card", "hero")]), [{ op: "update_style", nodeId: "card", styles: { color: "red" } }], ["side", "hero"]],
+    ["instances of components that exist, each in the other's artboard", withMaster(box("card", "side"), make("card")), [use("row", "side"), use("card", "hero")], ["hero", "side"]],
+    ["an instance of a component that exists, where a layer of its artboard moves to", withMaster(), [move("title", "side"), use("row", "side")], ["side", "hero"]],
+    ["a component that loses a layer, with its first instance", withMaster(), [del("a"), use("row", "side")], ["hero", "side"]],
     ["a layer that leaves the artboard of a component for one with an instance of it", apply(sampleDoc(), [box("card", "side"), make("card"), use("card", "hero"), box("x", "side")]), [move("x", "hero")], ["hero", "side"]],
     ["a layer that goes the other way", withMaster(use("row", "side")), [move("title", "side")], ["side", "hero"]],
     ["an artboard that changes its place in the page", sampleDoc(), [move("side", "page-1", 0)], ["index"]],
@@ -63,7 +67,7 @@ describe("the order in which the artboards of one change are stored", () => {
     ["layers that change places between two artboards", apply(sampleDoc(), [box("other", "side")]), [move("title", "side"), move("other", "hero")], /one direction first/],
     ["new artboards that link to each other", sampleDoc(), [box("hero2", "page-1", ["h"]), box("side2", "page-1", ["s"]), link("h", "side2"), link("s", "hero2")], /Insert the artboards first/],
     ["artboards that are deleted and link to each other", apply(sampleDoc(), [link("title", "side"), box("s", "side"), link("s", "hero")]), [del("hero"), del("side")], /one artboard with each call/],
-    ["new components that are used in each other's artboard", apply(sampleDoc(), [box("card", "side")]), [make("row"), make("card"), use("row", "side"), use("card", "hero")], /Create the components first/],
+    ["new components that are used in each other's artboard", apply(sampleDoc(), [box("card", "side")]), [make("row"), make("card"), use("row", "side"), use("card", "hero")], /Create or change the components first/],
     ["a component that gets and loses layers", withMaster(use("row", "side")), [box("new", "row"), del("a")], /Add layers to the component first/],
   ])("has none for %s, and says how to split them", (_name, before, ops, advice) => {
     const [frames, text] = adviceFor(before, ops);

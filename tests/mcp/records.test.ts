@@ -42,7 +42,10 @@ const fading = (writes: number): Change => (storage) => {
   return { ...storage, set: (key, value, options) => pass(key, () => storage.set(key, value, options)), delete: (key, options) => pass(key, () => storage.delete(key, options)) };
 };
 
-const MASTER = [{ op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side" }, link("title", "side")];
+const MASTER = [
+  { op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side" }, link("title", "side"),
+  box("card", "side", ["label"]), { op: "create_component", nodeId: "card" },
+];
 const CHANGES: readonly (readonly [string, readonly unknown[], number])[] = [
   ["new layers in two artboards", [box("x"), box("y", "side")], 2],
   ["a layer that moves to another artboard", [move("title", "side")], 2],
@@ -51,6 +54,7 @@ const CHANGES: readonly (readonly [string, readonly unknown[], number])[] = [
   ["a deleted artboard with a link to it and an instance in it", [del("side")], 3],
   ["a deleted component with an instance somewhere else", [del("row")], 2],
   ["an instance in another artboard", [{ op: "instantiate_component", nodeId: "row", parentId: "side" }], 1],
+  ["instances of two components, each in the other's artboard", [{ op: "instantiate_component", nodeId: "row", parentId: "side" }, { op: "instantiate_component", nodeId: "card", parentId: "hero" }], 2],
   ["a component that gets a layer", [box("new", "row")], 2],
   ["a component that loses a layer", [del("a")], 2],
   ["a new artboard, an edit and a deletion", [box("new", "page-1"), text("b", "Agent"), box("x", "side"), del("title")], 4],
@@ -70,7 +74,7 @@ describe("a window that vanishes between two writes", () => {
     agent.sync.stop();
     // Each record is either as it was, or as the agent has made it. Nothing repairs it, and nothing has to.
     const changed = [...cells.cells].filter(([key, { value }]) => before.get(key) !== value).map(([key]) => key);
-    expect(changed.length).toBeLessThanOrEqual(writes);
+    expect(changed).toHaveLength(writes);
     const after = JSON.stringify([...cells.cells]);
     await tick(30_000);
     expect(JSON.stringify([...cells.cells])).toBe(after);
@@ -357,6 +361,17 @@ describe("the IDs of new layers", () => {
 });
 
 describe("one call", () => {
+  it("does not store the instances if the storage refuses their component, because nobody would see the change", async () => {
+    const cells = new MemoryCells();
+    let isFull = false;
+    const a = await openPage(cells, "a", (storage) => ({ ...storage, set: (key, value, options) => (isFull && key === SIDE ? Promise.reject(new Error("quota_exceeded")) : storage.set(key, value, options)) }));
+    await finish(a.byHand([box("card", "side", ["label"]), { op: "create_component", nodeId: "card" }, { op: "instantiate_component", nodeId: "card", parentId: "hero" }]));
+    isFull = true;
+    const before = stored(cells, HERO);
+    expect(await finish(a.patch([text("label", "Agent")]))).toMatchObject({ code: "not_saved" });
+    expect(stored(cells, HERO)).toEqual(before);
+  });
+
   const open = async () => {
     const cells = new MemoryCells();
     return { cells, a: await openPage(cells, "a") };

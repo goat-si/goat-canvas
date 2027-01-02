@@ -112,7 +112,8 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
       ...(conflict ? [`Someone else has changed ${conflict} at the same time, and nothing of your change is in there. Read that again, then patch it`] : []),
       ...(unknown ? [`The storage has not confirmed ${unknown} yet, and it may still be saved. Find out by reading it once more with ${frames.length > 0 ? "read_layers or list_frames" : "comments"}: if your change is there, it was saved. Do not send it again before that`] : []),
       ...(refused ? [`Not saved: ${refused}. ${why}`] : []),
-      ...(placeOnly ? ["The artboards are saved, only their place in the page is not. Do not insert them again. Move them if the place matters"]
+      ...(placeOnly ? [frames.every(([id]) => !after.frames[id]) ? "The artboards are deleted, only the page list still names them. There is nothing left to do"
+        : "The artboards are saved, only their place in the page is not. Do not insert them again. Move them if the place matters"]
         : rest ? [`Not tried: ${rest}. You can send exactly the operations for these again`] : []),
     ];
     if (unknown) return new ToolError("unconfirmed", parts.join(". "), details);
