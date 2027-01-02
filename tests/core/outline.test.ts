@@ -60,7 +60,7 @@ describe("outline", () => {
     } while (cursor);
     expect(seen).toHaveLength(202);
     expect(new Set(seen).size).toBe(202);
-    expect(outline(doc, ["side"], { maxChars: 1000, cursor: "9:gone" }).shown).toBe(0);
+    for (const cursor of ["9:gone", "side", "", "x:side"]) expect(outline(doc, ["side"], { maxChars: 1000, cursor }).shown).toBe(0);
   });
 });
 

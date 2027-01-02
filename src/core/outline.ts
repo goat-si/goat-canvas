@@ -91,7 +91,8 @@ export function outline(doc: CanvasDoc, roots: readonly string[], options: Outli
   const fits = (rows: readonly Row[]) => weigh(JSON.stringify(write(rows))) <= maxChars;
   const total = roots.reduce((sum, id) => sum + 1 + count(id), 0);
 
-  const [given, from] = options.cursor?.split(":") ?? [];
+  const [, given, from] = /^(\d{1,3}):(\S+)$/.exec(options.cursor ?? "") ?? [];
+  if (options.cursor !== undefined && given === undefined) return { text: "", shown: 0, total };
   let depth = given === undefined ? options.depth : Number(given);
   if (depth === undefined) {
     const open = new Set<string>();

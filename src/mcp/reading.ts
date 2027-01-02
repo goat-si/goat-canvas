@@ -22,7 +22,7 @@ export function readOutline(doc: CanvasDoc, head: Answer, roots: readonly string
   // The hint and the names of the fields take their part of the answer too.
   const room = Math.max(200, maxChars - sizeOf(head) - 260);
   const { text, shown, total, nextCursor } = outline(doc, roots, { ...options, maxChars: room });
-  if (args.cursor && shown === 0) throw new ToolError("not_found", "The cursor is out of date. Read again without it", { cursor: args.cursor });
+  if (args.cursor !== undefined && shown === 0) throw new ToolError("not_found", "The cursor is out of date. Read again without it", { cursor: args.cursor });
   const hint = nextCursor ? "More lines follow: pass nextCursor as cursor" : "+N means N layers inside that are not shown. Read one of them by its ID, or find a layer by name or text";
   return { ...head, format: "outline", outline: text, shown, total, ...(shown < total ? { truncated: true, ...(nextCursor ? { nextCursor } : {}), hint } : {}) };
 }
