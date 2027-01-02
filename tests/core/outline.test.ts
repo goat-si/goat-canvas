@@ -133,6 +133,8 @@ describe("pictures", () => {
       const { width, height, tiles, scale } = planPicture(boxes, { scale: 1 });
       expect(width).toBeLessThanOrEqual(1440);
       expect(height).toBeLessThanOrEqual(2000);
+      expect(width * height).toBeLessThanOrEqual(1_300_000);
+      expect(planPicture(boxes, { scale: 1, maxWidth: 1900 }).scale).toBeGreaterThanOrEqual(scale);
       tiles.forEach((tile, i) => {
         expect(tile.x + tile.width).toBeLessThanOrEqual(width);
         expect(tile.y + tile.height).toBeLessThanOrEqual(height);

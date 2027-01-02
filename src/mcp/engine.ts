@@ -1131,7 +1131,8 @@ export function createEngine(host: McpHost): McpEngine {
       }
       const input = args === undefined ? {} : args;
       check(tool.inputSchema, input, bare);
-      const work = async () => handlers[bare]!(host, input as Args);
+      // A host that works on a draft hands its own one over.
+      const work = async (on: McpHost = host) => handlers[bare]!(on, input as Args);
       const writes = !tool.readOnly && (bare !== "comments" || ((input as Args).action ?? "list") !== "list");
       return host.exclusive ? host.exclusive(writes, work) : work();
     },
