@@ -550,7 +550,7 @@
               "type": "integer",
               "minimum": 64,
               "maximum": 2000,
-              "description": "Only makes it smaller. 720 is enough for a layout"
+              "description": "Largest width. 720 is enough for a layout"
             },
             "region": {
               "type": "object",

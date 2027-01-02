@@ -46,13 +46,15 @@ export function readBrief(doc: CanvasDoc, head: Answer, id: string, maxChars: nu
 const number = (value: number) => Math.round(value * 100) / 100;
 
 /** What the pages of a document may take of an answer that is about something else. */
-const PAGES_CHARS = 1200;
+const PAGES_CHARS = 1500;
 export function listPages(doc: CanvasDoc, openPageId: string, full = false): Answer {
   const pages = doc.pages.map(({ id, name, frameIds }) => ({ id, name, frames: frameIds.length, open: id === openPageId }));
   // The open page first, so that it is there whatever the number of pages.
   const order = [...pages.filter((page) => page.open), ...pages.filter((page) => !page.open)];
+  // A list that is not whole never stands under `pages`, as with the artboards.
   return full || sizeOf(pages) <= PAGES_CHARS ? { pages } : asManyAsFit(order, (shown) => ({
     pageLines: shown.map((page) => `${page.id} (${page.frames})${page.open ? " open" : ""} ${clip(page.name, 40)}`).join("\n"), pagesTotal: pages.length,
+    truncated: true, hint: "pageLines is ID, number of artboards and name. list_frames with full: true gives pages as a list",
   }), PAGES_CHARS);
 }
 
@@ -78,6 +80,7 @@ export function listFrames(doc: CanvasDoc, head: Answer, ids: readonly string[],
   if (start < 0) throw new ToolError("not_found", "The cursor is out of date. List the artboards again without it", { cursor });
   const rest = ids.slice(start);
   if (full) return { ...head, frames: rest.map(describe) };
+  const hints = (own: string) => [own, head.hint].filter(Boolean).join(". ");
   const short = (id: string): Answer => {
     const { x, y, width, height, rev } = doc.frames[id]!;
     return { id, name: clip(doc.nodes[id]!.name, 60), ...(manyPages ? { pageId: doc.frames[id]!.pageId } : {}), x: number(x), y: number(y), width, height, rev };
@@ -87,12 +90,12 @@ export function listFrames(doc: CanvasDoc, head: Answer, ids: readonly string[],
   // A list that is not whole never stands under `frames`, so that code which goes through it fails instead of missing some.
   const whole = cursor !== undefined ? [] : [
     () => ({ ...head, frames: rest.map(describe) }),
-    () => ({ ...head, frames: rest.map(short), total, truncated: true, hint: "Short rows, without the number of layers, hidden and locked. full: true gives everything" }),
+    () => ({ ...head, frames: rest.map(short), total, truncated: true, hint: hints("Short rows, without the number of layers, hidden and locked. full: true gives everything") }),
   ];
   return firstThatFits([...whole,
     () => asManyAsFit(rest, (shown) => ({
       ...head, lines: shown.map(line).join("\n"), total,
-      ...(shown.length < rest.length ? { truncated: true, nextCursor: rest[shown.length], hint: "More artboards follow: pass nextCursor as cursor, or full: true for all of them as frames" } : { hint: "full: true gives them as frames" }),
+      ...(shown.length < rest.length ? { truncated: true, nextCursor: rest[shown.length], hint: hints("More artboards follow: pass nextCursor as cursor, or full: true for all of them as frames") } : { hint: hints("full: true gives them as frames") }),
     })),
   ]);
 }

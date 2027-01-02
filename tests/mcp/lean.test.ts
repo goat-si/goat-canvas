@@ -85,7 +85,7 @@ describe("short answers", () => {
 
   it("keeps the selection and the list of pages short, and gives all of them if asked", async () => {
     let selection: string[] = [];
-    const { call, host, screens: [id] } = await inbox({ getSelection: () => selection });
+    const { call, fail, host, screens: [id] } = await inbox({ getSelection: () => selection });
     selection = [id!];
     const one = await call("read_selection");
     expect(one.selection).toEqual([expect.objectContaining({ id, kind: "frame", name: "Inbox" })]);
@@ -105,7 +105,11 @@ describe("short answers", () => {
     const listed = await call("list_frames");
     expect(weight(listed)).toBeLessThanOrEqual(4000);
     expect(listed).not.toHaveProperty("pages");
-    expect(listed).toMatchObject({ pagesTotal: 91, pageLines: expect.stringMatching(/^page-1 \(6\) open /) });
+    expect(listed).toMatchObject({ pagesTotal: 91, pageLines: expect.stringMatching(/^page-1 \(6\) open /), truncated: true, hint: expect.stringContaining("gives pages as a list") });
+    expect(await call("patch_pages", { ops: [{ op: "rename", pageId: "page-1", name: "First" }] })).toMatchObject({ pagesTotal: 91, truncated: true, hint: expect.stringContaining("list_frames") });
+    // An artboard can have the sign of a name that stands for a layer of the batch.
+    await call("patch_layers", { ops: [{ op: "rename", nodeId: id, name: "@home" }] });
+    expect(await fail("patch_layers", { ops: [{ op: "delete", find: { tag: "span", in: "@home", nth: 1 } }] })).toMatchObject({ code: "invalid_args", details: { path: "patch_layers.expectedRev" } });
     expect((await call("list_frames", { full: true })).pages).toHaveLength(91);
   });
 

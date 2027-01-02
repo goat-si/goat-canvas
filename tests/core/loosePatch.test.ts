@@ -481,7 +481,9 @@ describe("what a third review found", () => {
     expect(apply(twins, [{ op: "update", find: { name: "Side", in: "page-1" }, styles: { color: "#ff0000" } }]).found![0]!.ids).toEqual(["side"]);
     const { doc, created: [copy] } = apply(twins, [{ op: "duplicate", nodeId: "inbox", as: "b", name: "Copy" }, { op: "delete", find: { name: "Inbox", in: "@b" } }]);
     expect([doc.nodes[copy!]!.name, doc.nodes[copy!]!.children.length, doc.nodes.inbox!.children.length]).toEqual(["Copy", 1, 2]);
-    expect(refusal(twins, [{ op: "insert", parentId: "side", node: { use: "box", set: [{ find: "Box", hidden: true }] } }]).code).toBe("not_found");
+    // A change inside a copy means the copy itself only if nothing in it fits.
+    const { doc: titled, created: [holder] } = apply(twins, [{ op: "insert", parentId: "side", node: { html: '<div><use-layer id="label"><set name="Inbox">New</set></use-layer></div>' } }]);
+    expect([titled.nodes[titled.nodes[holder!]!.children[0]!]!.text, titled.nodes.label!.text]).toEqual(["New", "Inbox"]);
     expect(apply(twins, [{ op: "insert", parentId: "side", node: { use: "box", set: [{ find: "box", styles: { gap: 2 } }, { find: "inner", styles: { gap: 3 } }] } }]).doc.nodes.box!.styles).toEqual({});
   });
 
@@ -583,6 +585,57 @@ describe("what a third review found", () => {
     for (const node of [{ use: null }, { use: 5 }, { use: { name: 5 } }, { use: { text: "First", in: 5 } }, { use: "row", set: 5 }, { use: "row", set: [null] }, { use: "row", set: [{ find: null }] }, { use: "row", set: [{ find: "a", text: 5 }] }, { use: "row", styles: "color:red" }, { use: "row", name: {} }]) {
       expect(refusal(sampleDoc(), [{ op: "insert", parentId: "side", node: node as never }]).code, JSON.stringify(node)).toBe("invalid_op");
     }
+  });
+});
+
+describe("what the same reviewer found in the fixes", () => {
+  it("refuses to change every match if one of them is only the ID", () => {
+    const doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { id: "save", tag: "form", name: "Payment form" } }, { op: "insert", parentId: "side", node: { tag: "button", text: "save" } }]).doc;
+    expect(refusal(doc, [{ op: "delete", find: "save", all: true }])).toMatchObject({ code: "ambiguous", details: { total: 2 } });
+    expect(Object.keys(apply(doc, [{ op: "delete", find: { text: "save" }, all: true }]).doc.nodes)).toContain("save");
+  });
+
+  it("lets a layer take the place of the box around it, with all it has", () => {
+    const base = apply(sampleDoc(), [
+      { op: "insert", parentId: "row", node: { id: "box", tag: "div", name: "Box", children: [{ id: "in", tag: "p", name: "In", text: "First" }, { id: "gone", tag: "p", text: "Gone" }] } }, { op: "toggle", nodeId: "in", hidden: true }, { op: "set_link", nodeId: "box", linkToArtboardId: "side" },
+      { op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side", as: "i" }, { op: "update_text", nodeId: "@i/in", text: "Mine" },
+    ]).doc;
+    for (const html of ['<use-layer id="in"/>', '<p canvas-id="in" data-name="In">First</p>']) {
+      const { doc, notes, created } = apply(base, [{ op: "replace", nodeId: "box", node: { html }, as: "x" }, { op: "rename", nodeId: "@x", name: "Kept" }]);
+      expect([notes, created]).toEqual([undefined, []]);
+      expect(doc.nodes.row!.children).toEqual(["a", "b", "in"]);
+      // The place keeps its link, and the layer its own state.
+      expect(doc.nodes.in).toMatchObject({ name: "Kept", hidden: true, linkToArtboardId: "side", parentId: "row" });
+      expect(doc.nodes.gone).toBeUndefined();
+      expect(subtreeIds(doc.nodes, doc.nodes.side!.children[0]!).map((id) => doc.nodes[id]!.text).filter(Boolean)).toEqual(["First", "Second", "Mine"]);
+    }
+    const same = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { id: "out", tag: "div", name: "Out", children: [{ id: "core", tag: "div", name: "Core", children: [{ id: "word", tag: "p", text: "Word" }] }] } }]).doc;
+    const { doc } = apply(same, [{ op: "replace", nodeId: "out", node: { html: '<div canvas-id="core" data-name="Core"><p>Word</p></div>' } }]);
+    expect([doc.nodes.side!.children, doc.nodes.core!.children, doc.nodes.out]).toEqual([["core"], ["word"], undefined]);
+  });
+
+  it("puts a box around a component and around an instance", () => {
+    const base = apply(sampleDoc(), [{ op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side" }]).doc;
+    const instance = base.nodes.side!.children[0]!;
+    for (const nodeId of ["row", instance]) {
+      const { doc, notes, created: [box] } = apply(base, [{ op: "replace", nodeId, node: { html: `<div data-name="Wrap"><use-layer id="${nodeId}"/></div>` } }, { op: "update_text", nodeId: "a", text: "New" }]);
+      expect(notes).toBeUndefined();
+      expect(doc.nodes[nodeId]).toMatchObject({ parentId: box, ...(nodeId === "row" ? { component: true } : { instanceOf: "row" }) });
+      expect(doc.nodes[doc.nodes[instance]!.children[0]!]!.text).toBe("New");
+    }
+    expect(refusal(base, [{ op: "replace", nodeId: instance, node: { html: "<div></div>" } }]).message).toContain("an instance looks like its component");
+    expect(refusal(base, [{ op: "replace", nodeId: base.nodes[instance]!.children[0]!, node: { html: "<div></div>" } }]).message).toContain("detach the instance");
+  });
+
+  it("deletes and copies many layers of a large document without bringing its components up to date each time", () => {
+    const rows = (id: string) => ({ id, tag: "div", children: Array.from({ length: 1000 }, (_, i) => ({ tag: "p", text: i < 400 ? id : `Text ${i}` })) });
+    let doc = apply(sampleDoc(), [{ op: "create_component", nodeId: "row" }, ...Array.from({ length: 60 }, (): LoosePatchOp => ({ op: "instantiate_component", nodeId: "row", parentId: "side" }))]).doc;
+    for (let i = 0; i < 8; i += 1) doc = apply(doc, [{ op: "insert", parentId: "page-1", node: rows(`x${i}`) }]).doc;
+    const start = performance.now();
+    expect(Object.keys(doc.nodes).length - Object.keys(apply(doc, [{ op: "delete", find: { text: "x1" }, all: true }, { op: "delete", find: { text: "x2" }, all: true }]).doc.nodes).length).toBe(800);
+    expect(apply(doc, [{ op: "duplicate", find: { text: "x3" }, all: true }]).created).toHaveLength(400);
+    // It took more than ten seconds.
+    expect(performance.now() - start).toBeLessThan(3000);
   });
 });
 
