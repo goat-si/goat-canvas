@@ -592,6 +592,8 @@ describe("what the same reviewer found in the fixes", () => {
   it("refuses to change every match if one of them is only the ID", () => {
     const doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { id: "save", tag: "form", name: "Payment form" } }, { op: "insert", parentId: "side", node: { tag: "button", text: "save" } }]).doc;
     expect(refusal(doc, [{ op: "delete", find: "save", all: true }])).toMatchObject({ code: "ambiguous", details: { total: 2 } });
+    const { message } = refusal(doc, [{ op: "delete", find: "save" }]);
+    expect([message.includes("Use nodeId"), message.includes("all: true")]).toEqual([true, false]);
     expect(Object.keys(apply(doc, [{ op: "delete", find: { text: "save" }, all: true }]).doc.nodes)).toContain("save");
   });
 
@@ -612,6 +614,16 @@ describe("what the same reviewer found in the fixes", () => {
     const same = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { id: "out", tag: "div", name: "Out", children: [{ id: "core", tag: "div", name: "Core", children: [{ id: "word", tag: "p", text: "Word" }] }] } }]).doc;
     const { doc } = apply(same, [{ op: "replace", nodeId: "out", node: { html: '<div canvas-id="core" data-name="Core"><p>Word</p></div>' } }]);
     expect([doc.nodes.side!.children, doc.nodes.core!.children, doc.nodes.out]).toEqual([["core"], ["word"], undefined]);
+    // Under another tag it is a new layer, or what the box was. Its state goes along.
+    for (const [html, id] of [['<div canvas-id="in">First</div>', "box"], ['<section canvas-id="in">First</section>', undefined]] as const) {
+      const other = apply(base, [{ op: "replace", nodeId: "box", node: { html }, as: "x" }, { op: "rename", nodeId: "@x", name: "Kept" }]).doc;
+      const last = other.nodes.row!.children.at(-1)!;
+      expect(other.nodes[last]).toMatchObject({ name: "Kept", hidden: true, linkToArtboardId: "side" });
+      if (id) expect(last).toBe(id);
+    }
+    const both = apply(base, [{ op: "set_link", nodeId: "in", linkToArtboardId: "hero" }]).doc;
+    const taken = apply(both, [{ op: "replace", nodeId: "box", node: { html: '<use-layer id="in"/>' } }]);
+    expect([taken.doc.nodes.in!.linkToArtboardId, taken.notes]).toEqual(["hero", ['"In" (in) keeps its own link. The one of "Box" (box) is gone']]);
   });
 
   it("puts a box around a component and around an instance", () => {

@@ -14,7 +14,7 @@ export interface PictureRequest {
   /** Artboards or layers. More than one make a sheet with a label above each. */
   readonly ids: readonly string[];
   readonly scale: number;
-  /** The widest the picture may be. It only ever makes it smaller. */
+  /** The widest the picture may be. A sheet without one stays small, and with one grows up to it. */
   readonly maxWidth?: number;
   /** The part of the artboard or layer to draw, in its own pixels from its top left corner. */
   readonly region?: Box;

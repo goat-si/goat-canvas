@@ -197,6 +197,7 @@ function search(context: Context, given: string | LayerQuery, { inside, all = fa
 
   let matches: readonly LayerNode[];
   let looked: readonly [CanvasDoc, readonly LayerNode[]];
+  let isIdToo = false;
   const isThere = (id: string) => isId(id) && draft.nodes[id] !== undefined && (inside === undefined || inside.some((node) => node.id === id));
   if (typeof query !== "string" && query.id !== undefined) {
     if (!isThere(query.id)) fail(context, "not_found", `no layer ${query.id}${inside ? " in the copy" : ""}`);
@@ -217,6 +218,7 @@ function search(context: Context, given: string | LayerQuery, { inside, all = fa
     // A word can be the ID of one layer and the name of another. Both are meant as far as anybody can tell.
     if (typeof query === "string" && isThere(query) && !matches.some((match) => match.id === query)) {
       matches = [draft.nodes[query]!, ...matches];
+      isIdToo = true;
       if (all && matches.length > 1) fail(context, "ambiguous", `${describe(given)} is the ID of one layer and the name or text of others. Use nodeId for the one, or find {"name": ...} or {"text": ...} for the others`, { matches: matchList(now, matches), total: matches.length });
     }
   }
@@ -250,7 +252,7 @@ function search(context: Context, given: string | LayerQuery, { inside, all = fa
   }
   // One that is gone counts too. Otherwise a new layer of the same name would be taken for it.
   if (matches.length > 1) {
-    fail(context, "ambiguous", `find ${describe(given)} has ${total} matches. Use an ID, add in, tag or nth, or set all: true`, { matches: matchList(now, there), total });
+    fail(context, "ambiguous", `find ${describe(given)} has ${total} matches. ${isIdToo ? "It is the ID of one of them. Use nodeId for that one, or find by name or text" : "Use an ID, add in, tag or nth, or set all: true"}`, { matches: matchList(now, there), total });
   }
   return there;
 }
@@ -680,9 +682,11 @@ function replaceLayer(context: Context, op: LoosePatchOp): void {
     const lost = masters.filter((id) => !draft.nodes[id]);
     if (lost.length > 0) fail(context, "invalid_target", "this would remove a component. Keep it with <use-layer id=\"...\"/>, or delete it by itself", { components: lost.slice(0, 10) });
   };
-  const isInner = layer.keep !== undefined && replacing.inside.has(layer.keep);
+  const inner = layer.keep !== undefined && replacing.inside.has(layer.keep) ? draft.nodes[layer.keep]! : undefined;
+  const isInner = inner !== undefined && inner.tag === layer.tag && isOwn(inner);
   if (!layer.use && layer.id === undefined && layer.tag === node.tag && !isWrapped && !isInner) {
     replace(context, node.id, layer);
+    follow(context, layer, node.id);
     finish();
     return;
   }
@@ -701,7 +705,10 @@ function replaceLayer(context: Context, op: LoosePatchOp): void {
   else if (!layer.use) replace(context, kept, layer, false);
   setChildren(draft, parent.id, parent.children.map((child, i) => (i === at ? id : child)));
   // The place keeps its state and its link, whatever stands in it, unless the layer is still there. In an instance they are changes of its own.
-  if (!replacing.taken.has(node.id)) context.edits.push({ root: id, set: [], own: kept === undefined ? stateOf(node) : { ...stateOf(node), ...stateOf(draft.nodes[kept]!) } });
+  const own = draft.nodes[kept ?? ""];
+  if (!replacing.taken.has(node.id)) context.edits.push({ root: id, set: [], own: { ...stateOf(node), ...(own ? stateOf(own) : {}) } });
+  if (own?.linkToArtboardId && node.linkToArtboardId && own.linkToArtboardId !== node.linkToArtboardId) context.notes.push(`"${own.name}" (${own.id}) keeps its own link. The one of "${node.name}" (${node.id}) is gone`);
+  follow(context, layer, id);
   context.leftover.push(node.id);
   finish();
   context.replaced = id;

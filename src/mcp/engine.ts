@@ -377,6 +377,8 @@ const SHORT_COPY = 30;
 /** Of more operations with `find` than this, an answer shows the first ones. */
 const MANY = 20;
 
+const MAKES: ReadonlySet<unknown> = new Set(["insert", "replace", "duplicate", "instantiate_component"]);
+
 /** What the next edit needs to know about the layers that `find` and `duplicate` have led to. */
 function receipts(before: CanvasDoc, ops: readonly LoosePatchOp[], { doc, found = [], copies = [], notes = [] }: PatchResult) {
   const shown = (op: number, ids: readonly string[], similar: number | undefined) => {
@@ -595,6 +597,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     return foundLayers(doc, found, needle, limit);
   },
   patch_layers(host, { ops, expectedRev, label }) {
+    // The caller knows what is in a layer that the batch itself makes.
     const made = new Set<unknown>();
     (ops as readonly LoosePatchOp[]).forEach((op, opIndex) => {
       // Somebody can put a row on top of a list. Counting is only safe in a list that is as the caller has read it.
@@ -602,7 +605,8 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       if (nth !== undefined && (expectedRev === undefined || expectedRev === null) && !(where?.startsWith("@") && made.has(where.slice(1).split("/", 1)[0]))) {
         throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}]: find.nth needs expectedRev, so that it counts the layers you have read`, { path: "patch_layers.expectedRev", opIndex });
       }
-      made.add(op.as);
+      if (MAKES.has(op.op)) made.add(op.as);
+      else made.delete(op.as);
     });
     return patch(host, ops, expectedRev, label ? String(label).slice(0, 120) : "Agent edit", true);
   },
