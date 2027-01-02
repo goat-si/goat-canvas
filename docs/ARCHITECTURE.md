@@ -230,7 +230,8 @@ stored record by record (`DocSync.transact`, `src/storage/agentWrite.ts`, `src/a
    those records. If the person has gone on editing, the operations run once more on what they see, so their unsaved edits stay.
 
 The caller hears after 10 seconds at the latest, because GOAT gives an app tool 15. After the answer the call writes nothing more.
-The calls of one window run one after another. They do not hold up the person's saves.
+The calls of one window run one after another. They do not hold up the person's saves, except in an artboard that the call is just
+writing. There the save waits until the call has ended, for at most 10 seconds.
 On a host without revisions nothing would stop the two from overlapping. There the person's save waits for the call.
 
 | Outcome of an artboard | Meaning |

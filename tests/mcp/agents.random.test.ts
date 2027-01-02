@@ -193,8 +193,14 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
         // An agent that puts a layer somewhere on purpose ends the order that was stored there. An order that came later is not its to end.
         const moved = new Set(ops.flatMap((op) => (op.op === "move" ? [op.nodeId] : [])));
         const mine = log.slice(since).filter(({ by }) => by === name);
+        /** A call that is not stored as a whole ends only what its own writes have taken away, or what they have stored differently. */
+        const isTaken = (fact: Fact) => answer.ok || mine.some(({ was, value }) => {
+          const now = value ? viewOfCopy(value) : null;
+          return now && fact.holds(now) ? false : Boolean((was && fact.holds(viewOfCopy(was))) || now?.nodes[fact.id]);
+        });
         const isEnded = (fact: Fact) => fact.pair?.some((id) => moved.has(id)) && mine.some(({ was, value }) => Boolean(was && value) && fact.holds(viewOfCopy(was!)) && !fact.holds(viewOfCopy(value!)));
-        facts = stillOpen(facts, before, after, known).filter((fact) => !isEnded(fact));
+        const open = new Set(stillOpen(facts, before, after, known));
+        facts = facts.filter((fact) => (open.has(fact) || !isTaken(fact)) && !isEnded(fact));
         settleWords(seen, (word, layer) => after.nodes[layer]?.text === word);
       }));
     }
