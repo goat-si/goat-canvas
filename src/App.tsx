@@ -14,7 +14,7 @@ import { SelectionBar } from "./components/SelectionBar.tsx";
 import { Shortcuts } from "./components/Shortcuts.tsx";
 import { TemplateGallery } from "./components/TemplateGallery.tsx";
 import { ToolRail } from "./components/ToolRail.tsx";
-import { useToolRail } from "./components/toolRail.ts";
+import { useToolRail } from "./components/railLayout.ts";
 import { TopBar } from "./components/TopBar.tsx";
 import { CanvasView } from "./interaction/canvasView.ts";
 import { listenToKeyboard } from "./interaction/keyboard.ts";

@@ -5,7 +5,7 @@ import { useApp, useEditor } from "../state/useEditor.ts";
 import { ComponentMenu } from "./ComponentMenu.tsx";
 import { IconButton, type TipSide } from "./controls.tsx";
 import type { IconName } from "./icons.tsx";
-import { useToolRail } from "./toolRail.ts";
+import { useToolRail } from "./railLayout.ts";
 
 const TOOLS: readonly (readonly [Tool, IconName, string, string])[] = [
   ["select", "select", "Select", "V"], ["hand", "hand", "Move around", "H"], ["frame", "frame", "Artboard", "F"],

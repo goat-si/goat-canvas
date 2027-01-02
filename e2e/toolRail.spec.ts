@@ -49,7 +49,7 @@ test("every control of the top bar works from the rail", async ({ page }) => {
   await page.getByRole("menuitem", { name: "200%" }).click();
   await expect(page.getByTestId("zoom")).toHaveText("200%");
   await page.getByTestId("open-palette").click();
-  await expect(page.getByRole("combobox")).toBeFocused();
+  await expect(page.getByRole("combobox", { name: /^Search/ })).toBeFocused();
   await page.keyboard.press("Escape");
   await rail(page).getByRole("button", { name: "Present", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Present preview" })).toBeVisible();

@@ -4,7 +4,7 @@ import { useT } from "../app/locale.ts";
 import { IconButton, NameField } from "../components/controls.tsx";
 import { Icon, type IconName } from "../components/icons.tsx";
 import { SheetGrip } from "../components/SheetGrip.tsx";
-import { useToolRail } from "../components/toolRail.ts";
+import { useToolRail } from "../components/railLayout.ts";
 import { DocName, SaveStatus } from "../components/TopBar.tsx";
 import { ancestorsOf, isLocked, topMost } from "../core/tree.ts";
 import type { CanvasDoc, LayerNode } from "../core/types.ts";

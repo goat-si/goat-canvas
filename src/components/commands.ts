@@ -7,7 +7,7 @@ import { rank } from "./fuzzy.ts";
 import type { IconName } from "./icons.tsx";
 import { addArtboard, insertLayer } from "./insert.ts";
 import { mod, shiftMod } from "./keys.ts";
-import { chooseToolRail, railFits } from "./toolRail.ts";
+import { chooseToolRail, railFits } from "./railLayout.ts";
 
 export interface Command {
   readonly id: string;

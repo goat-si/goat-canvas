@@ -9,7 +9,7 @@ import { chooseTheme } from "./commands.ts";
 import { IconButton, type TipSide } from "./controls.tsx";
 import { Icon } from "./icons.tsx";
 import { mod, shiftMod } from "./keys.ts";
-import { chooseToolRail, useRailFits } from "./toolRail.ts";
+import { chooseToolRail, useRailFits } from "./railLayout.ts";
 import { useMedia } from "./useMedia.ts";
 
 const WHEEL: readonly (readonly [WheelMode, string])[] = [

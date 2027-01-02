@@ -28,6 +28,7 @@ const KO = new Map<string, string>([
   ["Boxes and text need an artboard. Press F to draw one.", "상자와 텍스트에는 아트보드가 필요합니다. F 키로 아트보드를 그리세요."],
   ["The picture could not be made", "이미지를 만들 수 없습니다"],
   ["The SVG could not be made", "SVG를 만들 수 없습니다"],
+  ["Some parts were not in the copied data", "복사한 데이터에 없는 항목이 있습니다"],
   ["Paste needs an artboard", "붙여넣을 아트보드가 필요합니다"],
   ["Press F and draw one, then paste again.", "F 키로 아트보드를 그린 후 다시 붙여넣으세요."],
   ["GOAT did not take the layer", "GOAT에 레이어를 보내지 못했습니다"],
