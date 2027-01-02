@@ -194,11 +194,17 @@ export class Editor {
     }
   }
 
-  /** Notes an agent's change that is stored and shown now as one undo step. It was made after the first `at` steps of the history. */
-  land(step: HistoryEntry, at: number, ids: readonly string[]): void {
-    const { past } = this.state.history;
-    const { past: noted } = record({ past: past.slice(0, at), future: [] }, step);
-    this.set({ history: { past: [...noted, ...past.slice(at)], future: [] } });
+  /**
+   * Notes an agent's change that is stored and shown now as one undo step. It was made after the first `at` steps of the history. `earlier`
+   * is the step of a part of the same change, which this one replaces.
+   */
+  land(step: HistoryEntry, at: number, ids: readonly string[], earlier: HistoryEntry | null = null): void {
+    const { past, future } = this.state.history;
+    if (earlier && past.includes(earlier)) this.set({ history: { past: past.map((item) => (item === earlier ? step : item)), future } });
+    else {
+      const { past: noted } = record({ past: past.slice(0, at), future: [] }, step);
+      this.set({ history: { past: [...noted, ...past.slice(at)], future: [] } });
+    }
     if (ids.length === 0) return;
     this.onPulse(ids);
     this.set({ outside: { source: "agent", ids } });

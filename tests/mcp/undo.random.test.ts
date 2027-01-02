@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryCells } from "../../src/storage/memory.ts";
-import { copiesIn, finish, layersIn, openPage } from "../page.ts";
+import type { CanvasStorage } from "../../src/storage/types.ts";
+import { copiesIn, finish, layersIn, openPage, shownIn, slow } from "../page.ts";
 import { generator } from "../storage/unreliable.ts";
 
 beforeEach(() => void vi.useFakeTimers());
@@ -66,4 +67,89 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("undo leads through 
     if (shown() !== seen.at(-1)) seen.push(shown());
   }
   expect(seen.slice(0, chain.length), log.join(", ")).toEqual([...chain].reverse());
+});
+
+/**
+ * The storage loses replies and takes up to 14 seconds for one, so an agent is often answered while its window still looks something up. The
+ * person can undo from the moment in which they see the change.
+ */
+it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("undo takes back what an agent has just done and nothing of the person (seed %i)", async (seed) => {
+  const random = generator(seed * 15_485_863);
+  const cells = new MemoryCells();
+  let isRough = false;
+  const faulty = (storage: CanvasStorage): CanvasStorage => {
+    const near = slow(5, 120, () => random(1000) / 1000)(storage);
+    const fault = async (share: number) => {
+      if (isRough && random(5) === 0) await new Promise((resolve) => setTimeout(resolve, random(14_000)));
+      if (isRough && random(share) === 0) throw new Error("storage_timeout");
+    };
+    return {
+      ...near,
+      set: async (key, value, options) => near.set(key, value, options).then(async (result) => (await fault(3), result)),
+      getWithRev: async (key) => (await fault(4), near.getWithRev(key)),
+    };
+  };
+  const page = await openPage(cells, "one", faulty);
+  const other = await openPage(cells, "two");
+  const { editor } = page;
+  const part = ({ text: words, styles }: any) => [words, styles.color];
+  const look = () => ["title", "side", "b"].map((id) => part(shownIn(page).get(id)));
+  const log: string[] = [];
+  const story = () => log.join("; ");
+  const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  expect((await finish(other.call("patch_tokens", { ops: [{ op: "upsert", name: "color-one", value: "#111111" }, { op: "upsert", name: "color-two", value: "#222222" }] }))).ok).toBe(true);
+  await tick(2000);
+  for (let round = 0; round < 6; round += 1) {
+    editor.edit([{ op: "update_text", nodeId: "b", text: "person " + round }], "Person");
+    await finish(page.sync.flush());
+    const before = look();
+    const isText = random(3) === 0;
+    // In one artboard or in two, and the second one can come to the screen later.
+    const places = random(2) === 0 ? [0] : [0, 1];
+    const wanted = places.map((i) => (isText ? "agent " + round : before[i]![1] === "$color-one" ? "$color-two" : "$color-one"));
+    const ops = places.map((i) => ({ nodeId: ["title", "side"][i]!, ...(isText ? { op: "update_text", text: wanted[i]! } : { op: "update_style", styles: { color: wanted[i]! } }) }));
+    isRough = true;
+    const call = finish(page.patch(ops));
+    const shown = () => places.filter((i) => look()[i]!.includes(wanted[i]!)).length;
+    // Right after the answer, or already when the change is on screen.
+    const isEarly = random(3) === 0;
+    let answer: string | undefined;
+    void call.then(({ ok, code }) => void (answer = ok ? "ok" : code));
+    for (let passed = 0; passed < 60_000 && !(answer || (isEarly && shown() > 0)); passed += 20) await tick(20);
+    log.push([round + ":", wanted.join(" and "), answer ?? "no answer yet", "shown " + shown()].join(" "));
+    const undoAndRedo = async () => {
+      const after = look();
+      editor.undo();
+      expect(look(), story()).toEqual(before);
+      // What is still looked up takes neither the step nor the way forward.
+      if (random(2) === 0) await tick(random(20_000));
+      expect(look(), story()).toEqual(before);
+      if (random(2) === 0) return;
+      editor.redo();
+      expect(look(), story()).toEqual(after);
+    };
+    let isUndone = shown() === places.length;
+    if (isUndone) await undoAndRedo();
+    else if (shown() > 0 && random(2) === 0) {
+      isUndone = true;
+      log.push("undone in part");
+      editor.undo();
+      expect(look()[2], story()).toEqual(before[2]);
+    }
+    await call;
+    isRough = false;
+    await tick(40_000);
+    await finish(page.sync.flush());
+    // All of it is one step, also when it came bit by bit.
+    if (!isUndone && shown() === places.length) {
+      log.push("undone later");
+      await undoAndRedo();
+      await finish(page.sync.flush());
+    }
+    await tick(3000);
+    expect(layersIn(cells).get("b").text, story()).toBe("person " + round);
+    expect(editor.state.status.state, story()).toBe("saved");
+    expect(copiesIn(cells), story()).toEqual([]);
+    expect([layersIn(cells).get("title"), layersIn(cells, "side").get("side"), layersIn(cells).get("b")].map(part), story()).toEqual(look());
+  }
 });

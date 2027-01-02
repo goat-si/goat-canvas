@@ -628,4 +628,176 @@ describe("tokens and pages", () => {
     expect(await finish(page.patch([useOld]))).toMatchObject({ ok: false, code: "conflict" });
     expect(layersIn(cells).get("title").styles.color).toBe("$color-alias");
   });
+
+  it("can be undone as soon as the answer is there, also while the last look at the storage takes long", async () => {
+    const cells = new MemoryCells();
+    let isArmed = false;
+    let silent = "";
+    let isSlow = false;
+    const page = await openPage(cells, "one", (storage) => ({ ...storage, onChange: () => () => {}, set: async (key, value, options) => {
+      const result = await storage.set(key, value, options);
+      if (!isArmed || key !== hero) return result;
+      isArmed = false;
+      silent = hero;
+      throw new Error("storage_timeout");
+    }, getWithRev: async (key) => {
+      if (key === silent) {
+        silent = "";
+        isSlow = true;
+        throw new Error("storage_timeout");
+      }
+      if (isSlow && key === INDEX) {
+        isSlow = false;
+        await new Promise((resolve) => setTimeout(resolve, 14_000));
+      }
+      return storage.getWithRev(key);
+    } }));
+    await change(page, "patch_tokens", [upsert]);
+    page.editor.edit([{ op: "update_text", nodeId: "b", text: "Words of a person" }], "Person");
+    await finish(page.sync.flush());
+    isArmed = true;
+    expect(await finish(page.patch([useOld]))).toMatchObject({ ok: true });
+    page.editor.undo();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await finish(page.sync.flush());
+    expect(layersIn(cells).get("b").text).toBe("Words of a person");
+    expect(layersIn(cells).get("title").styles.color).toBeUndefined();
+    page.editor.redo();
+    await finish(page.sync.flush());
+    expect(layersIn(cells).get("title").styles.color).toBe("$color-old");
+  });
+
+  it("do not hold up the next call once the agent has its answer", async () => {
+    const cells = new MemoryCells();
+    let isArmed = false;
+    let silent = "";
+    let hasAnswer = false;
+    const late: string[] = [];
+    const page = await openPage(cells, "one", (storage) => ({ ...storage, onChange: () => () => {}, set: async (key, value, options) => {
+      const result = await storage.set(key, value, options);
+      if (!isArmed || key !== hero) return result;
+      isArmed = false;
+      silent = hero;
+      throw new Error("storage_timeout");
+    }, getWithRev: async (key) => {
+      if (key === silent) {
+        silent = "";
+        await new Promise((resolve) => setTimeout(resolve, 11_000));
+        throw new Error("storage_timeout");
+      }
+      if (hasAnswer && key === INDEX) {
+        late.push(key);
+        await new Promise((resolve) => setTimeout(resolve, 14_000));
+      }
+      return storage.getWithRev(key);
+    } }));
+    await change(page, "patch_tokens", [upsert]);
+    isArmed = true;
+    expect(await finish(page.patch([useOld]))).toMatchObject({ ok: false, code: "unconfirmed" });
+    hasAnswer = true;
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(await finish(page.patch([{ op: "update_text", nodeId: "b", text: "Next" }]))).toMatchObject({ ok: true });
+    expect(late).toEqual([]);
+  });
+
+  it("do not hold up the next call either when the last look has begun before the answer", async () => {
+    const cells = new MemoryCells();
+    let isSlow = false;
+    let began = 0;
+    const page = await openPage(cells, "one", (storage) => ({ ...storage, onChange: () => () => {}, set: async (key, value, options) => {
+      const result = await storage.set(key, value, options);
+      if (began === 0 && key === hero && value.includes("$color-old")) isSlow = true;
+      return result;
+    }, getWithRev: async (key) => {
+      if (isSlow && key === INDEX) {
+        isSlow = false;
+        began = Date.now();
+        await new Promise((resolve) => setTimeout(resolve, 11_500));
+      }
+      return storage.getWithRev(key);
+    } }));
+    await change(page, "patch_tokens", [upsert]);
+    const answer = await finish(page.patch([useOld]));
+    expect(answer).toMatchObject({ ok: true });
+    expect(answer.value?.warning).toContain("did not answer");
+    const since = Date.now();
+    expect(since - began).toBeLessThan(11_000);
+    expect(await finish(page.patch([{ op: "update_text", nodeId: "b", text: "Next" }]))).toMatchObject({ ok: true });
+    expect(Date.now() - since).toBeLessThan(500);
+  });
+
+  it("are named in a warning that also says what could not be looked up", async () => {
+    const cells = new MemoryCells();
+    let other: Page | null = null;
+    let isSilent = false;
+    const page = await openPage(cells, "one", (storage) => ({ ...storage, onChange: () => () => {}, set: async (key, value, options) => {
+      const window = key === INDEX ? other : null;
+      if (window) {
+        other = null;
+        await window.patch([useOld, { ...useOld, nodeId: "side" }]);
+        isSilent = true;
+      }
+      return storage.set(key, value, options);
+    }, getWithRev: async (key) => {
+      if (isSilent && key === "canvas/frame/side") throw new Error("storage_timeout");
+      return storage.getWithRev(key);
+    } }));
+    await change(page, "patch_tokens", [upsert]);
+    other = await openPage(cells, "two");
+    const answer = await patchTokens(page, [{ op: "delete", name: "color-old" }]);
+    expect(answer).toMatchObject({ ok: true });
+    expect(answer.value?.warning).toContain("Hero");
+    expect(answer.value?.warning).toContain("did not answer");
+  });
+
+  it.each(["is gone", "cannot be read"])("bring a warning when the list %s at the last look", async (kind) => {
+    const cells = new MemoryCells();
+    let isArmed = false;
+    const page = await openPage(cells, "one", (storage) => ({ ...storage, onChange: () => () => {}, set: async (key, value, options) => {
+      const result = await storage.set(key, value, options);
+      if (!isArmed || key !== hero) return result;
+      isArmed = false;
+      if (kind === "is gone") await memoryStorage(cells, "elsewhere").delete(INDEX);
+      else await memoryStorage(cells, "elsewhere").set(INDEX, "{");
+      return result;
+    } }));
+    await change(page, "patch_tokens", [upsert]);
+    isArmed = true;
+    expect((await finish(page.patch([useOld]))).value?.warning).toContain("did not answer");
+  });
+
+  // A layer that names an alias follows it. So it makes no difference whether the two came at the same moment or one after the other.
+  it.each([["use", "delete"], ["use", "rename"], ["remove", "delete"], ["remove", "rename"]])("end as they would one after the other when what an alias leads to is removed: %s first, by a %s", async (first, how) => {
+    const ops = [how === "rename" ? { op: "rename", from: "color-old", to: "color-new" } : { op: "delete", name: "color-old", replaceWith: "color-blue" }];
+    const use = (page: Page) => page.patch([color("title", "$color-alias")]);
+    const remove = (page: Page) => page.call("patch_tokens", { ops });
+    const ends: unknown[] = [];
+    for (const isSameMoment of [false, true]) {
+      const cells = new MemoryCells();
+      let begin: (() => Promise<unknown>) | null = null;
+      const page = await openPage(cells, "one", (storage) => ({ ...storage, set: async (key, value, options) => {
+        const other = key === (first === "use" ? INDEX : hero) ? begin : null;
+        if (other) {
+          begin = null;
+          expect(await other()).toMatchObject({ ok: true });
+        }
+        return storage.set(key, value, options);
+      } }));
+      await change(page, "patch_tokens", [upsert, { op: "upsert", name: "color-blue", value: "#0000ff" }, { op: "upsert", name: "color-alias", value: "$color-old" }]);
+      const two = await openPage(cells, "two");
+      begin = () => (first === "use" ? use : remove)(two);
+      if (!isSameMoment) {
+        const early = begin;
+        begin = null;
+        expect(await finish(early())).toMatchObject({ ok: true });
+        await vi.advanceTimersByTimeAsync(3000);
+      }
+      expect(await finish((first === "use" ? remove : use)(page))).toMatchObject({ ok: true });
+      expect(begin).toBeNull();
+      await vi.advanceTimersByTimeAsync(3000);
+      ends.push({ tokens: tokensIn(cells), color: layersIn(cells).get("title").styles.color });
+    }
+    expect(ends[1]).toEqual(ends[0]);
+    expect(ends[0]).toEqual({ color: "$color-alias", tokens: { "color-blue": "#0000ff", ...(how === "rename" ? { "color-new": "#112233", "color-alias": "$color-new" } : { "color-alias": "$color-blue" }) } });
+  });
 });

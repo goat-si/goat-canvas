@@ -145,6 +145,8 @@ export class DocSync {
   private unknown: readonly { readonly key: string; readonly sent: Sent; readonly by: string; readonly at: number; readonly publish: () => void }[] = [];
   /** Calls that were answered before they had ended. */
   private readonly late = new Set<AgentWrite<unknown>>();
+  /** Calls of which something can come to the screen. */
+  private readonly landing = new Set<AgentWrite<unknown>>();
 
   constructor(storage: CanvasStorage, host: SyncHost) {
     this.storage = storage;
@@ -404,13 +406,14 @@ export class DocSync {
         run = now;
         if (isLate) return now;
         this.running = now;
+        this.landing.add(now);
         await now.run().catch((error: unknown) => {
           if (error instanceof Rejected) rejections.push(error);
           else now.code ??= errorCode(error);
         });
         return now;
       });
-      await this.show(own);
+      await this.show(own).finally(() => this.landing.delete(own));
       if (rejections[0]) throw rejections[0].reason;
       return own;
     };
@@ -469,6 +472,8 @@ export class DocSync {
       isShown();
       this.showTokens(run);
       await this.showStored(run);
+      const stored = run.storedKeys();
+      if (stored.every((key) => run.isShown(key, this.slots.get(key)))) this.note(run, stored);
       // What is shown now need not be read again. The person's next save would have to wait for that.
       for (const key of keys) if (!run.isShown(key, this.slots.get(key))) this.askAgain(key);
       await this.readNews();
@@ -479,10 +484,6 @@ export class DocSync {
     isShown();
     // What the person has done meanwhile had to wait. Not every host tells this window of its own writes, which would start the save too.
     this.noteChange();
-    const publish = (only: readonly string[]) => {
-      const step = run.stepOf(only);
-      if (step) run.change!.publish(step, run.change!.changed.filter((id) => this.host.getDoc().nodes[id]));
-    };
     // What has arrived after all, and the caller has no answer yet, belongs to the same step.
     let isLater = false;
     for (const [key, outcome] of run.outcomes) {
@@ -490,13 +491,26 @@ export class DocSync {
       run.arrived(key);
       isLater = true;
     }
-    if (isLater && [...run.outcomes.values()].every((outcome) => outcome === "stored")) {
-      run.code = undefined;
-      await run.checkUses().catch(() => undefined);
-    }
-    publish([...run.outcomes].filter(([, outcome]) => outcome === "stored").map(([key]) => key));
+    const isWhole = isLater && [...run.outcomes.values()].every((outcome) => outcome === "stored");
+    if (isWhole) run.code = undefined;
+    this.note(run, run.storedKeys());
     const unknown = [...run.outcomes].filter(([, outcome]) => outcome === "unknown");
-    this.unknown = [...this.unknown, ...unknown.map(([key]) => ({ key, sent: run.sent.get(key)!, by: run.author, at: Date.now(), publish: () => publish([key]) }))].slice(-20);
+    this.unknown = [...this.unknown, ...unknown.map(([key]) => ({ key, sent: run.sent.get(key)!, by: run.author, at: Date.now(), publish: () => this.note(run, [key]) }))].slice(-20);
+    // Only after the step is there, because the change is on screen already and the person can undo.
+    if (isWhole) await run.checkUses().catch(() => undefined);
+  }
+
+  /**
+   * Notes these records of a call as its undo step. That has to happen as soon as they are on screen, or the person's next undo takes back
+   * what they have done themselves. Records that come later go into the same step.
+   */
+  private note<T>(run: AgentWrite<T>, keys: readonly string[]): void {
+    const fresh = keys.filter((key) => !run.noted.has(key));
+    for (const key of fresh) run.noted.add(key);
+    const step = fresh.length > 0 ? run.stepOf([...run.noted]) : null;
+    if (!step) return;
+    run.change!.publish(step, run.change!.changed.filter((id) => this.host.getDoc().nodes[id]), run.step);
+    run.step = step;
   }
 
   /** Shows the design tokens of a call together with its artboards, or those would be without colours until the page list is read. */
@@ -590,6 +604,7 @@ export class DocSync {
 
   /** `value` is what this window shows of `key` from now on. */
   private turnedUp(key: string, value: string | null): void {
+    for (const run of this.landing) if (run.sent.has(key) && !run.noted.has(key) && holdsAll(key, run.sent.get(key)!, value, run.author)) this.note(run, [key]);
     const found = this.unknown.filter((item) => item.key === key && holdsAll(key, item.sent, value, item.by));
     if (found.length === 0) return;
     this.unknown = this.unknown.filter((item) => !found.includes(item));

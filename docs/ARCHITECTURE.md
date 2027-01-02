@@ -231,7 +231,8 @@ stored record by record (`DocSync.transact`, `src/storage/agentWrite.ts`, `src/a
 4. If someone else was faster, the newer version is loaded and the same operations run again, up to 20 times, with the same IDs for
    new layers. If a part is stored already and would be something else now, the call stops there and says so.
 5. The window takes over what is stored like a change from another window. It becomes one undo step that leads back from exactly
-   those records. If the person has gone on editing, the operations run once more on what they see, so their unsaved edits stay.
+   those records. The step is there as soon as they are on screen. An artboard that comes later goes into the same step. If the person
+   has gone on editing, the operations run once more on what they see, so their unsaved edits stay.
 
 The caller hears after 10 seconds at the latest, because GOAT gives an app tool 15. After the answer the call writes nothing more.
 The calls of one window run one after another. They do not hold up the person's saves, except in an artboard that the call is just
@@ -286,7 +287,8 @@ removed after its artboards, and not if someone else has just put an artboard th
 and tokens are compared with what the agent could have read even then. An agent cannot use a token that is on the screen and not stored, because a
 person has just made it or someone has removed it. A token is not removed while an artboard that uses it cannot be read. Whoever removes a token looks for its uses after that,
 and whoever uses one looks for it after that. So at least one of two agents hears of the other, in a conflict or in a `warning`. If the storage does
-not answer that last look, a `warning` says that it is not known.
+not answer that last look, or has no list that can be read, a `warning` says that it is not known. What counts is the name in the layer. A layer
+that names an alias follows it, so it is no conflict if someone gives the alias another target at the same moment.
 
 **Images.** An image of 32 KB or more is stored next to the artboard, in pieces under `canvas/asset/`. `FrameAssets`
 (`src/storage/frameAssets.ts`) takes artboards apart before they are written and puts them together after they are read. The rest of

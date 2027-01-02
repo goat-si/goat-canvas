@@ -41,7 +41,7 @@ export interface Change<T> {
   /** The layers to point out. */
   readonly changed: readonly string[];
   /** Called once the change is on screen, with the step that leads back from what is stored of it. */
-  publish(step: HistoryEntry, changed: readonly string[]): void;
+  publish(step: HistoryEntry, changed: readonly string[], earlier: HistoryEntry | null): void;
 }
 /** Makes the change in the newest stored document. Runs again when someone else was faster. */
 export type Prepare<T> = (doc: CanvasDoc) => Promise<Change<T>>;
@@ -145,6 +145,9 @@ export class AgentWrite<T> {
   readonly cut = new Set<string>();
   /** Design tokens that the change uses and that someone else has removed meanwhile. */
   readonly gone = new Set<string>();
+  /** The records that the undo step has, and the step itself. */
+  readonly noted = new Set<string>();
+  step: HistoryEntry | null = null;
   /**
    * The page list as this call has stored it while artboards still had to follow. It has the new design tokens of the change and also
    * those that the change removes, because stored artboards use them until each has let go of them.
@@ -166,6 +169,8 @@ export class AgentWrite<T> {
   private losses = 0;
   private isOpen = true;
   private isDone = false;
+  private end = (): void => undefined;
+  private readonly closed = new Promise<void>((resolve) => void (this.end = resolve));
   /** Whether it is known that what the change refers to is still there, and that nobody needs what it has taken away. */
   isChecked = false;
 
@@ -183,11 +188,17 @@ export class AgentWrite<T> {
   /** The caller is answered now. Nothing more is sent, and what is on its way is unknown. */
   close(): void {
     this.isOpen = false;
+    this.end();
   }
 
   /** Whether all of the change is stored, or whether the storage has confirmed that nothing had to be changed. */
   get isWhole(): boolean {
     return this.code === undefined && (this.outcomes.size > 0 || this.isDone) && [...this.outcomes.values()].every((outcome) => outcome === "stored");
+  }
+
+  /** The records of which the storage has confirmed the write. */
+  storedKeys(): string[] {
+    return [...this.outcomes].filter(([, outcome]) => outcome === "stored").map(([key]) => key);
   }
 
   /** Whether `slot` is the newest version of this record that the call knows of. */
@@ -537,13 +548,15 @@ export class AgentWrite<T> {
    */
   async checkUses(): Promise<void> {
     this.isDone = true;
+    // Nobody hears of it any more, and the next call would have to wait.
+    if (!this.isOpen) return;
     let isSure = true;
     const unsure = <T>(value: T) => () => {
       isSure = false;
       return value;
     };
-    await this.lookAround(unsure);
-    this.isChecked = isSure;
+    await Promise.race([this.lookAround(unsure), this.closed]);
+    this.isChecked = isSure && this.isOpen;
   }
 
   private async lookAround(unsure: <T>(value: T) => () => T): Promise<void> {
@@ -576,6 +589,7 @@ export class AgentWrite<T> {
       const there = await this.read(INDEX_KEY).catch(unsure(null));
       const list = there && parseIndex(there.value);
       if (list) for (const name of used) if (!Object.hasOwn(list.tokens ?? {}, name)) this.gone.add(name);
+      if (!list) unsure(null)();
       if (this.gone.size > 0) this.seen.add(INDEX_KEY);
     }
     const written = [...this.outcomes.keys()].map(idOf).filter((id) => doc.frames[id]);

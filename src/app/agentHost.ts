@@ -194,18 +194,21 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
         const missing = used.find((name) => !Object.hasOwn(draft.doc.tokens ?? {}, name));
         const problem = clash ? conflict(doc, clash) : missing ? new ToolError("conflict", `The design token "$${missing}" is not in the storage: it was removed just now, or it is not saved yet. Call list_tokens, then try again. Nothing was applied`, { currentRev: revisions(doc, ...made), token: missing }) : typed(doc);
         if (problem) throw problem;
-        return { value, label: draft.label, doc: draft.doc, uses: used.length > 0 ? [...draft.uses, INDEX_KEY] : draft.uses, changed: draft.changed, publish: (step, changed) => editor.land(step, steps, changed) };
+        return { value, label: draft.label, doc: draft.doc, uses: used.length > 0 ? [...draft.uses, INDEX_KEY] : draft.uses, changed: draft.changed, publish: (step, changed, earlier) => editor.land(step, steps, changed, earlier) };
       });
       if (!run.isWhole || !run.change) throw explainOutcome(run, made);
       const artboards = Object.fromEntries([...run.outcomes].filter(([key]) => key.startsWith(FRAME_PREFIX)).map(([key, outcome]) => [key.slice(FRAME_PREFIX.length), outcome]));
       const { frames } = run.change.doc;
       const rev = Object.fromEntries(Object.keys(artboards).filter((id) => frames[id]).map((id) => [id, frames[id]!.rev]));
       const value = Object.keys(artboards).length === 0 ? run.change.value : { ...run.change.value, rev, artboards };
-      if (run.gone.size > 0) return { ...value, warning: `All of it is saved. But someone else has removed ${[...run.gone].map((name) => `the design token "$${name}"`).join(" and ")} at the same time. Call list_tokens, then give the layers another one` };
-      if (run.cut.size === 0 && !run.isChecked) return { ...value, warning: "All of it is saved. But the storage did not answer when this looked whether someone else has removed something at the same time that the change needs. Read it again" };
-      if (run.cut.size === 0) return value;
-      const names = [...run.cut].map((key) => nameOf([editor.state.doc, run.change!.doc], key.slice(FRAME_PREFIX.length))).join(", ");
-      return { ...value, warning: `All of it is saved. But someone else has put something into ${names} at the same time that needs what you have deleted: a link, an instance or a design token. Read that again and repair it` };
+      const problems: string[] = [];
+      if (run.gone.size > 0) problems.push(`someone else has removed ${[...run.gone].map((name) => `the design token "$${name}"`).join(" and ")} at the same time. Call list_tokens, then give the layers another one`);
+      if (run.cut.size > 0) {
+        const names = [...run.cut].map((key) => nameOf([editor.state.doc, run.change!.doc], key.slice(FRAME_PREFIX.length))).join(", ");
+        problems.push(`someone else has put something into ${names} at the same time that needs what you have deleted: a link, an instance or a design token. Read that again and repair it`);
+      }
+      if (!run.isChecked) problems.push("the storage did not answer when this looked whether someone else has changed something at the same time that does not fit together with it. Read it again");
+      return problems.length === 0 ? value : { ...value, warning: "All of it is saved. But " + problems.join(". Also, ") };
     } catch (error) {
       if (error instanceof Unreadable) {
         throw new ToolError("not_saved", `The artboard ${error.frameId} cannot be read at the moment, for example because an image of it is missing, and it uses ${error.tokens.map((name) => "$" + name).join(" or ")}. Without that it would lose what it shows. Nothing was applied. Try again in a moment, or keep the token`, { reason: "unreadable", frameId: error.frameId });
