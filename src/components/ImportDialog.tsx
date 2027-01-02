@@ -15,7 +15,7 @@ const WIDTHS = [1440, 1280, 768, 390].map((width) => ({ value: String(width), la
 let unfinished = "";
 
 function layerCount(node: LayerNodeInput): number {
-  return "html" in node ? 0 : 1 + (node.children ?? []).reduce((total, child) => total + layerCount(child), 0);
+  return "html" in node || "use" in node ? 0 : 1 + (node.children ?? []).reduce((total, child) => total + layerCount(child), 0);
 }
 
 export function previewImport(source: string, options: ImportOptions = {}) {

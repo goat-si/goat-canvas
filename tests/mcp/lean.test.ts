@@ -1,0 +1,183 @@
+import { describe, expect, it } from "vitest";
+import { openFileHost } from "../../mcp-server/fileHost.ts";
+import { after } from "../../scripts/agent-cost/after.ts";
+import { best } from "../../scripts/agent-cost/before.ts";
+import { SCREENS, screenHtml } from "../../scripts/agent-cost/fixture.ts";
+import { meter } from "../../scripts/agent-cost/meter.ts";
+import { exportInlineHtml } from "../../src/core/codegen.ts";
+import { weigh } from "../../src/core/outline.ts";
+import type { PictureRequest } from "../../src/core/picture.ts";
+import { callForMcp, createEngine, type McpHost } from "../../src/mcp/engine.ts";
+
+const PNG = { dataUrl: "data:image/png;base64,AAAA", width: 2, height: 2 };
+/** Six screens of a made-up inbox, with 277 layers each, as agents draw them. */
+async function inbox(change: Partial<McpHost> = {}) {
+  const asked: unknown[] = [];
+  const host: McpHost = {
+    ...(await openFileHost(null, false)),
+    screenshot: async (...args) => { asked.push(args); return PNG; },
+    picture: async (request: PictureRequest) => { asked.push(request); return { ...PNG, scale: 0.5 }; },
+    ...change,
+  };
+  const engine = createEngine(host);
+  const call = async (name: string, args: unknown = {}) => (await engine.call(name, args)) as any;
+  const fail = (name: string, args: unknown = {}) => engine.call(name, args).then(() => { throw new Error("It worked"); }, (error) => error);
+  const { created } = await call("patch_layers", { ops: SCREENS.map((screen) => ({ op: "insert", parentId: "page-1", node: { html: screenHtml(screen) } })) });
+  return { host, engine, call, fail, screens: created as string[], asked };
+}
+const weight = (answer: unknown) => weigh(JSON.stringify(answer));
+
+describe("short answers", () => {
+  it("reads a large screen as an outline, and a small layer or an asked tree as before", async () => {
+    const { call, screens: [id] } = await inbox();
+    const short = await call("read_layers", { id });
+    expect(weight(short)).toBeLessThanOrEqual(4000);
+    expect(short).toMatchObject({ format: "outline", rev: 1, truncated: true, hint: expect.stringContaining("+N") });
+    for (const part of ["nav Rail", "aside Sidebar", "main Main", "aside Details"]) expect(short.outline).toContain(part);
+    // Code that walks the tree finds the same fields as with a small depth.
+    expect(short.layer).toMatchObject({ id, tag: "div", styles: { display: "flex" } });
+    expect(short.layer.children.map((child: any) => [child.name, child.childCount])).toEqual([["Rail", 7], ["Sidebar", 11], ["Main", 3], ["Details", 6]]);
+
+    const tree = await call("read_layers", { id, depth: 8 });
+    expect(tree).toEqual(await call("read_layers", { id, format: "tree" }));
+    expect(JSON.stringify(tree).length).toBeGreaterThan(50_000);
+    const row = short.layer.children[1].id;
+    const small = await call("read_layers", { id: tree.layer.children[1].children[0].id });
+    expect(small).toMatchObject({ format: "tree", layer: { name: "Search box", children: [{ tag: "svg" }, { text: "Search the inbox" }] } });
+    expect((await call("read_layers", { id: row, styles: true, maxChars: 900 })).outline).toMatch(/^n\w+ aside(\+\d+)? \{width:300px/);
+    expect((await call("read_layers", { id, format: "html" })).html.length).toBeGreaterThan(30_000);
+  });
+
+  it("keeps every read below its limit on a full page, also in Korean, and says what is missing", async () => {
+    const { call } = await inbox();
+    const [rows, columns] = [8, 12];
+    await call("patch_layers", { ops: Array.from({ length: rows * columns }, (_, i) => ({ op: "insert", parentId: "page-1", node: { html: `<div data-name="결제 화면 ${i}" style="left:${i * 100}px"><p>주문 내용을 확인해 주세요 ${i}</p></div>` } })) });
+    await call("patch_tokens", { ops: Array.from({ length: 200 }, (_, i) => ({ op: "upsert", name: `color-shade-${i}`, value: `#${(i + 4096).toString(16).padStart(6, "0")}` })) });
+    const { layers } = await call("find_layers", { query: "주문", limit: 100 });
+    expect(layers).toHaveLength(96);
+    const ids = layers.map((layer: { id: string }) => layer.id);
+    const answers: Record<string, any> = {
+      page: await call("read_layers", { id: "page-1" }), frames: await call("list_frames"), found: await call("find_layers", { query: "주문" }),
+      tokens: await call("list_tokens"), styles: await call("read_styles", { ids }), sizes: await call("measure_layers", { ids }),
+    };
+    for (const [name, answer] of Object.entries(answers)) {
+      expect([name, weight(answer) <= 4000]).toEqual([name, true]);
+      expect(answer).toMatchObject({ truncated: true, hint: expect.any(String) });
+    }
+    expect(answers.found).toMatchObject({ total: 96, frames: 96 });
+    expect([...Object.keys(answers.styles.styles), ...answers.styles.omitted]).toEqual(ids);
+
+    const seen: string[] = [];
+    for (let cursor: string | undefined, first = true; first || cursor; first = false) {
+      const page = await call("list_frames", cursor ? { cursor } : {});
+      seen.push(...page.frames.map((frame: { id: string }) => frame.id));
+      cursor = page.nextCursor;
+    }
+    expect(new Set(seen).size).toBe(102);
+    expect(seen).toHaveLength(102);
+  });
+
+  it("finds the same drawing under other names and sizes", async () => {
+    const { call, screens: [id] } = await inbox();
+    const bell = (await call("find_layers", { query: "Icon people", frameId: id, limit: 1 })).layers[0];
+    const { total, byFrame } = await call("find_layers", { like: bell.id });
+    // One in the rail at 20 px, one in the sidebar, four messages and one fact at 16 px.
+    expect([total, byFrame[id!].count]).toEqual([42, 7]);
+  });
+});
+
+describe("edits without a read before them", () => {
+  it("says which layer was meant, and refuses a name that fits several with a list to choose from", async () => {
+    const { call, fail, host, screens } = await inbox();
+    const before = host.getDoc();
+    const error = await fail("patch_layers", { ops: [{ op: "update_text", find: "Title", text: "Hello" }] });
+    expect(error).toMatchObject({ code: "ambiguous", details: { opIndex: 0, total: 6, matches: expect.any(Array) } });
+    expect(error.details.matches[0]).toMatchObject({ path: "Inbox / Main / Head / Title", text: "Invoice for the March order" });
+    expect(error.message).toContain("Nothing was applied");
+    expect(host.getDoc()).toBe(before);
+    const answer = await call("patch_layers", { ops: [{ op: "update_text", find: { name: "Title", in: "Inbox, late" }, text: "Hello" }], expectedRev: 1 });
+    expect(answer).toMatchObject({ found: [{ op: 0, ids: [error.details.matches[3].id] }], rev: { [screens[3]!]: 2 } });
+  });
+
+  it("checks revisions of artboards that were only named", async () => {
+    const { call, fail, host, screens } = await inbox();
+    const ops = [{ op: "update_style", find: { name: "State" }, all: true, styles: { color: "#ff0000" } }];
+    const all = (rev: number) => Object.fromEntries(screens.map((id) => [id, rev]));
+    const before = host.getDoc();
+    expect(await fail("patch_layers", { ops, expectedRev: 1 })).toMatchObject({ code: "invalid_args" });
+    expect(await fail("patch_layers", { ops, expectedRev: { [screens[0]!]: 1 } })).toMatchObject({ code: "invalid_args", details: { missing: screens.slice(1) } });
+    expect(await fail("patch_layers", { ops, expectedRev: { ...all(1), [screens[5]!]: 9 } })).toMatchObject({ code: "conflict", details: { currentRev: { [screens[5]!]: 1 } } });
+    expect(host.getDoc()).toBe(before);
+    expect((await call("patch_layers", { ops, expectedRev: all(1) })).rev).toEqual(all(2));
+  });
+
+  it("answers a large copy in few words, and with all IDs if asked", async () => {
+    const { call, host, screens: [id] } = await inbox();
+    const copy = await call("patch_layers", { ops: [{ op: "duplicate", nodeId: id }] });
+    expect(weight(copy)).toBeLessThan(600);
+    expect(copy).toMatchObject({ changedTotal: 277 + 1 });
+    expect(copy).not.toHaveProperty("copiedIds");
+    const { copiedIds, created } = await call("patch_layers", { ops: [{ op: "duplicate", nodeId: id, copiedIds: true }] });
+    expect(copiedIds[id!]).toBe(created[0]);
+    expect(Object.keys(copiedIds)).toHaveLength(278);
+    for (const [old, now] of Object.entries(copiedIds) as [string, string][]) expect(host.getDoc().nodes[now]!.tag).toBe(host.getDoc().nodes[old]!.tag);
+    const title = (await call("find_layers", { query: "Row 1", frameId: id, limit: 1 })).layers[0].id;
+    expect(Object.keys((await call("patch_layers", { ops: [{ op: "duplicate", nodeId: title }] })).copiedIds)).toContain(title);
+  });
+
+  it("uses parts again in Tailwind imports too, and applies nothing if one is missing", async () => {
+    const { call, fail, host } = await inbox();
+    const html = (name: string) => `<div class="flex gap-4"><use-layer name="${name}" in="Inbox"/><p class="text-sm">New</p></div>`;
+    const { created, dropped } = await call("import_html", { parentId: "page-1", html: html("Rail") });
+    expect(dropped).toEqual([]);
+    expect(host.getDoc().nodes[created[0]]!.children.map((id) => host.getDoc().nodes[id]!.name)).toEqual(["Rail", "New"]);
+    const before = host.getDoc();
+    expect(await fail("import_html", { parentId: "page-1", html: html("Nothing") })).toMatchObject({ code: "not_found" });
+    expect(host.getDoc()).toBe(before);
+  });
+});
+
+describe("pictures that cost less", () => {
+  it("keeps the old call as it was, and sends the new wishes to the host", async () => {
+    const { call, fail, asked, screens } = await inbox();
+    const whole = await call("screenshot", { id: screens[0], scale: 2 });
+    expect(whole).toMatchObject({ id: screens[0], scale: 2, mimeType: "image/png", ...PNG, key: expect.any(String) });
+    const sheet = await call("screenshot", { id: "page-1", maxWidth: 1000 });
+    await call("screenshot", { id: screens[1], region: { x: 0, y: 0, width: 64, height: 900 } });
+    expect(asked).toEqual([[screens[0], 2], { ids: screens, scale: 1, maxWidth: 1000 }, { ids: [screens[1]], scale: 1, region: { x: 0, y: 0, width: 64, height: 900 } }]);
+
+    expect(await call("screenshot", { id: screens[0], scale: 2, unless: whole.key })).toEqual({ id: screens[0], key: whole.key, unchanged: true });
+    await call("patch_layers", { ops: [{ op: "update_text", find: { name: "Title", in: "Inbox, late" }, text: "Hello" }] });
+    const again = await call("screenshot", { id: "page-1", maxWidth: 1000, unless: sheet.key });
+    expect(again).toMatchObject({ ids: [screens[3]], unchangedIds: screens.filter((_, i) => i !== 3) });
+    expect(asked).toHaveLength(4);
+    for (const args of [{}, { id: screens[0], ids: screens }, { ids: screens, region: { x: 0, y: 0, width: 9, height: 9 } }, { id: screens[0], scale: 4 }]) expect(await fail("screenshot", args)).toMatchObject({ code: "invalid_args" });
+    expect(await fail("screenshot", { ids: ["gone"] })).toMatchObject({ code: "not_found" });
+  });
+
+  it("answers an unchanged picture over MCP as text, without an image", async () => {
+    const { engine, call, screens: [id] } = await inbox();
+    const { key } = await call("screenshot", { id });
+    const result = await callForMcp(engine, "screenshot", { id, unless: key });
+    expect(result.content.map((item) => item.type)).toEqual(["text"]);
+    const { picture: _picture, ...old } = (await inbox()).host;
+    const { fail } = await inbox({ ...old, picture: undefined as never });
+    expect(await fail("screenshot", { id: "page-1" })).toMatchObject({ code: "not_supported" });
+  });
+});
+
+describe("five everyday tasks (scripts/agent-cost)", () => {
+  it.each(Object.keys(after))("%s: a third of the characters or less, and the same design", async (task) => {
+    const run = async (flow: (typeof after)[string]) => {
+      const { engine, host } = await inbox();
+      const { tools, cost } = meter(engine);
+      await flow(tools);
+      const doc = host.getDoc();
+      return { size: cost.sent + cost.received, largest: cost.largest.size, design: Object.values(doc.frames).map(({ id, x, y, width, height }) => [doc.nodes[id]!.name, x, y, width, height, exportInlineHtml(doc, id)]) };
+    };
+    const [before, now] = await Promise.all([run(best[task]!), run(after[task]!)]);
+    expect(now.design).toEqual(before.design);
+    expect(now.size).toBeLessThan(before.size * 0.34);
+    expect(now.largest).toBeLessThanOrEqual(4000);
+  });
+});

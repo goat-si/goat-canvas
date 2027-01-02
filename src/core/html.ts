@@ -14,6 +14,8 @@ const CLOSES = new Map<string, readonly string[]>(Object.entries({
   li: ["li"], dt: ["dt", "dd"], dd: ["dt", "dd"], tr: ["tr", "td", "th"], td: ["td", "th"], th: ["td", "th"], option: ["option"],
   tbody: ["thead", "tbody", "tr", "td", "th"], thead: ["tbody", "tr", "td", "th"],
 }));
+/** `<use-layer name="Rail"/>` stands for a layer that the document already has. */
+export const USE_TAG = "use-layer";
 /** Deeper elements become neighbours. The sanitizer allows less, so it still reports them. */
 const DEEPEST = 100;
 const SCOPE = new Set("ul ol dl table svg button".split(" "));
@@ -138,7 +140,8 @@ export function parseHtml(source: string): HtmlChild[] {
       at = close < 0 ? source.length : close + 1;
       continue;
     }
-    if (VOID_TAGS.has(name) || (svg && /\/\s*$/.test(body))) continue;
+    // A reference to a layer closes itself like a shape does. Otherwise it would swallow everything behind it.
+    if (VOID_TAGS.has(name) || ((svg || name === USE_TAG || top().tag === USE_TAG) && /\/\s*$/.test(body))) continue;
     if (stack.length <= DEEPEST) stack.push(element);
   }
   return root.children;

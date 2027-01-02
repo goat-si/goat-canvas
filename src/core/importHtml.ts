@@ -1,11 +1,11 @@
 import { INLINE } from "./codegen.ts";
 import { formatColor, parseColor } from "./color.ts";
 import { oneLine, parseDeclarations, sanitizeStyles, splitTopLevel } from "./css.ts";
-import { type HtmlChild, type HtmlElement, parseHtml } from "./html.ts";
-import { type CleanNode, isSvgTag, sanitizeAttrs, sanitizeInput } from "./sanitizer.ts";
+import { type HtmlChild, type HtmlElement, parseHtml, USE_TAG } from "./html.ts";
+import { type CleanNode, isSvgTag, readUse, sanitizeAttrs, sanitizeInput } from "./sanitizer.ts";
 import { BLURS, CONTAINERS, CORNERS, COVERS, FONTS, fourSides, KEYWORDS, lay, LEADING, paletteColor, parseBorder, RADII, SHADOWS, SIDES, TEXT, toPx, TRACKING } from "./tailwind.ts";
 import { replaceVars, resolveTokenValue, type TokenMap } from "./tokens.ts";
-import type { LayerTreeInput } from "./types.ts";
+import type { LayerTreeInput, UseInput } from "./types.ts";
 
 export interface ImportOptions {
   /** Tokens of the document. A `var(--name)` in the pasted code becomes `$name` when the document has that token. */
@@ -14,6 +14,8 @@ export interface ImportOptions {
   readonly width?: number;
   /** Keeps links to other sites on `<a>`. They never load anything, but by default an import removes every external address. */
   readonly keepLinks?: boolean;
+  /** Lets `<use-layer>` stand for a layer of the document. Only the patch engine can put one there. */
+  readonly uses?: boolean;
 }
 
 export interface ImportResult {
@@ -678,7 +680,8 @@ function readStyles(element: HtmlElement, place: Place, job: Job, where: string)
   return { styles, between: read.between, context };
 }
 
-function convert(element: HtmlElement, place: Place, job: Job): LayerTreeInput {
+function convert(element: HtmlElement, place: Place, job: Job): LayerTreeInput | UseInput {
+  if (job.options.uses && element.tag === USE_TAG) return readUse(element);
   const where = `<${element.tag.slice(0, 60)}>`;
   const { styles, between, context } = readStyles(element, place, job, where);
   const { class: _class, classname: _classname, style: _style, hidden, ...attrs } = element.attrs;
@@ -734,9 +737,9 @@ export function importHtml(html: string, options: ImportOptions = {}): ImportRes
   const job: Job = { options, tokens: options.tokens ?? {}, dropped: [], unknown: new Set() };
   const outside: Place = { own: {}, between: {}, boxed: true };
   const tops = unwrap(parseHtml(html)).filter((child) => typeof child !== "string" || child.trim() !== "")
-    .map((child): LayerTreeInput => (typeof child === "string" ? { tag: "p", text: child.replace(/\s+/g, " ").trim() } : convert(child, outside, job)));
+    .map((child): LayerTreeInput | UseInput => (typeof child === "string" ? { tag: "p", text: child.replace(/\s+/g, " ").trim() } : convert(child, outside, job)));
   // One call for all of them, so that the sanitizer's limit on layers counts the whole paste.
-  const [box] = sanitizeInput({ tag: "div", name: "Imported", children: tops }, job.dropped) as [CleanNode];
+  const [box] = sanitizeInput({ tag: "div", name: "Imported", children: tops }, job.dropped, job.options.uses) as [CleanNode];
   for (const name of job.unknown) job.dropped.push(`class ${name}: not supported`);
   const nodes = box.children;
   return { root: nodes.length === 0 ? null : nodes.length === 1 ? nodes[0]! : box, nodes, dropped: job.dropped };

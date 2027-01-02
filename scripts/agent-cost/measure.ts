@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * What do five everyday tasks cost an agent in characters? Runs each task with the tools of an older version and with the
- * tools of this folder, on the same made-up document, and checks that both leave the same design behind.
+ * What do five everyday tasks cost an agent in characters? Runs each task with the tools of an older version, as agents used
+ * them and in the cheapest way, and with the tools of this folder. All start from the same made-up document and have to leave
+ * the same design behind. Exits with 1 if they do not.
  *
  *   node scripts/agent-cost/measure.ts [--before v0.2.0] [--json] [--pixels]
  *
@@ -14,8 +15,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { exportInlineHtml } from "../../src/core/codegen.ts";
+import { cropOf, type PictureRequest, planPicture } from "../../src/core/picture.ts";
+import { rootIdOf } from "../../src/core/tree.ts";
 import type { CanvasDoc } from "../../src/core/types.ts";
+import { estimateDocLayout } from "../../src/renderer/snapshot.ts";
+import { after } from "./after.ts";
 import { best, used } from "./before.ts";
+import { samePixels } from "./pixels.ts";
 import { SCREENS, screenHtml } from "./fixture.ts";
 import { type Cost, type Flow, meter } from "./meter.ts";
 
@@ -28,12 +34,22 @@ const load = async (root: string) => {
   return async () => {
     const host = await openFileHost(null, false);
     // Only the size of a picture counts here, so nothing is drawn.
-    const engine = createEngine({ ...host, screenshot: async (id: string) => ({ dataUrl: "", ...sizeOf(host.getDoc(), id) }) });
+    const engine = createEngine({
+      ...host, screenshot: async (id: string, scale: number) => ({ dataUrl: "", ...sizeOf(host.getDoc(), { ids: [id], scale }) }),
+      picture: async (request: PictureRequest) => ({ dataUrl: "", ...sizeOf(host.getDoc(), request) }),
+    });
     await engine.call("patch_layers", { ops: SCREENS.map((screen) => ({ op: "insert", parentId: "page-1", node: { html: screenHtml(screen) } })) });
     return { engine, doc: () => host.getDoc() as CanvasDoc };
   };
 };
-const sizeOf = (doc: CanvasDoc, id: string) => doc.frames[id] ?? { width: 320, height: 120 };
+/** Layers are estimated, because nothing is laid out here. */
+function sizeOf(doc: CanvasDoc, request: PictureRequest) {
+  const boxes = request.ids.map((id) => {
+    const frame = doc.frames[rootIdOf(doc, id)!]!;
+    return cropOf(frame, estimateDocLayout(doc, frame.id).get(id)!, request)!;
+  });
+  return planPicture(boxes, request);
+}
 
 type Start = Awaited<ReturnType<typeof load>>;
 async function run(start: Start, flow: Flow): Promise<{ cost: Cost; doc: CanvasDoc }> {
@@ -51,18 +67,30 @@ const folder = mkdtempSync(join(tmpdir(), "goat-canvas-cost-"));
 try {
   const archive = execFileSync("git", ["-C", here, "archive", values.before, "src", "mcp-server", "package.json"], { maxBuffer: 64 * 1024 * 1024 });
   execFileSync("tar", ["-x", "-C", folder], { input: archive });
-  const old = await load(folder);
-  const rows = [];
-  for (const task of Object.keys(used)) {
-    const [a, b] = await Promise.all([run(old, used[task]!), run(old, best[task]!)]);
-    const same = JSON.stringify(design(a.doc)) === JSON.stringify(design(b.doc));
-    rows.push({ task, used: a.cost, best: b.cost, same });
-  }
-  if (values.json) console.log(JSON.stringify(rows, null, 2));
+  const [old, now] = await Promise.all([load(folder), load(here)]);
+  const rows = await Promise.all(Object.keys(used).map(async (task) => {
+    const [a, b, c] = await Promise.all([run(old, used[task]!), run(old, best[task]!), run(now, after[task]!)]);
+    const same = [b, c].every((other) => JSON.stringify(design(a.doc)) === JSON.stringify(design(other.doc)));
+    return { task, used: a.cost, best: b.cost, now: c.cost, same, docs: [a.doc, c.doc] as const };
+  }));
+  const pixels = values.pixels ? await samePixels(rows.map((row) => row.docs)) : null;
+  const report = rows.map(({ docs: _docs, ...row }, i) => ({ ...row, ...(pixels ? { pixels: pixels[i] } : {}) }));
+  if (values.json) console.log(JSON.stringify(report, null, 2));
   else {
     const text = (cost: Cost) => cost.sent + cost.received;
-    console.table(Object.fromEntries(rows.map(({ task, used: a, best: b, same }) => [task, { "0.2.0 used": text(a), "0.2.0 best": text(b), "calls used": a.calls, "calls best": b.calls, "Mpx used": +(a.pixels / 1e6).toFixed(1), "Mpx best": +(b.pixels / 1e6).toFixed(1), same }])));
+    const less = (a: number, b: number) => `${Math.round((1 - b / a) * 1000) / 10}%`;
+    const line = (a: number, b: number, c: number) => ({ "used": a, "best": b, "now": c, "less than used": less(a, c), "less than best": less(b, c) });
+    const sum = (key: "used" | "best" | "now", read: (cost: Cost) => number) => report.reduce((total, row) => total + read(row[key]), 0);
+    console.log(`Characters sent and received, ${values.before} against this folder`);
+    console.table(Object.fromEntries([
+      ...report.map((row) => [row.task, { ...line(text(row.used), text(row.best), text(row.now)), "same design": row.same, ...(pixels ? { "same pixels": (row as { pixels?: boolean }).pixels } : {}) }]),
+      ["all five", line(sum("used", text), sum("best", text), sum("now", text))],
+      ["all five, with tool definitions", line(...(["used", "best", "now"] as const).map((key) => sum(key, (cost) => text(cost) + cost.schemas)) as [number, number, number])],
+      ["picture pixels", line(sum("used", (cost) => cost.pixels), sum("best", (cost) => cost.pixels), sum("now", (cost) => cost.pixels))],
+    ]));
+    console.log(`Largest answer now: ${Math.max(...report.map((row) => row.now.largest.size))} characters`);
   }
+  if (report.some((row) => !row.same || (row as { pixels?: boolean }).pixels === false)) process.exitCode = 1;
 } finally {
   rmSync(folder, { recursive: true, force: true });
 }

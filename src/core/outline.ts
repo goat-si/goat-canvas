@@ -1,0 +1,135 @@
+import type { CanvasDoc, LayerNode } from "./types.ts";
+
+export interface OutlineOptions {
+  /** The size of the text as `weigh` counts it. */
+  readonly maxChars: number;
+  /** Levels below the first. Without it, as many as fit, so that no part of the design is missing without a word. */
+  readonly depth?: number;
+  /** Adds the styles that each layer sets itself. */
+  readonly styles?: boolean;
+  /** Shows the shapes inside drawings. Otherwise a drawing is one line. */
+  readonly drawings?: boolean;
+  /** `nextCursor` of the answer before. */
+  readonly cursor?: string;
+}
+
+export interface Outline {
+  readonly text: string;
+  readonly shown: number;
+  /** Layers in all, where a drawing counts as one. */
+  readonly total: number;
+  /** Where to go on, if there are more lines at this depth. */
+  readonly nextCursor?: string;
+}
+
+const LONG_TEXT = 80;
+const LONG_VALUE = 160;
+const cut = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit).toWellFormed()}…+${text.length - limit}` : text);
+const encoder = new TextEncoder();
+/**
+ * What a text costs inside a JSON answer, in characters. Hosts and models count Korean and other scripts as more than Latin
+ * letters, so 7,000 bytes weigh as much as 4,000 characters.
+ */
+export function weigh(json: string): number {
+  return Math.max(json.length, Math.ceil((encoder.encode(json).length * 4) / 7));
+}
+
+interface Row {
+  readonly id: string;
+  readonly head: string;
+  readonly css: string;
+  readonly tail: string;
+}
+
+/** `id tag+12 {styles} Name 'text'`, where +12 means 12 layers inside that are not shown. */
+function toRow(doc: CanvasDoc, node: LayerNode, level: number, folded: number, styles: boolean): Row {
+  const text = node.text?.trim() ? node.text : undefined;
+  const isEcho = text !== undefined && text.replace(/\s+/g, " ").trim().startsWith(node.name);
+  const frame = doc.frames[node.id];
+  const flags = [
+    folded > 0 ? `+${folded}` : "", node.component ? "!component" : "", node.instanceOf ? `!instance:${node.instanceOf}` : "", node.hidden ? "!hidden" : "", node.locked ? "!locked" : "",
+  ].join("");
+  return {
+    id: node.id,
+    head: `${" ".repeat(level)}${node.id} ${node.tag}${flags}${frame ? ` ${frame.width}x${frame.height}@${frame.x},${frame.y} rev ${frame.rev}` : ""}`,
+    css: styles ? Object.entries(node.styles).map(([name, value]) => `${name}:${cut(value, LONG_VALUE)}`).join(";") : "",
+    tail: `${isEcho ? "" : ` ${node.name}`}${text === undefined ? "" : ` '${cut(text, LONG_TEXT).replace(/\n/g, "\\n")}'`}`,
+  };
+}
+
+/** Styles that several lines share are written once, above them. */
+function write(rows: readonly Row[]): string {
+  const uses = new Map<string, number>();
+  for (const { css } of rows) if (css) uses.set(css, (uses.get(css) ?? 0) + 1);
+  const shared = new Map([...uses].filter(([css, count]) => count > 1 && css.length > 12).map(([css], i) => [css, `.s${i + 1}`]));
+  return [
+    ...[...shared].map(([css, name]) => `${name} {${css}}`),
+    ...rows.map(({ head, css, tail }) => `${head}${css ? shared.get(css) ?? ` {${css}}` : ""}${tail}`),
+  ].join("\n");
+}
+
+/**
+ * One line for each layer, indented by depth, with whole IDs. If not everything fits, the deepest levels are folded first, so
+ * that every part of the design is named and says how much is inside.
+ */
+export function outline(doc: CanvasDoc, roots: readonly string[], options: OutlineOptions): Outline {
+  const { maxChars, styles = false, drawings = false } = options;
+  const inside = (node: LayerNode) => (node.tag === "svg" && !drawings && !roots.includes(node.id) ? [] : node.children);
+  const count = (id: string): number => inside(doc.nodes[id]!).reduce((sum, child) => sum + 1 + count(child), 0);
+  const list = (isOpen: (id: string, level: number) => boolean): Row[] => {
+    const rows: Row[] = [];
+    const visit = (id: string, level: number) => {
+      const node = doc.nodes[id]!;
+      const children = inside(node);
+      const open = children.length > 0 && isOpen(id, level);
+      rows.push(toRow(doc, node, level, children.length > 0 && !open ? count(id) : 0, styles));
+      if (open) for (const child of children) visit(child, level + 1);
+    };
+    for (const id of roots) visit(id, 0);
+    return rows;
+  };
+  const fits = (rows: readonly Row[]) => weigh(JSON.stringify(write(rows))) <= maxChars;
+  const total = roots.reduce((sum, id) => sum + 1 + count(id), 0);
+
+  const [given, from] = options.cursor?.split(":") ?? [];
+  let depth = given === undefined ? options.depth : Number(given);
+  if (depth === undefined) {
+    const open = new Set<string>();
+    let level: readonly string[] = roots;
+    for (;;) {
+      const next = level.filter((id) => inside(doc.nodes[id]!).length > 0);
+      if (next.length === 0) return finish(list((id) => open.has(id)));
+      const wider = new Set([...open, ...next]);
+      if (fits(list((id) => wider.has(id)))) {
+        for (const id of next) open.add(id);
+        level = next.flatMap((id) => inside(doc.nodes[id]!));
+        continue;
+      }
+      // The first level is the whole answer to "what is in here". If it is too long, it comes in parts.
+      if (open.size === 0) break;
+      // Several artboards are all shown to the same depth. Inside one, the room that is left goes to what still fits.
+      if (roots.length === 1) for (const id of next) {
+        open.add(id);
+        if (!fits(list((item) => open.has(item)))) open.delete(id);
+      }
+      return finish(list((id) => open.has(id)));
+    }
+    depth = fits(list(() => false)) ? 1 : 0;
+  }
+
+  const rows = list((_id, level) => level < depth!);
+  const start = from === undefined ? 0 : rows.findIndex((row) => row.id === from);
+  if (start < 0) return { text: "", shown: 0, total };
+  // At least one line, so that going on always gets further.
+  let [end, tooMany] = [start + 1, rows.length + 1];
+  while (tooMany - end > 1) {
+    const middle = Math.floor((end + tooMany) / 2);
+    if (fits(rows.slice(start, middle))) end = middle;
+    else tooMany = middle;
+  }
+  return { ...finish(rows.slice(start, end)), ...(end < rows.length ? { nextCursor: `${depth}:${rows[end]!.id}` } : {}) };
+
+  function finish(shownRows: readonly Row[]): Outline {
+    return { text: write(shownRows), shown: shownRows.length, total };
+  }
+}

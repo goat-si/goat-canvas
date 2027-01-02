@@ -1,6 +1,7 @@
 import { createDemoDoc } from "../core/seed.ts";
 import { openBridge } from "../mcp/bridge.ts";
 import { createEngine } from "../mcp/engine.ts";
+import { drawPicture } from "../renderer/picture.ts";
 import { snapshot } from "../renderer/snapshot.ts";
 import type { Editor } from "../state/editor.ts";
 import { selectStorage } from "../storage/select.ts";
@@ -54,6 +55,7 @@ export class Session {
       reply: (id, author, body) => editor.reply(id, author, body, "agent"),
       resolve: (id, resolved) => editor.resolve(id, resolved, "agent"),
       screenshot: (id, scale) => snapshot(editor.state.doc, id, scale),
+      picture: (request) => drawPicture(editor.state.doc, request),
     }));
     document.addEventListener("visibilitychange", this.onHide);
     addEventListener("pagehide", this.onHide);

@@ -49,6 +49,7 @@
               "type": "string",
               "enum": [
                 "canvas-instructions",
+                "short-edits",
                 "tokens-and-themes",
                 "components-and-overrides",
                 "tailwind-and-export",
@@ -65,7 +66,7 @@
       },
       {
         "name": "list_frames",
-        "description": "List artboard frames on the current or specified page with document freshness metadata.",
+        "description": "List pages and artboards: ID, name, place, size and rev. To see what is on a page, use read_layers or screenshot with the page ID.",
         "readOnly": true,
         "annotations": {
           "readOnlyHint": true,
@@ -79,6 +80,10 @@
             "pageId": {
               "type": "string",
               "description": "Page ID. Default: the open page. Use \"all\" for every page"
+            },
+            "cursor": {
+              "type": "string",
+              "description": "nextCursor of the answer before"
             }
           },
           "additionalProperties": false
@@ -86,7 +91,7 @@
       },
       {
         "name": "read_layers",
-        "description": "Read the layer tree or sanitized HTML of a frame or layer.",
+        "description": "Read what is in a layer, artboard or page. Large ones come as an outline, one line a layer with its ID and text.",
         "readOnly": true,
         "annotations": {
           "readOnlyHint": true,
@@ -99,22 +104,41 @@
           "properties": {
             "id": {
               "type": "string",
-              "description": "Artboard or layer ID"
+              "description": "Layer, artboard or page ID"
             },
             "format": {
               "type": "string",
               "enum": [
+                "outline",
+                "brief",
                 "tree",
                 "html"
               ],
-              "default": "tree"
+              "description": "brief: short HTML that insert and replace take back. tree: JSON with all styles, large. html: export with resolved styles, large. Default: tree if it is small, else outline"
             },
             "depth": {
               "type": "integer",
               "minimum": 0,
               "maximum": 48,
-              "default": 8,
-              "description": "Levels of child layers in a tree"
+              "description": "Levels. Default: as many as fit (tree: 8)"
+            },
+            "styles": {
+              "type": "boolean",
+              "description": "outline: add the styles of each layer"
+            },
+            "drawings": {
+              "type": "boolean",
+              "description": "outline: show the shapes inside drawings"
+            },
+            "maxChars": {
+              "type": "integer",
+              "minimum": 500,
+              "maximum": 200000,
+              "description": "outline, brief: size limit. Default 4000"
+            },
+            "cursor": {
+              "type": "string",
+              "description": "outline: nextCursor of the answer before"
             }
           },
           "required": [
@@ -125,7 +149,7 @@
       },
       {
         "name": "find_layers",
-        "description": "Search layers by text, tag, or resolved CSS styles across frames with per-frame counts.",
+        "description": "Search layers by text, tag, drawing or CSS styles, with counts per artboard. patch_layers can find a layer by itself.",
         "readOnly": true,
         "annotations": {
           "readOnlyHint": true,
@@ -146,6 +170,10 @@
               "maxLength": 64,
               "description": "Only this tag, such as button"
             },
+            "like": {
+              "type": "string",
+              "description": "Only layers that hold the same as this one, such as the same drawing in any size or color. Layer ID"
+            },
             "styleFilters": {
               "type": "object",
               "description": "Resolved CSS property-value pairs to match (e.g. {\"background-color\": \"#ffffff\"})",
@@ -164,7 +192,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 200,
-              "default": 50
+              "description": "Return this many in full. Default: as many as fit into 4000 characters"
             }
           },
           "additionalProperties": false
@@ -172,7 +200,7 @@
       },
       {
         "name": "patch_layers",
-        "description": "Atomically apply layer patches with expectedRev. Call read_guide(\"canvas-instructions\") first for schema/layout rules.",
+        "description": "Change layers in one undo step: all ops or none. read_guide(\"short-edits\") shows how to edit, copy and reuse without reading first.",
         "readOnly": false,
         "annotations": {
           "readOnlyHint": false,
@@ -199,6 +227,8 @@
                     "type": "string",
                     "enum": [
                       "insert",
+                      "update",
+                      "replace",
                       "update_style",
                       "update_text",
                       "update_attrs",
@@ -211,15 +241,62 @@
                       "instantiate_component",
                       "detach_instance",
                       "set_link"
-                    ]
+                    ],
+                    "description": "update sets any of name, text, styles, attrs, hidden and locked at once. replace puts node in the place of a layer"
                   },
                   "nodeId": {
                     "type": "string",
-                    "description": "Layer or artboard ID. Every op except insert needs it"
+                    "description": "ID of the layer or artboard, or @name"
+                  },
+                  "find": {
+                    "type": [
+                      "string",
+                      "object"
+                    ],
+                    "description": "Instead of nodeId: a name or text, or these fields. Several matches are refused and listed",
+                    "additionalProperties": false,
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "description": "Layer name"
+                      },
+                      "text": {
+                        "type": "string",
+                        "description": "Shown text"
+                      },
+                      "tag": {
+                        "type": "string",
+                        "description": "Such as button"
+                      },
+                      "like": {
+                        "type": "string",
+                        "description": "ID of a layer that holds the same, such as the same drawing"
+                      },
+                      "in": {
+                        "type": "string",
+                        "description": "Artboard name, any ID, or @name"
+                      },
+                      "nth": {
+                        "type": "integer",
+                        "description": "1 is the first match, -1 the last"
+                      }
+                    }
+                  },
+                  "all": {
+                    "type": "boolean",
+                    "description": "With find: change every match"
+                  },
+                  "as": {
+                    "type": "string",
+                    "description": "Name for the layer this op makes or finds. Later ops write @name for its ID"
+                  },
+                  "copiedIds": {
+                    "type": "boolean",
+                    "description": "duplicate, instantiate_component: return old and new ID of every layer. Copies of up to 30 layers always do"
                   },
                   "parentId": {
                     "type": "string",
-                    "description": "Parent layer for insert, move, duplicate or instantiate_component. A page ID places an artboard"
+                    "description": "insert, move, duplicate, instantiate_component: parent layer or @name. A page ID places an artboard"
                   },
                   "index": {
                     "type": "integer",
@@ -243,7 +320,7 @@
                   },
                   "node": {
                     "type": "object",
-                    "description": "insert: {html} with inline styles (or HTML+Tailwind when parseTailwind is true), or {id?, tag, name?, text?, styles?, attrs?, children?}"
+                    "description": "insert, replace: {html} with inline styles (or HTML+Tailwind when parseTailwind is true), or {id?, tag, name?, text?, styles?, attrs?, children?}. In html, <use-layer name=\"Rail\" in=\"Inbox\"/> places a layer again"
                   },
                   "parseTailwind": {
                     "type": "boolean",
@@ -257,7 +334,7 @@
                   },
                   "styles": {
                     "type": "object",
-                    "description": "update_style: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size",
+                    "description": "update, update_style, duplicate, instantiate_component: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size",
                     "additionalProperties": {
                       "type": [
                         "string",
@@ -280,11 +357,11 @@
                   },
                   "text": {
                     "type": "string",
-                    "description": "update_text"
+                    "description": "New text. Also for duplicate and instantiate_component"
                   },
                   "name": {
                     "type": "string",
-                    "description": "rename"
+                    "description": "New name. Also for duplicate and instantiate_component"
                   },
                   "hidden": {
                     "type": "boolean",
@@ -330,7 +407,7 @@
       },
       {
         "name": "screenshot",
-        "description": "Render a PNG data URL snapshot of a frame or layer at 1x, 2x, or 3x scale.",
+        "description": "Draw a layer, an artboard, a part of it, or several on one sheet. Cost grows with pixels: crop to the change, or use maxWidth.",
         "readOnly": true,
         "annotations": {
           "readOnlyHint": true,
@@ -343,21 +420,69 @@
           "properties": {
             "id": {
               "type": "string",
-              "description": "Artboard or layer ID"
+              "description": "Layer, artboard, or a page for a sheet of its artboards"
+            },
+            "ids": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "description": "Instead of id: several on one sheet with labels"
             },
             "scale": {
-              "type": "integer",
-              "enum": [
-                1,
-                2,
-                3
-              ],
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 3,
               "default": 1
+            },
+            "maxWidth": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 2000,
+              "description": "Makes the picture smaller, never larger. 720 is enough for a layout"
+            },
+            "region": {
+              "type": "object",
+              "required": [
+                "x",
+                "y",
+                "width",
+                "height"
+              ],
+              "additionalProperties": false,
+              "description": "Only this part, in pixels from the top left of id",
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "width": {
+                  "type": "number",
+                  "minimum": 1
+                },
+                "height": {
+                  "type": "number",
+                  "minimum": 1
+                }
+              }
+            },
+            "pad": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2000,
+              "description": "Pixels to show around a layer"
+            },
+            "unless": {
+              "type": "string",
+              "description": "key of an earlier picture. If it would look the same, the answer is only unchanged: true"
             }
           },
-          "required": [
-            "id"
-          ],
           "additionalProperties": false
         }
       },
@@ -725,7 +850,7 @@
                 "minLength": 1,
                 "maxLength": 80
               },
-              "description": "Optional list of CSS property names to include"
+              "description": "Only these CSS properties"
             }
           },
           "required": [
@@ -758,6 +883,17 @@
                 "description": "Artboard or layer ID"
               },
               "description": "1 to 100 artboard or layer IDs to inspect"
+            },
+            "fields": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 30,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40
+              },
+              "description": "Only these fields, such as bounds, canvasBounds, children, textContent, styles"
             }
           },
           "required": [

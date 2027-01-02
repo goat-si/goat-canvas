@@ -7,7 +7,7 @@ import { composeFrames, type FrameRecord, parseComment, parseFrame, parseIndex, 
 import { createDemoDoc } from "../src/core/seed.ts";
 import type { CanvasDoc } from "../src/core/types.ts";
 import type { McpHost } from "../src/mcp/engine.ts";
-import { chromeScreenshot } from "./chromeShot.ts";
+import { chromePicture, chromeScreenshot } from "./chromeShot.ts";
 
 /** A canvas document in one JSON file, made of the same records the app stores. */
 interface FileFormat {
@@ -158,6 +158,7 @@ export async function openFileHost(path: string | null, demo: boolean): Promise<
     reply: (id, author, body) => save(replyToComment(doc, id, author, body)),
     resolve: (id, resolved) => save(resolveComment(doc, id, resolved)),
     screenshot: (id, scale) => chromeScreenshot(doc, id, scale),
+    picture: (request) => chromePicture(doc, request),
     async exclusive(writes, work) {
       if (!path) return work();
       const run = async () => {

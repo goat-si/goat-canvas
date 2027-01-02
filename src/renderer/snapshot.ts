@@ -56,8 +56,11 @@ export function buildForeignObjectSvg(params: {
   readonly cropY: number;
   readonly cropWidth: number;
   readonly cropHeight: number;
-  readonly scale: ExportScale;
+  readonly scale: number;
   readonly bodyHtml: string;
+  /** The exact size of the picture. Without it, the size of the crop at this scale. */
+  readonly outWidth?: number;
+  readonly outHeight?: number;
   readonly background?: SnapshotBackground;
   readonly fontFallback?: string;
 }): string {
@@ -70,9 +73,11 @@ export function buildForeignObjectSvg(params: {
 code,kbd,pre{font-family:${MONO};}
 `;
   const css = escapeCss(`${SHADOW_CSS}\n${extraCss}`);
-  const outW = Math.max(1, Math.round(cropWidth * scale));
-  const outH = Math.max(1, Math.round(cropHeight * scale));
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="${cropX} ${cropY} ${cropWidth} ${cropHeight}"><foreignObject x="0" y="0" width="${frameWidth}" height="${frameHeight}"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${frameWidth}px;height:${frameHeight}px;background:${escapeXml(wrapperBg)}"><style>${css}</style>${bodyHtml}</div></foreignObject></svg>`;
+  const outW = params.outWidth ?? Math.max(1, Math.round(cropWidth * scale));
+  const outH = params.outHeight ?? Math.max(1, Math.round(cropHeight * scale));
+  // A size in whole pixels can be a little off the proportions of the crop. Stretching avoids an empty edge.
+  const stretch = params.outWidth === undefined ? "" : ' preserveAspectRatio="none"';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}"${stretch} viewBox="${cropX} ${cropY} ${cropWidth} ${cropHeight}"><foreignObject x="0" y="0" width="${frameWidth}" height="${frameHeight}"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${frameWidth}px;height:${frameHeight}px;background:${escapeXml(wrapperBg)}"><style>${css}</style>${bodyHtml}</div></foreignObject></svg>`;
 }
 
 /**
@@ -144,6 +149,15 @@ function inlineComputedFonts(root: Element, fallbackFont: string): void {
     for (const child of el.children) walk(child);
   };
   walk(root);
+}
+
+/** Writes down what an artboard takes from around it, so that it looks the same inside a picture. */
+export function prepareForPicture(doc: CanvasDoc, frameId: string, rootEl: Element, fontFallback = SANS): void {
+  inlineComputedFonts(rootEl, fontFallback);
+  const rootNode = doc.nodes[frameId];
+  if (rootEl instanceof HTMLElement && rootNode && !hasExplicitBg(resolveStyleTokens(rootNode.styles, doc.tokens))) {
+    rootEl.style.backgroundColor = DEFAULT_ARTBOARD_BG;
+  }
 }
 
 /** Isolates a sub-layer inside its artboard by hiding non-target elements without altering layout geometry. */

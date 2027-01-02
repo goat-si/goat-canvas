@@ -1,5 +1,6 @@
 export const GUIDE_TOPICS = [
   "canvas-instructions",
+  "short-edits",
   "tokens-and-themes",
   "components-and-overrides",
   "tailwind-and-export",
@@ -23,10 +24,12 @@ const GUIDES: Readonly<Record<GuideTopic, GuideDocument>> = {
 GOAT Canvas stores designs as sanitized HTML/CSS artboards organized into pages, layers, reusable components, and design tokens.
 
 ## Core Loop
-1. **Discover** document state with \`list_frames\`, \`list_tokens\`, \`read_selection\`, or \`find_layers\`.
-2. **Inspect** structure and geometry using \`read_layers\`, \`measure_layers\`, \`read_styles\`, and \`list_fonts\`.
-3. **Edit atomically** via \`patch_layers\`, \`import_html\`, \`patch_tokens\`, or \`patch_pages\`.
-4. **Verify visually** with \`screenshot\` and export production code with \`read_code\`.
+1. **Look around** with \`read_layers\` and \`screenshot\`. Both take a page ID for everything on a page, an artboard ID or a layer ID. \`list_frames\` lists pages.
+2. **Edit** with \`patch_layers\`. It finds layers by name or text, so a known layer needs no read first. Read \`short-edits\` before you copy a screen, use a part again, or change the same thing in many places.
+3. **Check** the layer you changed: \`screenshot({ id, pad: 40 })\`. Look at the whole artboard once at the end: \`screenshot({ id, maxWidth: 720 })\`.
+4. **Export** with \`read_code\`. Its answers are large. Ask for the layer you need.
+
+Other tools: \`import_html\` (HTML+Tailwind), \`patch_tokens\`, \`patch_pages\`, \`measure_layers\`, \`read_styles\`, \`list_fonts\`.
 
 ## Concurrency & Safety
 - Pass the frame \`rev\` you read as \`expectedRev\` on \`patch_layers\`, \`import_html\`, \`create_component\`, \`instantiate_component\`, and \`patch_pages\` (when deleting pages). When an edit touches multiple artboards (including linked component instances), pass \`{ [artboardId]: rev }\`.
@@ -35,10 +38,49 @@ GOAT Canvas stores designs as sanitized HTML/CSS artboards organized into pages,
 
 ## More Guides
 Call \`read_guide\` with:
+- \`short-edits\` — Editing, copying and reusing layers in few characters
 - \`tokens-and-themes\` — Design tokens (4 kinds), \`$token\` bindings, and \`@theme\` CSS export
 - \`components-and-overrides\` — Reusable masters, linked instances, and local overrides
 - \`tailwind-and-export\` — Importing HTML+Tailwind markup and exporting React/HTML/CSS
 - \`layout-and-typography\` — Flexbox/grid sizing, bounds inspection, and font discovery`,
+  },
+  "short-edits": {
+    topic: "short-edits",
+    title: "Short Edits",
+    content: `# Short Edits
+
+All of this is one \`patch_layers\` call: one undo step, all ops or none.
+
+## Edit without reading
+\`{"op":"update","find":"Pay now","text":"Pay later","styles":{"color":"#0b6b45"}}\`
+- \`find\` is a name or a text, or an object: \`{"name":"Title","in":"Checkout","tag":"h1","nth":1}\`. \`in\` takes the name or ID of an artboard or the ID of a layer.
+- Whole names and texts win over parts of them. Several matches are refused, and the error lists them with IDs. Then add \`in\`, \`tag\` or \`nth\`, or use the ID.
+- \`"all":true\` changes every match. Instances follow their component and are left out.
+- The answer names the layers in \`found\`.
+
+## Copy a screen and change it
+\`[{"op":"duplicate","find":"Checkout","as":"b","name":"Checkout, error","styles":{"left":1520,"top":0}},
+ {"op":"update","find":{"name":"Title","in":"@b"},"text":"Payment failed"},
+ {"op":"delete","find":{"name":"Total","in":"@b"}}]\`
+\`as\` names what an op makes. Later ops write \`@b\` for its ID, also in \`nodeId\` and \`parentId\`.
+
+## Use a part again
+In the \`html\` of insert, replace and import_html, write a reference instead of the markup:
+\`<use-layer name="Rail" in="Checkout"/>\` or \`<use-layer id="n4k2..."/>\`
+With changes inside the copy, by name or text:
+\`<use-layer name="Row 1" in="Inbox" rename="Row 2" style="color:#5c636b"><set name="Title">New order</set><set name="Time" style="color:#0b6b45">09:41</set></use-layer>\`
+- It makes a copy. If the layer is a component, it makes a linked instance, and later changes of the component reach it.
+- To keep a set of icons and parts, put them by name on an artboard of their own, such as "Parts".
+
+## Change one drawing everywhere
+\`{"op":"replace","find":{"name":"Icon bell"},"all":true,"node":{"html":"<svg ...>...</svg>"}}\`
+Drawings without a name: \`"find":{"like":"<ID of one of them>"}\` finds the same drawing in any size or color. A replaced layer keeps its ID and place.
+
+## Rewrite a part
+\`read_layers({ id, format: "brief" })\` gives short HTML in which drawings are references. Change it and send it back with replace.
+
+## Many artboards
+One \`update\` op each sets name, \`left\` and \`top\`. \`patch_pages\` makes and renames pages.`,
   },
   "tokens-and-themes": {
     topic: "tokens-and-themes",
@@ -114,7 +156,8 @@ When editing a master component whose instances live on other artboards, propaga
 ## Inspecting Geometry & Computed Styles
 - \`measure_layers({ ids })\` inspects 1–100 nodes in one call, returning artboard-local \`bounds\`, \`canvasBounds\`, \`measured\` (\`true\` from live DOM \`getBoundingClientRect()\`, \`false\` from deterministic layout estimation), \`textContent\`, component/instance metadata, \`rev\`, and \`notFound[]\`.
 - \`read_styles({ ids, properties? })\` returns effective cascaded styles for 1–100 nodes with every \`$token\` expanded to its resolved CSS value plus \`notFound[]\`.
-- \`find_layers({ query?, tag?, styleFilters?, frameId?, limit? })\` filters layers by text, tag, or resolved CSS properties (with color normalization) and returns a \`byFrame\` breakdown alongside matched layers.
+- \`find_layers({ query?, tag?, like?, styleFilters?, frameId?, limit? })\` filters layers by text, tag, drawing, or resolved CSS properties (with color normalization) and returns a \`byFrame\` breakdown alongside matched layers.
+- Answers stay below 4,000 characters unless you ask for more. \`truncated\` and \`hint\` say what is missing and how to get it.
 
 ## Managing Pages with \`patch_pages\`
 - \`patch_pages({ ops, expectedRev?, label? })\` atomically creates, renames, reorders, or deletes pages in one undo step.

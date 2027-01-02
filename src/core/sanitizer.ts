@@ -1,7 +1,7 @@
 import { mergeRecord, oneLine, parseDeclarations, RASTER_DATA_URL, rejectCssValue, sanitizeStyles } from "./css.ts";
-import { type HtmlChild, type HtmlElement, parseHtml, svgCase, VOID_TAGS } from "./html.ts";
+import { type HtmlChild, type HtmlElement, parseHtml, svgCase, USE_TAG, VOID_TAGS } from "./html.ts";
 import { isId } from "./ids.ts";
-import type { AttrInput, LayerNodeInput, LayerTreeInput } from "./types.ts";
+import type { AttrInput, LayerNodeInput, LayerQuery, LayerTreeInput, UseEdit, UseInput } from "./types.ts";
 
 const HTML_TAGS = new Set(
   `div section article aside header footer main nav figure figcaption address h1 h2 h3 h4 h5 h6 p span a strong b em i u s small
@@ -52,6 +52,10 @@ export interface CleanNode {
   readonly children: CleanNode[];
   readonly hidden?: boolean;
   readonly locked?: boolean;
+  /** The caller gave this name. Otherwise it follows from the content. */
+  readonly named?: boolean;
+  /** Stands for a layer of the document. `patch.ts` puts it here, with these styles and name on top. */
+  readonly use?: UseInput;
 }
 
 export const isSvgTag = (tag: string) => SVG_TAGS.has(tag) && !HTML_TAGS.has(tag);
@@ -156,11 +160,47 @@ function defaultName(tag: string, text: string | undefined, styles: Readonly<Rec
   return isSvgTag(tag) ? tag : "Box";
 }
 
+export class UseError extends Error {}
+
 interface Budget {
   nodes: number;
+  /** References to layers are only for callers that can look them up. Elsewhere the element is an unknown one. */
+  readonly uses: boolean;
 }
 
-function cleanTree(input: LayerTreeInput, dropped: string[], budget: Budget, depth: number): CleanNode | null {
+/** Whether this input can hold references to layers. */
+export const mayUse = (input: LayerNodeInput): boolean => ("html" in input ? typeof input.html === "string" && input.html.toLowerCase().includes(USE_TAG) : JSON.stringify(input).includes('"use"') || JSON.stringify(input).includes(USE_TAG));
+
+/** `<use-layer name="Row" in="Inbox" style="..."><set name="Title" style="...">New words</set></use-layer>` */
+export function readUse(element: HtmlElement): UseInput {
+  const query = ({ id, name, text, tag, in: scope, nth }: Record<string, string>): string | LayerQuery => (id ? id : {
+    ...(name ? { name } : {}), ...(text ? { text } : {}), ...(tag ? { tag } : {}), ...(scope ? { in: scope } : {}), ...(nth ? { nth: Number(nth) } : {}),
+  });
+  const inside = element.children.filter((child) => typeof child !== "string" || child.trim() !== "");
+  return {
+    use: query(element.attrs), ...(element.attrs.rename ? { name: element.attrs.rename } : {}), ...(element.attrs.style ? { styles: parseDeclarations(oneLine(element.attrs.style)) } : {}),
+    set: inside.map((child): UseEdit => {
+      if (typeof child === "string" || child.tag !== "set" || child.children.some((part) => typeof part !== "string")) {
+        throw new UseError(`<${USE_TAG}> holds only <set name="...">text</set>. Close it with /> if nothing is set`);
+      }
+      const { style, hidden, ...wanted } = child.attrs;
+      const text = child.children.join("");
+      return { find: query(wanted), ...(child.children.length > 0 ? { text } : {}), ...(style ? { styles: parseDeclarations(oneLine(style)) } : {}), ...(hidden !== undefined ? { hidden: hidden !== "false" } : {}) };
+    }),
+  };
+}
+
+function cleanTree(input: LayerTreeInput | UseInput, dropped: string[], budget: Budget, depth: number): CleanNode | null {
+  if ("use" in input) {
+    if (!budget.uses || depth > MAX_DEPTH || budget.nodes >= MAX_NODES) {
+      dropped.push(`<${USE_TAG}>: ${budget.uses ? "nested too deep or too many layers" : "only an agent's edit can use a layer again"}`);
+      return null;
+    }
+    budget.nodes += 1;
+    // An import has been through here once already. Then the reference is inside a checked layer.
+    const use = typeof input.use === "object" && "use" in input.use ? (input.use as UseInput) : input;
+    return { tag: "div", name: "", styles: {}, attrs: {}, children: [], use };
+  }
   const rawTag = typeof input.tag === "string" ? input.tag.trim() : input.text !== undefined && !input.children ? "p" : "div";
   let tag = HTML_TAGS.has(rawTag.toLowerCase()) ? rawTag.toLowerCase() : svgCase(rawTag);
   if (FORBIDDEN.has(rawTag.toLowerCase())) {
@@ -202,6 +242,7 @@ function cleanTree(input: LayerTreeInput, dropped: string[], budget: Budget, dep
     ...(isId(input.id) ? { id: input.id } : {}),
     tag,
     name: name || defaultName(tag, text, styles),
+    ...(name ? { named: true } : {}),
     ...(text !== undefined ? { text } : {}),
     styles,
     attrs,
@@ -222,7 +263,8 @@ export function cleanText(text: string): string {
   return text.slice(0, MAX_TEXT).replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffe\uffff]/g, "").toWellFormed();
 }
 
-function htmlToTree(element: HtmlElement): LayerTreeInput {
+function htmlToTree(element: HtmlElement, uses: boolean): LayerTreeInput | UseInput {
+  if (uses && element.tag === USE_TAG) return readUse(element);
   const keepSpace = element.tag === "pre" || element.tag === "textarea";
   const parts = element.children.filter((child) => typeof child !== "string" || keepSpace || child.trim() !== "" || isInlineGap(element, child));
   const name = element.attrs["data-name"] ?? element.attrs["aria-label"];
@@ -236,7 +278,7 @@ function htmlToTree(element: HtmlElement): LayerTreeInput {
   return {
     ...base,
     children: parts.map((part, index) => {
-      if (typeof part !== "string") return htmlToTree(part);
+      if (typeof part !== "string") return htmlToTree(part, uses);
       let text = squeeze(part);
       if (index === 0) text = text.trimStart();
       if (index === parts.length - 1) text = text.trimEnd();
@@ -264,16 +306,16 @@ function cleanInput(input: LayerNodeInput, dropped: string[], budget: Budget, de
     }
     return parseHtml(input.html)
       .filter((child: HtmlChild) => typeof child !== "string" || child.trim() !== "")
-      .map((child) => cleanTree(typeof child === "string" ? { tag: "p", text: child.replace(/\s+/g, " ").trim() } : htmlToTree(child), dropped, budget, depth))
+      .map((child) => cleanTree(typeof child === "string" ? { tag: "p", text: child.replace(/\s+/g, " ").trim() } : htmlToTree(child, budget.uses), dropped, budget, depth))
       .filter((node) => node !== null);
   }
   const node = cleanTree(input, dropped, budget, depth);
   return node ? [node] : [];
 }
 
-/** Turns one insert input into checked layers. An HTML fragment may give more than one. */
-export function sanitizeInput(input: LayerNodeInput, dropped: string[]): CleanNode[] {
-  return cleanInput(input, dropped, { nodes: 0 }, 0);
+/** Turns one insert input into checked layers. An HTML fragment may give more than one. `uses` allows references to layers. */
+export function sanitizeInput(input: LayerNodeInput, dropped: string[], uses = false): CleanNode[] {
+  return cleanInput(input, dropped, { nodes: 0, uses }, 0);
 }
 
 const URL_REF = /url\(\s*(["']?)#([\w-]+)\1\s*\)/g;
