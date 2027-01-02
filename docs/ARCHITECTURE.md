@@ -212,7 +212,8 @@ takes without knowing better.
   nothing that an older version does not know. Only `patch_layers` resolves it. In `import_html`, and in code that a person pastes,
   it is an unknown element like any other, so that HTML from elsewhere cannot copy layers out of a document. One batch copies at
   most 20,000 layers this way.
-- **`replace` continues what was there.** A layer inside keeps its ID, links and state if its tag, name and place stay. A
+- **`replace` continues what was there.** A layer inside keeps its ID if it reads the same, or if tag, name and place stay. Layers with a link,
+  a state or a comment are never matched by guessing: `brief` writes their ID down. What is lost anyway is named in `notes`. A
   component never disappears by the way: the call is refused.
 - **Parts are components.** A part is found by the name of a master. There is no second list of names to keep in step.
 - **Pictures have a key** (`src/core/picture.ts`) made from the exported markup, not from `rev`: a new name raises `rev` and looks
