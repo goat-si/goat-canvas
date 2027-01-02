@@ -2,13 +2,19 @@ import { escapeAttr, escapeText } from "./codegen.ts";
 import { toKebab, UNITLESS } from "./css.ts";
 import { decodeEntities, VOID_TAGS } from "./html.ts";
 
-/** What is wrong with the code, and in which line. */
+/** What stands in the way: a value that only the running program knows, a component of the program, or code that cannot be read. */
+export type JsxProblem = "value" | "component" | "code";
+/** What is wrong with the code, and in which line. `part` is the piece of code that it is about. */
 export class JsxError extends Error {
   readonly line: number;
-  constructor(message: string, line: number) {
+  readonly kind: JsxProblem;
+  readonly part: string;
+  constructor(message: string, line: number, kind: JsxProblem, part: string) {
     super(message);
     this.name = "JsxError";
     this.line = line;
+    this.kind = kind;
+    this.part = part;
   }
 }
 
@@ -28,9 +34,8 @@ const IGNORED = /^(key|ref|on[A-Z]\w*|dangerouslySetInnerHTML|suppress\w+)$/;
  */
 export function jsxToHtml(source: string): string {
   let at = startOf(source);
-  const lineAt = (index: number) => source.slice(0, index).split("\n").length;
-  const fail = (message: string, index = at): never => {
-    throw new JsxError(message, lineAt(index));
+  const fail = (message: string, kind: JsxProblem = "code", part = ""): never => {
+    throw new JsxError(message, source.slice(0, at).split("\n").length, kind, part);
   };
   const space = () => {
     for (;;) {
@@ -49,14 +54,18 @@ export function jsxToHtml(source: string): string {
     at += text.length;
   };
   /** The expression from here to the end of its braces, for a message. */
-  const shown = () => source.slice(at, at + 40).split(/[\n}]/)[0]!.trim();
+  /** A value that is not written out. It is named by how it begins. */
+  const unknown = (): never => {
+    const part = `{${source.slice(at, at + 40).split(/[\n}]/)[0]!.trim()}}`;
+    return fail(`${part} depends on the running program. Write the value itself`, "value", part);
+  };
 
   const quoted = (): string => {
     const quote = source[at]!;
     let text = "";
     for (at += 1; source[at] !== quote; at += 1) {
       if (at >= source.length || (quote !== "`" && source[at] === "\n")) fail("a text is not closed");
-      if (quote === "`" && source.startsWith("${", at)) fail("a text with ${...} depends on the running program");
+      if (quote === "`" && source.startsWith("${", at)) fail("a text with ${...} depends on the running program", "value", "${...}");
       if (source[at] !== "\\") {
         text += source[at];
         continue;
@@ -81,7 +90,7 @@ export function jsxToHtml(source: string): string {
       at += word.length;
       return word === "true" ? true : word === "false" ? false : word === "null" || word === "undefined" ? null : Number(word);
     }
-    if (char !== "{" || depth > 2) return fail(`{${shown()}} depends on the running program. Write the value itself`);
+    if (char !== "{" || depth > 2) return unknown();
     at += 1;
     const result: Record<string, Literal> = {};
     for (;;) {
@@ -91,7 +100,7 @@ export function jsxToHtml(source: string): string {
         return result;
       }
       const key = source[at] === '"' || source[at] === "'" ? quoted() : /^[A-Za-z_$][\w$]*/.exec(source.slice(at, at + 80))?.[0];
-      if (!key) return fail(`{${shown()}} depends on the running program. Write the value itself`);
+      if (!key) return unknown();
       if (source[at - 1] !== '"' && source[at - 1] !== "'") at += key.length;
       space();
       if (source[at] !== ":") fail(`${key} has no written value`);
@@ -99,7 +108,7 @@ export function jsxToHtml(source: string): string {
       Object.defineProperty(result, key, { value: literal(depth + 1), enumerable: true, configurable: true });
       space();
       if (source[at] === ",") at += 1;
-      else if (source[at] !== "}") fail(`{${shown()}} depends on the running program. Write the value itself`);
+      else if (source[at] !== "}") unknown();
     }
   };
   /** One expression in braces. The next character after it is the closing brace, or the expression was more than a literal. */
@@ -110,7 +119,7 @@ export function jsxToHtml(source: string): string {
     space();
     if (source[at] !== "}") {
       at = start;
-      fail(`{${shown()}} depends on the running program. Write the value itself`);
+      unknown();
     }
     at += 1;
     return value;
@@ -135,7 +144,7 @@ export function jsxToHtml(source: string): string {
     let html = "";
     for (;;) {
       space();
-      if (source[at] === "{") fail("{...} passes on values of the running program. Write the attributes out");
+      if (source[at] === "{") fail("{...} passes on values of the running program. Write the attributes out", "value", "{...}");
       const name = /^[A-Za-z_][\w:.-]*/.exec(source.slice(at, at + 100))?.[0];
       if (!name) return html;
       at += name.length;
@@ -171,7 +180,7 @@ export function jsxToHtml(source: string): string {
     take("<");
     space();
     const name = /^[A-Za-z][\w.:-]*/.exec(source.slice(at, at + 100))?.[0] ?? "";
-    if (/^[A-Z]|\./.test(name)) fail(`<${name}> is a component of the program. Only HTML elements can be drawn`);
+    if (/^[A-Z]|\./.test(name)) fail(`<${name}> is a component of the program. Only HTML elements can be drawn`, "component", `<${name}>`);
     at += name.length;
     const isSvg = inSvg || name === "svg";
     const attrs = name ? attributes(isSvg) : "";
@@ -213,7 +222,7 @@ export function jsxToHtml(source: string): string {
         at += 1;
         continue;
       }
-      if (source[at] === "<") fail("an element in {...} depends on the running program");
+      if (source[at] === "<") fail("an element in {...} depends on the running program", "value", "{<...>}");
       at = start;
       const value = braced();
       if (value !== null && typeof value === "object") fail("an object cannot be shown");

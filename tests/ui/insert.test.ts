@@ -68,6 +68,15 @@ describe("the place of a new layer", () => {
 });
 
 describe("pasted HTML", () => {
+  it("reads JSX whose values are written out, and says where only the program knows one", () => {
+    const report = previewImport('export function Card() {\n  return (\n    <section className="p-4" style={{ color: "red" }} onClick={() => go()}>\n      <h2>Hi</h2>\n      <br />\n    </section>\n  );\n}', { width: 390 });
+    expect(report).toMatchObject({ layers: 3, dropped: [], note: null, root: { tag: "section", styles: { color: "red", "padding-top": "16px" } } });
+    expect(previewImport("<div>\n  <p className=\"a\">{name}</p>\n</div>")).toMatchObject({ root: null, layers: 0, note: expect.stringContaining("only the running program knows"), values: { line: 2, part: "{name}" } });
+    expect(previewImport("<Card className=\"a\" />")).toMatchObject({ root: null, note: expect.stringContaining("is a component"), values: { part: "<Card>" } });
+    expect(previewImport("<p className=\"a\">open")).toMatchObject({ root: null, note: expect.stringContaining("cannot be read"), values: { line: 1 } });
+    // Braces in HTML are only words.
+    expect(previewImport("<p>{{ name }}</p>")).toMatchObject({ root: { tag: "p", text: "{{ name }}" }, note: null });
+  });
   it("takes the body of a whole page and keeps its styles", () => {
     const { root, dropped } = previewImport('<!doctype html><html><head><title>x</title></head><body style="color: red"><p>Hi</p></body></html>');
     expect(root).toMatchObject({ tag: "div", styles: { color: "red" }, children: [{ tag: "p", text: "Hi" }] });
@@ -84,7 +93,6 @@ describe("pasted HTML", () => {
     for (const source of ["", "   ", "just words", "<script>1</script>"]) expect(previewImport(source).root, source).toBeNull();
   });
   it("resolves utilities at the target width, respects inline CSS and reports unsupported classes", () => {
-    expect(previewImport('return (<div className="p-4">Hi</div>)').note).toMatch(/React/);
     expect(previewImport('<div class="p-4 md:p-6 unknown">Hi</div>', { width: 390 })).toMatchObject({
       root: { styles: { "padding-top": "16px" } }, dropped: ["class unknown: not supported"],
     });
