@@ -231,6 +231,7 @@ stored record by record (`DocSync.transact`, `src/storage/agentWrite.ts`, `src/a
 
 The caller hears after 10 seconds at the latest, because GOAT gives an app tool 15. After the answer the call writes nothing more.
 The calls of one window run one after another. They do not hold up the person's saves.
+On a host without revisions nothing would stop the two from overlapping. There the person's save waits for the call.
 
 | Outcome of an artboard | Meaning |
 |---|---|

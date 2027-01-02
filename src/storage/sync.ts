@@ -262,6 +262,14 @@ export class DocSync {
     return this.chain;
   }
 
+  /** Without revisions nothing stops an agent's write and a save of the person from overlapping, so there they wait for each other. */
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    if (this.storage.optimistic) return work();
+    return new Promise((resolve, reject) => {
+      void this.enqueue(() => work().then(resolve, reject)).then(() => reject(new Error("storage_closed")));
+    });
+  }
+
   /** Reads this record again with the next news, also if no news of it comes. */
   private askAgain(key: string): void {
     this.news.set(key, { key, rev: Math.max(this.news.get(key)?.rev ?? 0, (this.slots.get(key)?.rev ?? 0) + 1), op: "set", source: UNCLEAR });
@@ -335,18 +343,21 @@ export class DocSync {
       if (isLate || this.stopped || !this.started) return write(this.stored());
       // What the person has done so far comes first, if the storage takes it.
       await this.flush();
-      run = write(this.stored());
-      if (isLate) return run;
-      this.running = run;
-      try {
-        await run.run();
-      } catch (error) {
-        if (error instanceof Rejected) throw error.reason;
-        run.code ??= errorCode(error);
-      } finally {
-        await this.show(run);
-      }
-      return run;
+      const rejections: Rejected[] = [];
+      const own = await this.inTurn(async () => {
+        const now = write(this.stored());
+        run = now;
+        if (isLate) return now;
+        this.running = now;
+        await now.run().catch((error: unknown) => {
+          if (error instanceof Rejected) rejections.push(error);
+          else now.code ??= errorCode(error);
+        });
+        return now;
+      });
+      await this.show(own);
+      if (rejections[0]) throw rejections[0].reason;
+      return own;
     };
     // The limit counts from the call, because what comes before it can be what takes so long.
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -384,6 +395,8 @@ export class DocSync {
       await this.readNews();
     });
     isShown();
+    // What the person has done meanwhile had to wait. Not every host tells this window of its own writes, which would start the save too.
+    this.noteChange();
     const publish = (only: readonly string[]) => {
       const step = run.stepOf(only);
       if (step) run.change!.publish(step, run.change!.changed.filter((id) => this.host.getDoc().nodes[id]));
@@ -1090,6 +1103,12 @@ export class DocSync {
       // Unsaved edits: the pending save meets the conflict path, which keeps both versions.
       if (this.pending().includes(key)) this.schedule(0);
       return false;
+    }
+    if (dirty && key.startsWith(FRAME_PREFIX)) {
+      // Without revisions nothing refuses the pending save, and it would write over the newer version. So the two meet here.
+      const survey = surveyOf(doc, this.slots);
+      await this.conflict(survey, key, this.valueOf(survey.doc, key, survey), this.recordOf(survey.doc, key));
+      return !this.held.has(key);
     }
     if (!value || !key.startsWith(FRAME_PREFIX)) {
       const index = key === INDEX_KEY && value ? parseIndex(value) : null;

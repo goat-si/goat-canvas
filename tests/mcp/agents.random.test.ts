@@ -17,10 +17,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** Whether a layer is in `root`. */
+const isIn = ({ nodes }: CanvasDoc, id: string, root: string): boolean => id === root || (nodes[id]?.parentId ? isIn({ nodes } as CanvasDoc, nodes[id].parentId, root) : false);
+
 /** What the operations make of a document. Nothing if they do not fit. */
 function attempt(doc: CanvasDoc, ops: readonly LayerPatchOp[]): CanvasDoc {
   try {
-    return applyLayerPatches(doc, ops).doc;
+    const after = applyLayerPatches(doc, ops).doc;
+    // While a change of two artboards is on its way, an instance can differ from its component for a moment and does not follow it.
+    // What is taken out of the component leaves the instance all the same, because the call works on the finished version.
+    const masterOf = (id: string): string | undefined => after.nodes[id]?.instanceOf ?? (after.nodes[id]?.parentId ? masterOf(after.nodes[id].parentId) : undefined);
+    const isLeft = ({ id, sourceId }: LayerNode) => {
+      const master = sourceId && masterOf(id);
+      return Boolean(master && isIn(doc, sourceId, master) && !isIn(after, sourceId, master));
+    };
+    return { ...after, nodes: Object.fromEntries(Object.entries(after.nodes).filter(([, node]) => !isLeft(node))) };
   } catch {
     return doc;
   }
