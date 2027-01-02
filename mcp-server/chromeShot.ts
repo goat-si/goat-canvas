@@ -50,14 +50,19 @@ export async function chromePicture(doc: CanvasDoc, request: PictureRequest): Pr
     if (boxes.some((box) => box === null)) throw new ToolError("screenshot_failed", "A hidden or empty layer has no picture");
     const plan = planPicture(boxes as Box[], request);
     const isSheet = boxes.length > 1;
+    const clear = request.transparent === true;
     const tiles = plan.tiles.map((tile, i) => {
       const box = boxes[i]!;
+      const id = request.ids[i]!;
+      const isBoard = id === boards[i]!.id;
+      // Everything around the layer keeps its room and is not drawn.
+      const only = !clear ? "" : isBoard ? `<style>[data-node-id="${id}"]{background:transparent!important}</style>` : `<style>[data-node-id="${boards[i]!.id}"],[data-node-id="${boards[i]!.id}"] *{visibility:hidden}[data-node-id="${id}"],[data-node-id="${id}"] *{visibility:visible!important}</style>`;
       const label = isSheet ? `<div class="l" style="left:${tile.x}px;top:${tile.y - LABEL}px;width:${tile.width}px">${i + 1}. ${escapeText(doc.nodes[request.ids[i]!]!.name)}</div>` : "";
-      return `${label}<div class="t" style="left:${tile.x}px;top:${tile.y}px;width:${tile.width}px;height:${tile.height}px"><div class="i" style="left:${-box.x * plan.scale}px;top:${-box.y * plan.scale}px;width:${boards[i]!.width}px;height:${boards[i]!.height}px;transform:scale(${plan.scale})">${exportInlineHtml(doc, boards[i]!.id)}</div></div>`;
+      return `${label}<div class="t" style="left:${tile.x}px;top:${tile.y}px;width:${tile.width}px;height:${tile.height}px"><div class="i" style="left:${-box.x * plan.scale}px;top:${-box.y * plan.scale}px;width:${boards[i]!.width}px;height:${boards[i]!.height}px;transform:scale(${plan.scale})">${only}${exportInlineHtml(doc, boards[i]!.id, { includeNodeIds: clear })}</div></div>`;
     });
-    await writeFile(file, page(`body{background:${isSheet ? SHEET_BACKGROUND : "#ffffff"}}.t,.i,.l{position:absolute}.t{overflow:hidden;background:#ffffff}.i{transform-origin:0 0}.l{font:12px/${LABEL}px system-ui,sans-serif;color:#111827;white-space:nowrap;overflow:hidden}`, tiles.join("")));
+    await writeFile(file, page(`body{background:${clear ? "transparent" : isSheet ? SHEET_BACKGROUND : "#ffffff"}}.t,.i,.l{position:absolute}.t{overflow:hidden;background:${clear ? "transparent" : "#ffffff"}}.i{transform-origin:0 0}.l{font:12px/${LABEL}px system-ui,sans-serif;color:#111827;white-space:nowrap;overflow:hidden}`, tiles.join("")));
     const picture = join(folder, "picture.png");
-    await start([`--screenshot=${picture}`], plan.width, plan.height);
+    await start([`--screenshot=${picture}`, ...(clear ? ["--default-background-color=00000000"] : [])], plan.width, plan.height);
     const data = await readFile(picture);
     return { dataUrl: `data:image/png;base64,${data.toString("base64")}`, width: data.readUInt32BE(16), height: data.readUInt32BE(20), scale: plan.scale };
   } finally {

@@ -238,6 +238,18 @@ export function alignLayerPatches(doc: CanvasDoc, nodeIds: readonly string[], mo
   });
 }
 
+/** Patches that move artboards and absolute layers by these distances in px. Layers whose place cannot be told are left out. */
+export function moveLayerPatches(doc: CanvasDoc, moves: readonly { readonly id: string; readonly x: number; readonly y: number }[], options: GeometryOptions = {}): LayerPatchOp[] {
+  return moves.flatMap(({ id, x, y }): LayerPatchOp[] => {
+    const rect = layerRect(doc, id, options);
+    if (!rect || !isFree(doc, id)) return [];
+    const styles = Object.assign({}, ...([["x", x], ["y", y]] as const).map(([axis, by]) => (Math.abs(by) < EXACT ? {} : shift(doc, id, axis, by, rect, options) ?? {}))) as StyleInput;
+    return Object.keys(styles).length > 0 ? [{ op: "update_style", nodeId: id, styles }] : [];
+  });
+}
+/** Artboards and absolute layers have a place of their own. Everything else follows the layout of its parent. */
+export const hasOwnPlace = (doc: CanvasDoc, id: string): boolean => Object.hasOwn(doc.nodes, id) && isFree(doc, id);
+
 function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const half = Math.floor(sorted.length / 2);

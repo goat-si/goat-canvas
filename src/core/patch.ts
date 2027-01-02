@@ -5,7 +5,7 @@ import { findLayers, pathOf } from "./find.ts";
 import { createId, isId } from "./ids.ts";
 import { type CleanNode, cleanName, isContainerTag, isVoidTag, mayUse, sanitizeAttrs, sanitizeInput, takeText, UseError } from "./sanitizer.ts";
 import { changedNodes, isInside, rootIdOf, shallowEqual, subtreeIds } from "./tree.ts";
-import { createAuthor, noteEdits } from "./versions.ts";
+import { createAuthor, noteEdits, withOverrides } from "./versions.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode, LayerNodeInput, LayerPatchOp, LayerQuery, LayerTreeInput, LoosePatchOp, PatchResult, StyleInput, UseEdit, UseInput } from "./types.ts";
 
 export type PatchErrorCode = "invalid_op" | "not_found" | "invalid_target" | "id_in_use" | "ambiguous";
@@ -441,6 +441,18 @@ function replaceLayer(context: Context, op: LoosePatchOp): void {
   context.created.push(id);
 }
 
+/** Lets go of local changes of an instance, or of one layer in it. The next propagation fills in what the component has. */
+function resetOverrides(context: Context, op: LoosePatchOp, nodeId: string): void {
+  const { nodes } = context.draft;
+  const node = nodeAt(context, nodeId);
+  if (!node.instanceOf && !node.sourceId) fail(context, "invalid_target", `"${node.name}" is not an instance and not a layer of one`);
+  const isMeant = (field: string) => !op.fields || op.fields.some((wanted) => field === wanted || field.startsWith(`${wanted}.`));
+  for (const id of node.instanceOf ? subtreeIds(nodes, node.id) : [node.id]) {
+    const layer = nodes[id]!;
+    if (layer.overrides?.some(isMeant)) nodes[id] = withOverrides(layer, layer.overrides.filter((field) => !isMeant(field)));
+  }
+}
+
 /** The whole new text of a layer if only a part of it changes. */
 function textOf(context: Context, nodeId: string, { old, text }: LoosePatchOp): string {
   const now = nodeAt(context, nodeId).text ?? "";
@@ -751,6 +763,10 @@ export function applyLayerPatches(doc: CanvasDoc, ops: readonly (LayerPatchOp | 
     if (op.op === "arrange") {
       if (targets.length === 0) fail(context, "not_found", "there is no artboard to arrange");
       arrange(context, op, targets);
+    } else if (op.op === "reset_overrides") {
+      for (const id of targets) resetOverrides(context, op, id);
+      pending = true;
+      stale = true;
     } else for (const nodeId of op.op === "insert" ? [undefined] : targets) {
       const next = { ...op, nodeId, ...(op.old !== undefined ? { text: textOf(context, nodeId!, op) } : {}), ...(typeof op.linkToArtboardId === "string" ? { linkToArtboardId: real(context, op.linkToArtboardId) as string } : {}) };
       if (op.op === "update") updates(next, nodeId!).forEach(run);

@@ -19,6 +19,8 @@ export interface PictureRequest {
   readonly region?: Box;
   /** Pixels of the artboard to show around a layer. */
   readonly pad?: number;
+  /** Only the layer itself, without the artboard behind it. */
+  readonly transparent?: boolean;
 }
 
 export interface Picture {

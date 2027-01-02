@@ -499,6 +499,14 @@
               "maximum": 2000,
               "description": "Pixels to show around a layer"
             },
+            "background": {
+              "type": "string",
+              "enum": [
+                "artboard",
+                "transparent"
+              ],
+              "description": "transparent: only the layer, without what is behind it"
+            },
             "unless": {
               "type": "string",
               "description": "key of an earlier picture. No picture if it would look the same"
@@ -541,6 +549,38 @@
               "description": "When true, include data-node-id attributes; when false (default), strip internal IDs"
             }
           },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "read_asset",
+        "description": "Export vector SVG, a clickable prototype of a page, or the whole document, if it has at most 30,000 characters.",
+        "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "svg: artboard or layer. prototype-html: page or artboard. canvas-json: not needed"
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "svg",
+                "prototype-html",
+                "canvas-json"
+              ]
+            }
+          },
+          "required": [
+            "format"
+          ],
           "additionalProperties": false
         }
       },
@@ -655,6 +695,116 @@
           "required": [
             "nodeId",
             "parentId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "list_components",
+        "description": "List all components with ID, name, place, number of instances and the names of the texts inside.",
+        "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "reset_instance_overrides",
+        "description": "Give an instance, or one layer in it, back to its component. See read_guide(\"components-and-overrides\").",
+        "readOnly": false,
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "nodeId": {
+              "type": "string",
+              "description": "Instance, or a layer inside one"
+            },
+            "fields": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "description": "Only these, such as text, styles.color or styles. Default: all"
+            },
+            "expectedRev": {
+              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
+            }
+          },
+          "required": [
+            "nodeId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "arrange_layers",
+        "description": "Align, distribute or tidy up artboards or absolute layers, from where they are drawn.",
+        "readOnly": false,
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "nodeIds": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Artboard or layer ID"
+              },
+              "description": "1 to 100 artboard or layer IDs to inspect"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "tidy",
+                "align-left",
+                "align-center",
+                "align-right",
+                "align-top",
+                "align-middle",
+                "align-bottom",
+                "distribute-h",
+                "distribute-v"
+              ]
+            },
+            "gap": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10000,
+              "description": "tidy: smallest gap. Default 16"
+            },
+            "expectedRev": {
+              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
+            }
+          },
+          "required": [
+            "nodeIds",
+            "mode"
           ],
           "additionalProperties": false
         }
