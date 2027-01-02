@@ -197,4 +197,7 @@ export interface PatchResult {
   readonly changed: readonly string[];
   /** Artboards whose `rev` rose. */
   readonly frames: readonly string[];
+  /** Layers that an operation has moved or unlocked, also if nothing else about them is different. */
+  readonly moved?: readonly string[];
+  readonly unlocked?: readonly string[];
 }

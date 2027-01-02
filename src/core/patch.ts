@@ -100,6 +100,8 @@ interface Context {
   /** Layers by scope as they are at the start of the present operation. */
   readonly present: Map<string, readonly LayerNode[]>;
   reached: number;
+  readonly moved: Set<string>;
+  readonly unlocked: Set<string>;
   /** Whether the batch has put layers into the document that were not there before. */
   hasNew: boolean;
   copied: number;
@@ -915,11 +917,13 @@ function applyOp(context: Context, op: LayerPatchOp | (LoosePatchOp & { readonly
       if (typeof op.hidden !== "boolean" && typeof op.locked !== "boolean") fail(context, "invalid_op", "hidden or locked is missing");
       const nextHidden = typeof op.hidden === "boolean" ? op.hidden : hidden;
       const nextLocked = typeof op.locked === "boolean" ? op.locked : locked;
+      if (op.locked === false) context.unlocked.add(node.id);
       draft.nodes[node.id] = { ...node, ...(nextHidden ? { hidden: true } : {}), ...(nextLocked ? { locked: true } : {}) };
       return;
     }
     case "move": {
       const node = nodeAt(context, op.nodeId);
+      context.moved.add(node.id);
       const frame = draft.frames[node.id];
       const target = pageAt(draft, op.parentId);
       if (frame) {
@@ -1045,7 +1049,7 @@ function newContext(doc: CanvasDoc, options: PatchOptions = {}): Context {
   const context: Context = {
     draft: { doc, nodes: { ...doc.nodes }, frames: { ...doc.frames }, pages: [...doc.pages] },
     dropped: [], created: [], newId: (prefix, source) => options.newId?.(prefix, source, context.index) ?? createId(prefix), ownId: options.ownId ?? ((wanted, _index, isTaken) => (isTaken ? null : wanted)), ...(options.parseTailwindHtml ? { parseTailwindHtml: options.parseTailwindHtml } : {}), index: 0, copiesByParent: new Map(),
-    names: new Map(), before: doc, scopes: new Map(), notes: [], references: options.references === true, found: [], copies: [], instances: [], sources: new Map(), edits: [], linked: new Set(), claimed: new Map(), leftover: [], replacing: null, replaced: undefined, discussed: new Set(Object.values(doc.comments).map((comment) => comment.nodeId)), present: new Map(), reached: 0, hasNew: false, copied: 0, referred: 0, changes: 0,
+    names: new Map(), before: doc, scopes: new Map(), notes: [], references: options.references === true, found: [], copies: [], instances: [], sources: new Map(), edits: [], linked: new Set(), claimed: new Map(), leftover: [], replacing: null, replaced: undefined, discussed: new Set(Object.values(doc.comments).map((comment) => comment.nodeId)), present: new Map(), moved: new Set(), unlocked: new Set(), reached: 0, hasNew: false, copied: 0, referred: 0, changes: 0,
   };
   return context;
 }
@@ -1190,6 +1194,8 @@ export function applyLayerPatches(doc: CanvasDoc, ops: readonly (LayerPatchOp | 
     ...(context.notes.length > 0 ? { notes: context.notes } : {}),
     ...(copies.length > 0 ? { copies } : {}),
     ...(context.claimed.size > 0 ? { ids: context.claimed } : {}),
+    ...(context.moved.size > 0 ? { moved: [...context.moved] } : {}),
+    ...(context.unlocked.size > 0 ? { unlocked: [...context.unlocked] } : {}),
     changed,
     frames,
   };

@@ -215,3 +215,39 @@ describe("the tools for instances and places", () => {
     expect(stored(cells, SIDE).frame.x).toBe(90);
   });
 });
+
+describe("a layer that a person locks while an agent is at work", () => {
+  const paint = { op: "update_style", nodeId: "title", styles: { color: "#ff0000" } };
+  const lock = (page: Page) => page.byHand([{ op: "toggle", nodeId: "title", locked: true }]);
+
+  it("is not changed any more, and the answer names it", async () => {
+    const { cells, mine, before } = await twoPages();
+    before(lock);
+    const answer = await finish(mine.call("patch_layers", { ops: [paint] }));
+    expect(answer).toMatchObject({ ok: false, code: "layer_locked", details: { locked: ["title"] } });
+    expect(answer.message).toContain("Nothing was applied");
+    expect(layersIn(cells).get("title")).toMatchObject({ locked: true });
+    expect(layersIn(cells).get("title").styles.color).not.toBe("#ff0000");
+    expect(await finish(mine.call("patch_layers", { ops: [paint], overrideLocked: true }))).toMatchObject({ ok: true });
+    expect(layersIn(cells).get("title")).toMatchObject({ locked: true, styles: { color: "#ff0000" } });
+  });
+
+  it("keeps its colour when another artboard of the same change is stored already, and the answer says which", async () => {
+    const { cells, mine, before } = await twoPages(SIDE);
+    before((page) => page.byHand([{ op: "toggle", nodeId: "side", locked: true }]));
+    const answer = await finish(mine.call("patch_layers", { ops: [paint, { ...paint, nodeId: "side" }] }));
+    expect(answer).toMatchObject({ ok: false, code: "partly_saved", details: { artboards: { hero: "stored", side: "conflict" } } });
+    expect(layersIn(cells).get("title").styles.color).toBe("#ff0000");
+    expect(layersIn(cells, "side").get("side")).toMatchObject({ locked: true });
+    expect(layersIn(cells, "side").get("side").styles.color).not.toBe("#ff0000");
+  });
+
+  it("is marked for the person only once an edit is stored", async () => {
+    const page = await openPage(new MemoryCells(), "one");
+    await finish(lock(page));
+    await finish(page.call("patch_layers", { ops: [paint] }));
+    expect(page.editor.working.active()).toEqual([]);
+    await finish(page.call("patch_layers", { ops: [{ ...paint, nodeId: "side" }] }));
+    expect(page.editor.working.active()).toMatchObject([{ id: "side" }]);
+  });
+});

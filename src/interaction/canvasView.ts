@@ -37,6 +37,7 @@ export class CanvasView {
     this.text = new TextEditor(this);
     this.pointer = new PointerEngine(this);
     editor.onPulse = (ids) => this.overlay.pulse(ids);
+    editor.working.onChange = () => this.overlay.showWorking();
     this.cleanup.push(
       this.camera.onChange((cam) => {
         this.overlay.invalidate();

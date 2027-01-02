@@ -68,6 +68,8 @@ const batchIds: Schema = {
   description: "1 to 100 artboard or layer IDs to inspect",
 };
 
+const overrideLocked: Schema = { type: "boolean", description: "Also change locked layers. Otherwise they are refused with layer_locked" };
+
 const READ_ONLY: ToolAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const MUTATE: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const DESTRUCTIVE_MUTATE: ToolAnnotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
@@ -170,7 +172,26 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
       expectedRev,
       label: { type: "string", maxLength: 120, description: "Name of the undo step" },
+      overrideLocked,
     }, ["ops"]),
+  },
+  {
+    name: "mark_working",
+    description: "Show the person where you are working, before a longer job. Edits mark their artboards by themselves.",
+    readOnly: true,
+    annotations: READ_ONLY,
+    inputSchema: object({
+      nodeIds: { ...batchIds, maxItems: 24, description: "Artboards or layers" },
+      label: { type: "string", minLength: 1, maxLength: 60, description: "What you are doing, such as Drawing the error state" },
+      ttlMs: { type: "integer", minimum: 1000, maximum: 60000, description: "Goes out after this time. Default 30000" },
+    }, ["nodeIds"]),
+  },
+  {
+    name: "clear_working",
+    description: "Take the working marks away when you are done.",
+    readOnly: true,
+    annotations: READ_ONLY,
+    inputSchema: object({ nodeIds: { ...batchIds, description: "Default: all marks" } }),
   },
   {
     name: "read_selection",
@@ -322,6 +343,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
       expectedTokenHash,
       label: { type: "string", maxLength: 120, description: "Name of the undo step" },
+      overrideLocked,
     }, ["ops"]),
   },
   {
@@ -394,6 +416,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
       expectedRev,
       label: { type: "string", maxLength: 120, description: "Name of the undo step" },
+      overrideLocked,
     }, ["ops"]),
   },
 ];

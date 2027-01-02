@@ -54,6 +54,8 @@ All tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mcp/s
 | `patch_layers` | `false` | Apply patch ops as one undo step with optimistic `expectedRev`. Each artboard is saved as a whole or not at all | `ops[]` ([16 operations](docs/M0-CONTRACTS.md#contract-3-layer-model--atomic-patch-ops-goat-canvas), optional `parseTailwind` on `insert`), `expectedRev?`, `label?` |
 | `create_component` | `false` | Mark a layer or artboard as a master in place | `nodeId`, `expectedRev?` |
 | `instantiate_component` | `false` | Create a linked instance in a container or on a page | `nodeId` (master), `parentId`, `index?`, `expectedRev?` |
+| `mark_working` | `true` | Show a person which layers an agent is at work on, before a longer job | `nodeIds[]`, `label?`, `ttlMs?` |
+| `clear_working` | `true` | Take these marks away again | `nodeIds?` |
 | `read_selection` | `true` | Read currently selected frame/layer IDs (composer chips) | `full?` |
 | `screenshot` | `true` | Draw a layer, an artboard, a part of it, or several on one sheet as PNG | `id` or `ids[]`, `scale?` (`0.1–3`), `maxWidth?`, `region?`, `pad?`, `unless?` |
 | `read_code` | `true` | Export React+Tailwind, React inline-style, HTML fragment, standalone HTML, or `@theme` CSS | `id?`, `format?` (`"react"\|"react-inline"\|"html"\|"html-standalone"\|"theme-css"`), `includeNodeIds?` |
@@ -63,7 +65,7 @@ All tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mcp/s
 | `reset_instance_overrides` | `false` | Give an instance, or one layer in it, back to its component | `nodeId`, `fields?`, `expectedRev?` |
 | `arrange_layers` | `false` | Align, distribute or tidy up artboards or absolute layers, from where they are drawn | `nodeIds[]`, `mode`, `gap?`, `expectedRev?` |
 | `list_tokens` | `true` | List design tokens (`Color`, `Spacing`, `Radius`, `Font`) as JSON, `:root` CSS, or Tailwind `@theme` CSS | `prefix?`, `format?` (`"json"\|"css"\|"tailwind"`), `includeUsage?` |
-| `patch_tokens` | `false` | Upsert, rename, or delete tokens (with optional `replaceWith`) as one undo step, using `expectedTokenHash` | `ops[]` (`upsert\|rename\|delete`), `expectedTokenHash?`, `label?` |
+| `patch_tokens` | `false` | Upsert, rename, or delete tokens (with optional `replaceWith`) as one undo step, using `expectedTokenHash` | `ops[]` (`upsert\|rename\|delete`), `expectedTokenHash?`, `label?`, `overrideLocked?` |
 | `import_html` | `false` | Convert sanitized plain HTML+Tailwind (`<= 512 KiB`, no JSX expressions) into canvas layers | `parentId`, `html`, `index?`, `viewportWidth?`, `expectedRev?`, `label?` |
 | `read_styles` | `true` | Read effective cascaded styles for 1–100 layers with `$token` expansion and `notFound[]` | `ids[]`, `properties?` |
 | `measure_layers` | `true` | Measure live DOM or estimated bounds, `textContent`, component metadata, and `rev` for 1–100 layers | `ids[]`, `fields?` |

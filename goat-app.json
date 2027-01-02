@@ -406,11 +406,88 @@
               "type": "string",
               "maxLength": 120,
               "description": "Name of the undo step"
+            },
+            "overrideLocked": {
+              "type": "boolean",
+              "description": "Also change locked layers. Otherwise they are refused with layer_locked"
             }
           },
           "required": [
             "ops"
           ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "mark_working",
+        "description": "Show the person where you are working, before a longer job. Edits mark their artboards by themselves.",
+        "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "nodeIds": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 24,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Artboard or layer ID"
+              },
+              "description": "Artboards or layers"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60,
+              "description": "What you are doing, such as Drawing the error state"
+            },
+            "ttlMs": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 60000,
+              "description": "Goes out after this time. Default 30000"
+            }
+          },
+          "required": [
+            "nodeIds"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "clear_working",
+        "description": "Take the working marks away when you are done.",
+        "readOnly": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "nodeIds": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Artboard or layer ID"
+              },
+              "description": "Default: all marks"
+            }
+          },
           "additionalProperties": false
         }
       },
@@ -939,6 +1016,10 @@
               "type": "string",
               "maxLength": 120,
               "description": "Name of the undo step"
+            },
+            "overrideLocked": {
+              "type": "boolean",
+              "description": "Also change locked layers. Otherwise they are refused with layer_locked"
             }
           },
           "required": [
@@ -1185,6 +1266,10 @@
               "type": "string",
               "maxLength": 120,
               "description": "Name of the undo step"
+            },
+            "overrideLocked": {
+              "type": "boolean",
+              "description": "Also change locked layers. Otherwise they are refused with layer_locked"
             }
           },
           "required": [

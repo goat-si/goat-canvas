@@ -51,7 +51,7 @@ export function agentHost(editor: Editor, sync: DocSync, { screenshot, picture }
   };
   const live: McpHost = {
     live: true, getDoc: () => editor.state.doc, getPageId: () => editor.state.pageId, getSelection: () => editor.state.selection,
-    commit: outside, comment: outside, reply: outside, resolve: outside, screenshot, picture,
+    commit: outside, comment: outside, reply: outside, resolve: outside, screenshot, picture, working: editor.working,
   };
 
   /** `made` holds the IDs that the same call has given to new layers before, by operation. `pin` belongs to the call too. */
