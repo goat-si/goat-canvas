@@ -4,7 +4,7 @@
   "slug": "goat_canvas",
   "name": "GOAT Canvas",
   "description": "Clean-room MIT HTML/CSS visual UI design canvas — works standalone in browser or inside GOAT with live sync, composer chips, and Everywhere ACP/MCP tools. Call read_guide({ topic: \"canvas-instructions\" }) first for authoring instructions.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minGoatVersion": "0.1.5",
   "level": 1,
   "runtime": {

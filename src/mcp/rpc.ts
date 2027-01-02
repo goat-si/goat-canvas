@@ -8,7 +8,7 @@ export interface RpcRequest {
 }
 export type RpcResponse = { readonly jsonrpc: "2.0"; readonly id: string | number | null } & ({ readonly result: unknown } | { readonly error: { code: number; message: string } });
 
-export const SERVER_INFO = { name: "goat-canvas", title: "GOAT Canvas", version: "0.1.0" };
+export const SERVER_INFO = { name: "goat-canvas", title: "GOAT Canvas", version: "0.2.0" };
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 export const INSTRUCTIONS = [
   "GOAT Canvas is a sanitized HTML/CSS visual design canvas with pages, artboards, layers, reusable components, and $token design tokens.",
