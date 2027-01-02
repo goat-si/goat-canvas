@@ -4,13 +4,13 @@ on:
   push:
     tags:
       - "v*"
-  # Runs again for a tag whose release was not published. Choose the tag as the ref.
+  # Runs again for a tag whose release was not published. Choose the tag as the ref, and delete a draft that is left first.
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # The build provenance names the ref this workflow runs on. GOAT takes a release file only with the provenance of its tag.
+          # The build provenance names the ref this workflow runs on. Only that of the tag shows that a file belongs to its release.
           if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
             echo "::error::A release is built on its tag (got ${GITHUB_REF}). Push the tag, or run this workflow with the tag as its ref"
             exit 1
@@ -253,6 +253,11 @@ jobs:
           fi
           if [ "${ZIP_NAME}" != "goat-canvas-${TAG}.zip" ]; then
             echo "::error::Unexpected ZIP_NAME: ${ZIP_NAME}"
+            exit 1
+          fi
+          # This job signs for its own ref and commit, whatever the job before it says.
+          if [ "${GITHUB_REF}" != "refs/tags/${TAG}" ] || [ "${GITHUB_SHA}" != "${COMMIT_SHA}" ]; then
+            echo "::error::This run is for ${GITHUB_REF} at ${GITHUB_SHA}, not for ${TAG} at ${COMMIT_SHA}"
             exit 1
           fi
 
