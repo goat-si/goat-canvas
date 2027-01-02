@@ -40,11 +40,8 @@ export async function chromePicture(doc: CanvasDoc, request: PictureRequest): Pr
     let targets = boards.map((board): Box => ({ x: 0, y: 0, width: board.width, height: board.height }));
     if (request.ids.some((id, i) => id !== boards[i]!.id)) {
       // All layers are measured in one go. Each artboard stands alone in its own box, as it does when it is drawn.
-      const marked = request.ids.map((id, i) => {
-        const node = doc.nodes[id]!;
-        return `<div class="b" style="width:${boards[i]!.width}px;height:${boards[i]!.height}px">${exportInlineHtml({ ...doc, nodes: { ...doc.nodes, [id]: { ...node, attrs: { ...node.attrs, "data-goat-target": "" } } } }, boards[i]!.id)}</div>`;
-      });
-      await writeFile(file, page(".b{position:absolute;left:0;top:0}", marked.join(""), `<script nonce="goat">document.title=JSON.stringify([...document.querySelectorAll(".b")].map(b=>{const o=b.getBoundingClientRect(),t=b.querySelector("[data-goat-target]"),r=t?t.getBoundingClientRect():{x:0,y:0,width:0,height:0};return[r.x-o.x,r.y-o.y,r.width,r.height]}))</script>`));
+      const marked = request.ids.map((id, i) => `<div class="b" id="${id}" style="width:${boards[i]!.width}px;height:${boards[i]!.height}px">${exportInlineHtml(doc, boards[i]!.id, { includeNodeIds: true })}</div>`);
+      await writeFile(file, page(".b{position:absolute;left:0;top:0}", marked.join(""), `<script nonce="goat">document.title=JSON.stringify([...document.querySelectorAll(".b")].map(b=>{const o=b.getBoundingClientRect(),t=b.querySelector('[data-node-id="'+b.id+'"]'),r=t?t.getBoundingClientRect():{x:0,y:0,width:0,height:0};return[r.x-o.x,r.y-o.y,r.width,r.height]}))</script>`));
       const { stdout } = await start(["--dump-dom"], Math.max(...boards.map((board) => board.width)), Math.max(...boards.map((board) => board.height)));
       const found = JSON.parse(/<title>(\[.*?\])<\/title>/.exec(stdout)?.[1] ?? "[]") as [number, number, number, number][];
       targets = targets.map((whole, i) => (request.ids[i] === boards[i]!.id ? whole : { x: found[i]?.[0] ?? 0, y: found[i]?.[1] ?? 0, width: Math.ceil(found[i]?.[2] ?? 0), height: Math.ceil(found[i]?.[3] ?? 0) }));
@@ -77,13 +74,12 @@ export async function chromeScreenshot(doc: CanvasDoc, id: string, scale: 1 | 2 
   try {
     const page = join(folder, "page.html");
     const picture = join(folder, "picture.png");
-    // The layer is marked by an attribute, which the document itself can never contain, and measured in a first run.
-    const marked: CanvasDoc = { ...doc, nodes: { ...doc.nodes, [id]: { ...doc.nodes[id]!, attrs: { ...doc.nodes[id]!.attrs, "data-goat-target": "" } } } };
-    const html = (style: string, script = "") => `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'nonce-goat'"><style>html,body{margin:0;overflow:hidden}${style}</style>${exportInlineHtml(marked, frameId)}${script}`;
+    // The layer is found by the ID that the export writes down, and measured in a first run.
+    const html = (style: string, script = "") => `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'nonce-goat'"><style>html,body{margin:0;overflow:hidden}${style}</style>${exportInlineHtml(doc, frameId, { includeNodeIds: true })}${script}`;
     const start = async (extra: string[], width: number, height: number) => run(chrome, ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${join(folder, "profile")}`, `--force-device-scale-factor=${scale}`, `--window-size=${width},${height}`, ...extra, pathToFileURL(page).href], { timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
     let box = { x: 0, y: 0, width: frame.width, height: frame.height };
     if (id !== frameId) {
-      await writeFile(page, html("", `<script nonce="goat">const r=document.querySelector("[data-goat-target]").getBoundingClientRect();document.title=JSON.stringify([r.x,r.y,r.width,r.height])</script>`));
+      await writeFile(page, html("", `<script nonce="goat">const r=document.querySelector('[data-node-id="${id}"]').getBoundingClientRect();document.title=JSON.stringify([r.x,r.y,r.width,r.height])</script>`));
       const { stdout } = await start(["--dump-dom"], frame.width, frame.height);
       const [x, y, width, height] = JSON.parse(/<title>(\[[^<]*\])<\/title>/.exec(stdout)?.[1] ?? "[0,0,0,0]") as [number, number, number, number];
       if (!width || !height) throw new ToolError("screenshot_failed", "A hidden or empty layer has no picture");

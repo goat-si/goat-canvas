@@ -162,7 +162,7 @@ const NEEDS: Readonly<Record<string, readonly (readonly [field: string, type: "t
   insert: [["parentId", "text"], ["node", "object"]], replace: [["node", "object"]], update_style: [["styles", "object"]], update_text: [["text", "string"]],
   update_attrs: [["attrs", "object"]], rename: [["name", "string"]], instantiate_component: [["parentId", "text"]], move: [["parentId", "text"]],
 };
-const OPS = new Set(["insert", "update", "replace", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete", "create_component", "instantiate_component", "detach_instance", "set_link"]);
+const OPS = new Set(["insert", "update", "replace", "arrange", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete", "create_component", "instantiate_component", "detach_instance", "set_link"]);
 
 function validateOps(ops: readonly Record<string, unknown>[]): void {
   const nonEmpty = (value: unknown) => typeof value === "string" && value.trim().length > 0;
@@ -180,7 +180,8 @@ function validateOps(ops: readonly Record<string, unknown>[]): void {
       }
     };
     if (!OPS.has(op)) throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}].op is unknown`, { path: `patch_layers.ops[${opIndex}].op`, opIndex, op });
-    if (op !== "insert" && raw.find === undefined) requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string, or use find");
+    if (op !== "insert" && raw.find === undefined && raw.nodeIds === undefined && !(op === "arrange" && nonEmpty(raw.parentId))) requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string. Or use find or nodeIds");
+    if (raw.old !== undefined) requireField("old", nonEmpty(raw.old) && typeof raw.text === "string" && (op === "update" || op === "update_text"), "a part of the old text, with text as its new words");
     for (const [field, type] of NEEDS[op] ?? []) {
       if (type === "object") requireField(field, isPlainObject(raw[field]), "an object");
       else if (type === "string") requireField(field, typeof raw[field] === "string", "a string");
@@ -344,7 +345,10 @@ function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown)
   }
   const missing = touched.filter((id) => !Object.hasOwn(wanted, id));
   if (missing.length > 0) {
-    throw new ToolError("invalid_args", "expectedRev must name every artboard the ops touch", { path: "expectedRev", missing, hint: `Include revisions for: ${missing.join(", ")}.` });
+    throw new ToolError("invalid_args", "expectedRev must name every artboard the ops touch", {
+      path: "expectedRev", missing: missing.slice(0, 20), currentRev: Object.fromEntries(missing.slice(0, 20).map((id) => [id, doc.frames[id]!.rev])),
+      hint: "Add these to expectedRev if nothing in them can surprise you. Otherwise read them first.",
+    });
   }
   const current: Record<string, number | null> = {};
   for (const [id, rev] of Object.entries(wanted)) {

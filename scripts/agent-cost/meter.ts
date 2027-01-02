@@ -9,8 +9,8 @@ export interface Cost {
   /** Characters of the arguments and of the answers, as JSON. A picture is not text, so its data URL is not in here. */
   sent: number;
   received: number;
-  /** Descriptions and schemas of the tools a task uses, if the agent has to look each of them up once. */
-  schemas: number;
+  /** The size of the definition of each tool that was used. */
+  definitions: Record<string, number>;
   pictures: number;
   pixels: number;
   largest: { readonly name: string; readonly size: number };
@@ -22,8 +22,7 @@ interface Engine {
 }
 
 export function meter(engine: Engine): { tools: Tools; cost: Cost } {
-  const cost: Cost = { calls: 0, sent: 0, received: 0, schemas: 0, pictures: 0, pixels: 0, largest: { name: "", size: 0 } };
-  const seen = new Set<string>();
+  const cost: Cost = { calls: 0, sent: 0, received: 0, definitions: {}, pictures: 0, pixels: 0, largest: { name: "", size: 0 } };
   return {
     cost,
     tools: {
@@ -39,11 +38,8 @@ export function meter(engine: Engine): { tools: Tools; cost: Cost } {
           cost.pictures += 1;
           cost.pixels += Number(answer.width) * Number(answer.height);
         }
-        if (!seen.has(name)) {
-          const { description, inputSchema } = engine.tools.find((tool) => tool.name === name)!;
-          cost.schemas += JSON.stringify({ name, description, inputSchema }).length;
-          seen.add(name);
-        }
+        const { description, inputSchema } = engine.tools.find((tool) => tool.name === name)!;
+        cost.definitions[name] = JSON.stringify({ name, description, inputSchema }).length;
         return answer;
       },
     },

@@ -49,7 +49,36 @@ describe("layers named by what they show", () => {
     const { doc } = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { id: "long", tag: "p", text: "Hello there" } }, { op: "update_style", find: "Hello", styles: { color: "#ff0000" } }]);
     expect(doc.nodes.title!.styles.color).toBe("#ff0000");
     expect(doc.nodes.long!.styles.color).toBeUndefined();
-    expect(apply(doc, [{ op: "delete", find: "hello th" }]).doc.nodes.long).toBeUndefined();
+    expect(apply(doc, [{ op: "update_text", find: "hello th", text: "Bye" }]).doc.nodes.long!.text).toBe("Bye");
+    // What moves or removes a layer needs more than a part of its name.
+    for (const op of ["delete", "move", "replace"] as const) {
+      expect(refusal(doc, [{ op, find: "hello th", parentId: "hero", node: { html: "<p>New</p>" } }])).toMatchObject({ code: "not_found", details: { total: 1, matches: [{ id: "long" }] } });
+    }
+    expect(apply(doc, [{ op: "delete", find: "hello there" }]).doc.nodes.long).toBeUndefined();
+  });
+
+  it("exchanges one part of a text, which has to be there once", () => {
+    const doc = apply(sampleDoc(), [{ op: "update_text", nodeId: "title", text: "Pay within 14 days, or 14% more" }]).doc;
+    expect(apply(doc, [{ op: "update", nodeId: "title", old: "14 days", text: "30 days" }]).doc.nodes.title!.text).toBe("Pay within 30 days, or 14% more");
+    for (const old of ["14", "never"]) expect(refusal(doc, [{ op: "update_text", nodeId: "title", old, text: "x" }]).code).toBe("invalid_op");
+  });
+
+  it("makes the same change on a list of layers, and leaves out what went with another one", () => {
+    const { doc, changed } = apply(sampleDoc(), [{ op: "update_style", nodeIds: ["a", "b", "a"], styles: { color: "#ff0000" } }]);
+    expect(changed.toSorted()).toEqual(["a", "b"]);
+    expect(Object.keys(apply(doc, [{ op: "delete", nodeIds: ["row", "a", "b"] }]).doc.nodes)).toEqual(["hero", "title", "side"]);
+    expect(framesTouchedBy(doc, [{ op: "toggle", nodeIds: ["a", "side"], hidden: true }]).toSorted()).toEqual(["hero", "side"]);
+    expect(refusal(doc, [{ op: "toggle", nodeIds: ["a", "gone"], hidden: true }]).code).toBe("not_found");
+    expect(refusal(doc, [{ op: "toggle", nodeIds: ["a"], find: "B", hidden: true }]).code).toBe("invalid_op");
+  });
+
+  it("puts artboards into rows", () => {
+    const page = apply(sampleDoc(), [{ op: "duplicate", nodeId: "side", as: "c" }, { op: "rename", nodeId: "@c", name: "Third" }]);
+    const places = (ops: LoosePatchOp[]) => Object.values(apply(page.doc, ops).doc.frames).map(({ x, y }) => [x, y]);
+    expect(places([{ op: "arrange", parentId: "page-1", columns: 2, gap: 20 }])).toEqual([[0, 0], [820, 0], [0, 620]]);
+    expect(places([{ op: "arrange", nodeIds: ["side", "hero"], styles: { left: 100, top: 50 } }])).toEqual([[980, 50], [100, 50], [1260, 0]]);
+    expect(framesTouchedBy(page.doc, [{ op: "arrange", parentId: "page-1" }])).toHaveLength(3);
+    expect(refusal(page.doc, [{ op: "arrange", nodeIds: ["a", "b"] }]).code).toBe("invalid_target");
   });
 
   it("changes every match with all, and looks at the artboards it will change", () => {

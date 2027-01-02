@@ -73,6 +73,13 @@ try {
     const same = [b, c].every((other) => JSON.stringify(design(a.doc)) === JSON.stringify(design(other.doc)));
     return { task, used: a.cost, best: b.cost, now: c.cost, same, docs: [a.doc, c.doc] as const };
   }));
+  // In one session an agent looks each tool up once, and reads what the tools tell it to read first.
+  const guide = async (start: Start, topics: readonly string[]) => {
+    const { engine } = await start();
+    const texts = await Promise.all(topics.map((topic) => engine.call("read_guide", { topic })));
+    return texts.reduce((sum: number, text) => sum + JSON.stringify(text).length, 0);
+  };
+  const [oldGuide, newGuide] = await Promise.all([guide(old, ["canvas-instructions"]), guide(now, ["canvas-instructions", "short-edits"])]);
   const pixels = values.pixels ? await samePixels(rows.map((row) => row.docs)) : null;
   const report = rows.map(({ docs: _docs, ...row }, i) => ({ ...row, ...(pixels ? { pixels: pixels[i] } : {}) }));
   if (values.json) console.log(JSON.stringify(report, null, 2));
@@ -85,7 +92,10 @@ try {
     console.table(Object.fromEntries([
       ...report.map((row) => [row.task, { ...line(text(row.used), text(row.best), text(row.now)), "same design": row.same, ...(pixels ? { "same pixels": (row as { pixels?: boolean }).pixels } : {}) }]),
       ["all five", line(sum("used", text), sum("best", text), sum("now", text))],
-      ["all five, with tool definitions", line(...(["used", "best", "now"] as const).map((key) => sum(key, (cost) => text(cost) + cost.schemas)) as [number, number, number])],
+      ["all five, definitions, guides", line(...([["used", oldGuide], ["best", oldGuide], ["now", newGuide]] as const).map(([key, guides]) => {
+        const definitions: Record<string, number> = Object.assign({}, ...report.map((row) => row[key].definitions));
+        return sum(key, text) + guides + Object.values(definitions).reduce((total, size) => total + size, 0);
+      }) as [number, number, number])],
       ["picture pixels", line(sum("used", (cost) => cost.pixels), sum("best", (cost) => cost.pixels), sum("now", (cost) => cost.pixels))],
     ]));
     console.log(`Largest answer now: ${Math.max(...report.map((row) => row.now.largest.size))} characters`);

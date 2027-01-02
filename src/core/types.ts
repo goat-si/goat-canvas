@@ -147,8 +147,10 @@ export type LayerPatchOp =
  * what an earlier operation of the same batch has named with `as`.
  */
 export interface LoosePatchOp {
-  readonly op: LayerPatchOp["op"] | "update" | "replace";
+  readonly op: LayerPatchOp["op"] | "update" | "replace" | "arrange";
   readonly nodeId?: string;
+  /** Instead of `nodeId`, for the same change on several layers. */
+  readonly nodeIds?: readonly string[];
   /** Instead of `nodeId`. More than one match is an error unless `all` is set. */
   readonly find?: string | LayerQuery;
   readonly all?: boolean;
@@ -161,9 +163,14 @@ export interface LoosePatchOp {
   readonly styles?: StyleInput;
   readonly attrs?: AttrInput;
   readonly text?: string;
+  /** Only this part of the old text turns into `text`. It has to occur once. */
+  readonly old?: string;
   readonly name?: string;
   readonly hidden?: boolean;
   readonly locked?: boolean;
+  /** arrange: artboards in a row, and pixels between them. */
+  readonly columns?: number;
+  readonly gap?: number;
   readonly linkToArtboardId?: string | null;
   readonly transition?: Transition;
 }

@@ -191,6 +191,30 @@ their anchors. The overlay reads selection, pulse and comment positions before w
 One engine (`src/mcp/engine.ts`) serves four doors: `window.goat.tools.handle`, `window.__GOAT_APP_MCP__`, JSON-RPC over
 `postMessage`, and the stdio server in `mcp-server/`.
 
+## What the tools cost an agent
+
+Everything a tool takes and answers stays in the conversation of the agent. So the cheap way has to be the one that an agent
+takes without knowing better.
+
+- **Answers have a budget.** A read that names no size stays below 4,000 characters or 7,000 UTF-8 bytes (`src/mcp/budget.ts`).
+  If the whole answer fits, it is the whole answer. If not, a shorter form comes with `truncated`, `hint` and, for lists,
+  `nextCursor`. Calls that name a size (`format`, `depth`, `limit`, `fields`, `maxChars`) get what they ask for.
+- **Depth is folded, the end is never cut off.** `src/core/outline.ts` opens whole levels while they fit. A closed layer says how
+  many are inside, so nothing is missing without a word.
+- **Names are resolved inside the batch.** `src/core/patch.ts` turns `find`, `as`, `update`, `replace` and `arrange` into plain
+  operations while the batch runs, and sends each through the same loop. So the batch stays atomic, edits inside instances become
+  overrides, and a batch that runs again on a newer document looks its layers up again. Several matches are an error. `delete`,
+  `move` and `replace` do not accept a part of a name.
+- **`<use-layer>` never reaches storage.** It becomes ordinary layers or an instance before the batch is settled. Documents hold
+  nothing that an older version does not know. Only the patch engine resolves it. In pasted or imported code of a person it is an
+  unknown element like any other. One batch copies at most 20,000 layers this way.
+- **Parts are components.** A part is found by the name of a master. There is no second list of names to keep in step.
+- **Pictures have a key** (`src/core/picture.ts`) made from the exported markup, not from `rev`: a new name raises `rev` and looks
+  the same, and a changed token looks different and does not raise it. The app and the file server draw from one plan.
+
+`goat-app.json` repeats the tool definitions. `node scripts/sync-manifest.ts` writes them. Any change of a definition makes GOAT ask
+the owner to allow agents again, so changes are best collected in one release.
+
 ## Bundle
 
 `vite build` writes one self-contained `dist/index.html`. A GOAT app frame allows inline script only, so a separate script file

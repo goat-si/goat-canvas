@@ -114,7 +114,7 @@
                 "tree",
                 "html"
               ],
-              "description": "brief: short HTML that insert and replace take back. tree: JSON with all styles, large. html: export with resolved styles, large. Default: tree if it is small, else outline"
+              "description": "brief: short HTML to edit and send back with replace. tree, html: everything, large. Default: tree if small, else outline"
             },
             "depth": {
               "type": "integer",
@@ -240,63 +240,70 @@
                       "create_component",
                       "instantiate_component",
                       "detach_instance",
-                      "set_link"
+                      "set_link",
+                      "arrange"
                     ],
-                    "description": "update sets any of name, text, styles, attrs, hidden and locked at once. replace puts node in the place of a layer"
+                    "description": "update: any of name, text, styles, attrs, hidden, locked at once. replace: node takes the place of a layer. arrange: artboards in rows"
                   },
                   "nodeId": {
                     "type": "string",
-                    "description": "ID of the layer or artboard, or @name"
+                    "description": "Layer or artboard ID, or @name"
+                  },
+                  "nodeIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Several instead of nodeId"
                   },
                   "find": {
                     "type": [
                       "string",
                       "object"
                     ],
-                    "description": "Instead of nodeId: a name or text, or these fields. Several matches are refused and listed",
+                    "description": "Instead of nodeId: a name or text, or these fields. Several matches are refused",
                     "additionalProperties": false,
                     "properties": {
                       "name": {
-                        "type": "string",
-                        "description": "Layer name"
+                        "type": "string"
                       },
                       "text": {
-                        "type": "string",
-                        "description": "Shown text"
+                        "type": "string"
                       },
                       "tag": {
-                        "type": "string",
-                        "description": "Such as button"
+                        "type": "string"
                       },
                       "like": {
                         "type": "string",
-                        "description": "ID of a layer that holds the same, such as the same drawing"
+                        "description": "ID of a layer with the same drawing or content"
                       },
                       "in": {
                         "type": "string",
-                        "description": "Artboard name, any ID, or @name"
+                        "description": "Artboard name, ID, or @name"
                       },
                       "nth": {
                         "type": "integer",
-                        "description": "1 is the first match, -1 the last"
+                        "description": "1 first, -1 last"
                       }
                     }
                   },
                   "all": {
                     "type": "boolean",
-                    "description": "With find: change every match"
+                    "description": "find: change every match"
                   },
                   "as": {
                     "type": "string",
-                    "description": "Name for the layer this op makes or finds. Later ops write @name for its ID"
+                    "description": "Names the layer this op makes or finds. Later ops use @name"
                   },
                   "copiedIds": {
                     "type": "boolean",
-                    "description": "duplicate, instantiate_component: return old and new ID of every layer. Copies of up to 30 layers always do"
+                    "description": "duplicate, instantiate_component: return the old and new ID of every layer"
                   },
                   "parentId": {
                     "type": "string",
-                    "description": "insert, move, duplicate, instantiate_component: parent layer or @name. A page ID places an artboard"
+                    "description": "Parent layer ID or @name for insert, move, duplicate, instantiate_component. A page ID places an artboard, or arranges all of a page"
                   },
                   "index": {
                     "type": "integer",
@@ -320,21 +327,21 @@
                   },
                   "node": {
                     "type": "object",
-                    "description": "insert, replace: {html} with inline styles (or HTML+Tailwind when parseTailwind is true), or {id?, tag, name?, text?, styles?, attrs?, children?}. In html, <use-layer name=\"Rail\" in=\"Inbox\"/> places a layer again"
+                    "description": "insert, replace: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}. In html, <use-layer name=\"Rail\" in=\"Inbox\"/> places a layer again"
                   },
                   "parseTailwind": {
                     "type": "boolean",
-                    "description": "insert: parse Tailwind utility classes and CSS vars in plain HTML (JSX expressions are refused)"
+                    "description": "insert: html has Tailwind classes"
                   },
                   "viewportWidth": {
                     "type": "number",
                     "minimum": 1,
                     "maximum": 20000,
-                    "description": "insert with parseTailwind: viewport width in px for responsive breakpoint classes"
+                    "description": "parseTailwind: width in px for responsive classes"
                   },
                   "styles": {
                     "type": "object",
-                    "description": "update, update_style, duplicate, instantiate_component: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size",
+                    "description": "CSS in kebab-case, also for duplicate and instantiate_component. null removes one. On an artboard left, top, width and height set its place and size",
                     "additionalProperties": {
                       "type": [
                         "string",
@@ -345,7 +352,7 @@
                   },
                   "attrs": {
                     "type": "object",
-                    "description": "update_attrs: attributes. null removes one",
+                    "description": "Attributes. null removes one",
                     "additionalProperties": {
                       "type": [
                         "string",
@@ -357,25 +364,39 @@
                   },
                   "text": {
                     "type": "string",
-                    "description": "New text. Also for duplicate and instantiate_component"
+                    "description": "New text"
+                  },
+                  "old": {
+                    "type": "string",
+                    "description": "Only this part of the old text turns into text"
+                  },
+                  "columns": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "arrange: artboards in a row. Default: all"
+                  },
+                  "gap": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "arrange: default 80"
                   },
                   "name": {
                     "type": "string",
-                    "description": "New name. Also for duplicate and instantiate_component"
+                    "description": "New name, also for duplicate and instantiate_component"
                   },
                   "hidden": {
-                    "type": "boolean",
-                    "description": "toggle"
+                    "type": "boolean"
                   },
                   "locked": {
-                    "type": "boolean",
-                    "description": "toggle"
+                    "type": "boolean"
                   }
                 }
               }
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
             },
             "label": {
               "type": "string",
@@ -431,7 +452,7 @@
                 "minLength": 1,
                 "maxLength": 128
               },
-              "description": "Instead of id: several on one sheet with labels"
+              "description": "Instead of id: several on one sheet"
             },
             "scale": {
               "type": "number",
@@ -443,7 +464,7 @@
               "type": "integer",
               "minimum": 64,
               "maximum": 2000,
-              "description": "Makes the picture smaller, never larger. 720 is enough for a layout"
+              "description": "Only makes it smaller. 720 is enough for a layout"
             },
             "region": {
               "type": "object",
@@ -480,7 +501,7 @@
             },
             "unless": {
               "type": "string",
-              "description": "key of an earlier picture. If it would look the same, the answer is only unchanged: true"
+              "description": "key of an earlier picture. No picture if it would look the same"
             }
           },
           "additionalProperties": false
@@ -593,7 +614,7 @@
               "description": "Artboard or layer ID"
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
             }
           },
           "required": [
@@ -628,7 +649,7 @@
               "description": "Place among the parent's children, counted without the moved layer"
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
             }
           },
           "required": [
@@ -801,7 +822,7 @@
               "description": "Viewport width in px for responsive Tailwind prefixes (defaults to target artboard width)"
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
             },
             "label": {
               "type": "string",
@@ -999,7 +1020,7 @@
               }
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
             },
             "label": {
               "type": "string",

@@ -3,7 +3,7 @@
 Clean-room MIT HTML/CSS visual UI design canvas — runs standalone in any modern browser or inside **GOAT** (`minGoatVersion: 0.1.5`) as a Level 1 sandboxed app with optimistic revision sync, composer chips, and Everywhere ACP/MCP tools.
 
 - **Real HTML & CSS artboards.** Every artboard renders inside its own Shadow DOM root and exports cleanly to React + Tailwind or inline-CSS HTML.
-- **People and agents edit together.** Ten typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, screenshot (`1x`/`2x`/`3x`), export code, and comment live with visual pulse feedback.
+- **People and agents edit together.** 18 typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, draw, export code, and comment live with visual pulse feedback. Reads answer in at most 4,000 characters unless asked for more.
 - **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create) with `keepConflict: true` preserves competing HTTP 409 writes under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
 - **Zero network, single-file bundle.** `vite build` inlines all JS/CSS into a single `dist/index.html` (< 2 MiB, well under GOAT's 32 MiB cap) that runs under strict CSP (`default-src 'none'`).
 
@@ -47,13 +47,13 @@ All 18 tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mc
 
 | Tool | `readOnly` | Purpose | Key Arguments |
 |---|---|---|---|
-| `read_guide` | `true` | Read curated Markdown authoring guides on demand | `topic` (`"canvas-instructions"\|"tokens-and-themes"\|"components-and-overrides"\|"tailwind-and-export"\|"layout-and-typography"`) |
-| `list_frames` | `true` | List pages and artboard frames with geometry, `rev`, and freshness hash | `pageId?` (`"all"` for every page) |
-| `read_layers` | `true` | Read a layer subtree (`tree`) or sanitized inline `html` | `id`, `format?` (`"tree"\|"html"`), `depth?` (`0–48`) |
-| `find_layers` | `true` | Search layers by text/name, tag, or resolved CSS styles with `byFrame` breakdown | `query?`, `tag?`, `styleFilters?`, `frameId?`, `limit?` (`1–200`) |
-| `patch_layers` | `false` | Atomically apply patch ops as one undo step with optimistic `expectedRev` | `ops[]` ([13 operations](docs/M0-CONTRACTS.md#contract-3-layer-model--atomic-patch-ops-goat-canvas), optional `parseTailwind` on `insert`), `expectedRev?`, `label?` |
+| `read_guide` | `true` | Read curated Markdown authoring guides on demand | `topic` (`"canvas-instructions"\|"short-edits"\|"tokens-and-themes"\|"components-and-overrides"\|"tailwind-and-export"\|"layout-and-typography"`) |
+| `list_frames` | `true` | List pages and artboard frames with geometry, `rev`, and freshness hash | `pageId?` (`"all"` for every page), `cursor?` |
+| `read_layers` | `true` | Read a page, artboard or layer. Large ones come as an `outline`, one line a layer | `id`, `format?` (`"outline"\|"brief"\|"tree"\|"html"`), `depth?` (`0–48`), `styles?`, `drawings?`, `maxChars?`, `cursor?` |
+| `find_layers` | `true` | Search layers by text/name, tag, same drawing, or resolved CSS styles with `byFrame` breakdown | `query?`, `tag?`, `like?`, `styleFilters?`, `frameId?`, `limit?` (`1–200`) |
+| `patch_layers` | `false` | Atomically apply patch ops as one undo step with optimistic `expectedRev` | `ops[]` ([16 operations](docs/M0-CONTRACTS.md#contract-3-layer-model--atomic-patch-ops-goat-canvas), optional `parseTailwind` on `insert`), `expectedRev?`, `label?` |
 | `read_selection` | `true` | Read currently selected frame/layer IDs (composer chips) | *(none)* |
-| `screenshot` | `true` | Render PNG data URL of a frame or layer at `1x`, `2x`, or `3x` | `id`, `scale?` (`1\|2\|3`, default `1`) |
+| `screenshot` | `true` | Draw a layer, an artboard, a part of it, or several on one sheet as PNG | `id` or `ids[]`, `scale?` (`0.1–3`), `maxWidth?`, `region?`, `pad?`, `unless?` |
 | `read_code` | `true` | Export React+Tailwind, React inline-style, HTML fragment, standalone HTML, or `@theme` CSS | `id?`, `format?` (`"react"\|"react-inline"\|"html"\|"html-standalone"\|"theme-css"`), `includeNodeIds?` |
 | `comments` | `false` | List, add, reply to, resolve, or reopen canvas comment pins | `action?` (`"list"\|"add"\|"reply"\|"resolve"\|"reopen"`), `id?`, `commentId?`, `body?`, `author?`, `pageId?`, `includeResolved?` |
 | `create_component` | `false` | Mark a layer or artboard as a master in place | `nodeId`, `expectedRev?` |
@@ -62,16 +62,32 @@ All 18 tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mc
 | `patch_tokens` | `false` | Atomically upsert, rename, or delete tokens (with optional `replaceWith`) using `expectedTokenHash` | `ops[]` (`upsert\|rename\|delete`), `expectedTokenHash?`, `label?` |
 | `import_html` | `false` | Convert sanitized plain HTML+Tailwind (`<= 512 KiB`, no JSX expressions) into canvas layers | `parentId`, `html`, `index?`, `viewportWidth?`, `expectedRev?`, `label?` |
 | `read_styles` | `true` | Read effective cascaded styles for 1–100 layers with `$token` expansion and `notFound[]` | `ids[]`, `properties?` |
-| `measure_layers` | `true` | Measure live DOM or estimated bounds, `textContent`, component metadata, and `rev` for 1–100 layers | `ids[]` |
+| `measure_layers` | `true` | Measure live DOM or estimated bounds, `textContent`, component metadata, and `rev` for 1–100 layers | `ids[]`, `fields?` |
 | `list_fonts` | `true` | Inspect loaded browser fonts, built-in stacks, and document-used families, reporting `missing[]` non-fatally | `familyNames?` |
 | `patch_pages` | `false` | Atomically create, rename, reorder (full permutation), or delete pages (`force: true` for non-empty) | `ops[]` (`create\|rename\|reorder\|delete`), `expectedRev?`, `label?` |
 
-`patch_layers` is all-or-nothing: any invalid op or stale `expectedRev` applies zero mutations and returns a structured `ToolError` (`invalid_args`, `not_found`, `conflict`, etc.). Successful calls return `{ applied, created, createdIds, changed, dropped, frames, rev, summary }`, where `dropped[]` lists any unsafe HTML/CSS stripped by the sanitizer.
+`patch_layers` is all-or-nothing: any invalid op or stale `expectedRev` applies zero mutations and returns a structured `ToolError` (`invalid_args`, `not_found`, `conflict`, etc.). Successful calls return `{ applied, created, createdIds, changed, dropped, frames, rev, summary }`, where `dropped[]` lists any unsafe HTML/CSS stripped by the sanitizer. Lists of more than 20 show the first 5 and their length as `changedTotal` or `droppedTotal`. `found` and `copiedIds` name the layers that `find` and `duplicate` led to.
 
 Both component tools return the same patch result. Send the master ID as `nodeId` and read the
 instance ID from `createdIds[0]`. For a guarded cross-artboard edit, pass an `expectedRev` map
 covering the source, the destination and any existing artboard changed by propagation. Use
 `list_frames` with `pageId: "all"` to get their revisions. See the [v1 schema changes](docs/M0-CONTRACTS.md#wave-2-additions).
+
+### Edits in few characters
+
+An op can name its layer by what it shows (`find`), so most edits need no read before them. One call can copy a screen and
+change the copy, and HTML can use a layer again that the document already has:
+
+```json
+{ "ops": [
+  { "op": "duplicate", "find": "Checkout", "as": "b", "name": "Checkout, error", "styles": { "left": 1520 } },
+  { "op": "update", "find": { "name": "Title", "in": "@b" }, "text": "Payment failed" },
+  { "op": "insert", "parentId": "@b", "node": { "html": "<footer><use-layer name=\"Help link\" in=\"Home\"/></footer>" } }
+] }
+```
+
+`read_guide({ topic: "short-edits" })` has the rest. `node scripts/agent-cost/measure.ts` measures five everyday tasks against
+an older version and checks that both leave the same design behind (`--pixels` compares every pixel).
 
 ### Agent Access Surfaces
 

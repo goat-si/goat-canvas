@@ -54,7 +54,8 @@ All of this is one \`patch_layers\` call: one undo step, all ops or none.
 ## Edit without reading
 \`{"op":"update","find":"Pay now","text":"Pay later","styles":{"color":"#0b6b45"}}\`
 - \`find\` is a name or a text, or an object: \`{"name":"Title","in":"Checkout","tag":"h1","nth":1}\`. \`in\` takes the name or ID of an artboard or the ID of a layer.
-- Whole names and texts win over parts of them. Several matches are refused, and the error lists them with IDs. Then add \`in\`, \`tag\` or \`nth\`, or use the ID.
+- \`{"op":"update","find":"Terms","old":"14 days","text":"30 days"}\` exchanges only a part of a long text.
+- Whole names and texts win over parts. Delete, move and replace take only whole ones. Several matches are refused and listed with IDs. Then add \`in\`, \`tag\` or \`nth\`, or use the ID.
 - \`"all":true\` changes every match. Instances follow their component and are left out.
 - The answer names the layers in \`found\`.
 
@@ -80,7 +81,7 @@ Drawings without a name: \`"find":{"like":"<ID of one of them>"}\` finds the sam
 \`read_layers({ id, format: "brief" })\` gives short HTML in which drawings are references. Change it and send it back with replace.
 
 ## Many artboards
-One \`update\` op each sets name, \`left\` and \`top\`. \`patch_pages\` makes and renames pages.`,
+\`{"op":"arrange","parentId":"<page ID>","columns":4,"gap":80}\` puts all artboards of a page in rows. With \`nodeIds\` it takes some, in this order. \`patch_pages\` makes and renames pages.`,
   },
   "tokens-and-themes": {
     topic: "tokens-and-themes",

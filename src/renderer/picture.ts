@@ -61,10 +61,18 @@ export async function drawPicture(doc: CanvasDoc, request: PictureRequest): Prom
   // One after another, because each holds a whole artboard in memory.
   for (const [i, { html, box, board, label }] of cuts.entries()) {
     const tile = plan.tiles[i]!;
+    // Always the whole artboard at this size, of which the tile shows a part. Then a part has the same pixels as the whole picture.
+    const area = { x: Math.min(0, box.x), y: Math.min(0, box.y), right: Math.max(board.width, box.x + box.width), bottom: Math.max(board.height, box.y + box.height) };
+    const [width, height] = [(area.right - area.x) * plan.scale, (area.bottom - area.y) * plan.scale];
     const image = await load(buildForeignObjectSvg({
-      frameWidth: board.width, frameHeight: board.height, cropX: box.x, cropY: box.y, cropWidth: box.width, cropHeight: box.height, scale: plan.scale, bodyHtml: html, outWidth: tile.width, outHeight: tile.height,
+      frameWidth: board.width, frameHeight: board.height, cropX: area.x, cropY: area.y, cropWidth: area.right - area.x, cropHeight: area.bottom - area.y, scale: plan.scale, bodyHtml: html, outWidth: width, outHeight: height,
     }));
-    context.drawImage(image, tile.x, tile.y, tile.width, tile.height);
+    context.save();
+    context.beginPath();
+    context.rect(tile.x, tile.y, tile.width, tile.height);
+    context.clip();
+    context.drawImage(image, tile.x - (box.x - area.x) * plan.scale, tile.y - (box.y - area.y) * plan.scale, width, height);
+    context.restore();
     if (isSheet) {
       context.fillStyle = "#111827";
       context.fillText(`${i + 1}. ${label}`, tile.x, tile.y - LABEL / 2, Math.max(40, tile.width));

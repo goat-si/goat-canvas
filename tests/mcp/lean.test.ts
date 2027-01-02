@@ -7,6 +7,7 @@ import { meter } from "../../scripts/agent-cost/meter.ts";
 import { exportInlineHtml } from "../../src/core/codegen.ts";
 import { weigh } from "../../src/core/outline.ts";
 import type { PictureRequest } from "../../src/core/picture.ts";
+import { plainError } from "../../src/mcp/bridge.ts";
 import { callForMcp, createEngine, type McpHost } from "../../src/mcp/engine.ts";
 
 const PNG = { dataUrl: "data:image/png;base64,AAAA", width: 2, height: 2 };
@@ -91,12 +92,19 @@ describe("edits without a read before them", () => {
     const { call, fail, host, screens } = await inbox();
     const before = host.getDoc();
     const error = await fail("patch_layers", { ops: [{ op: "update_text", find: "Title", text: "Hello" }] });
+    expect(host.getDoc()).toBe(before);
     expect(error).toMatchObject({ code: "ambiguous", details: { opIndex: 0, total: 6, matches: expect.any(Array) } });
     expect(error.details.matches[0]).toMatchObject({ path: "Inbox / Main / Head / Title", text: "Invoice for the March order" });
     expect(error.message).toContain("Nothing was applied");
-    expect(host.getDoc()).toBe(before);
-    const answer = await call("patch_layers", { ops: [{ op: "update_text", find: { name: "Title", in: "Inbox, late" }, text: "Hello" }], expectedRev: 1 });
-    expect(answer).toMatchObject({ found: [{ op: 0, ids: [error.details.matches[3].id] }], rev: { [screens[3]!]: 2 } });
+    // GOAT cuts the error of an app after 1,000 characters.
+    const name = "A very long name of a layer that somebody has written down ".repeat(2);
+    await call("patch_layers", { ops: screens.map((id) => ({ op: "rename", find: { name: "State", in: id }, name })) });
+    const long = plainError(await fail("patch_layers", { ops: [{ op: "update_text", find: { name: name.slice(0, 90), tag: "span" }, text: "Hello" }] }));
+    expect(long.message.length).toBeLessThan(1000);
+    expect(JSON.parse(long.message.slice(long.message.indexOf(" {\"opIndex")))).toMatchObject({ total: 6 });
+    await call("patch_layers", { ops: [{ op: "rename", find: { name }, all: true, name: "State" }] });
+    const answer = await call("patch_layers", { ops: [{ op: "update_text", find: { name: "Title", in: "Inbox, late" }, text: "Hello" }], expectedRev: 3 });
+    expect(answer).toMatchObject({ found: [{ op: 0, ids: [error.details.matches[3].id] }], rev: { [screens[3]!]: 4 } });
   });
 
   it("checks revisions of artboards that were only named", async () => {
@@ -105,7 +113,7 @@ describe("edits without a read before them", () => {
     const all = (rev: number) => Object.fromEntries(screens.map((id) => [id, rev]));
     const before = host.getDoc();
     expect(await fail("patch_layers", { ops, expectedRev: 1 })).toMatchObject({ code: "invalid_args" });
-    expect(await fail("patch_layers", { ops, expectedRev: { [screens[0]!]: 1 } })).toMatchObject({ code: "invalid_args", details: { missing: screens.slice(1) } });
+    expect(await fail("patch_layers", { ops, expectedRev: { [screens[0]!]: 1 } })).toMatchObject({ code: "invalid_args", details: { missing: screens.slice(1), currentRev: { [screens[4]!]: 1 } } });
     expect(await fail("patch_layers", { ops, expectedRev: { ...all(1), [screens[5]!]: 9 } })).toMatchObject({ code: "conflict", details: { currentRev: { [screens[5]!]: 1 } } });
     expect(host.getDoc()).toBe(before);
     expect((await call("patch_layers", { ops, expectedRev: all(1) })).rev).toEqual(all(2));
