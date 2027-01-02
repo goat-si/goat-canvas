@@ -23,7 +23,6 @@
   --field-line: transparent;
   --select-soft: color-mix(in srgb, var(--select) 16%, transparent);
   --on-select: var(--on-solid);
-  --agent: light-dark(#9a4708, #fcd34d);
   --danger: light-dark(#b51d2b, #ff7b86);
   --code-text: light-dark(#0f6d43, #6ee7b7);
   --overlay-duration: 160ms;
