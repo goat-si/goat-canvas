@@ -1,4 +1,4 @@
-import { applyTheme, type Theme } from "../app/preferences.ts";
+import { applyTheme, type Theme, toolRail } from "../app/preferences.ts";
 import { copyCode } from "../interaction/clipboard.ts";
 import type { CanvasView } from "../interaction/canvasView.ts";
 import { ARTBOARDS, BLOCKS } from "./blocks.ts";
@@ -7,6 +7,7 @@ import { rank } from "./fuzzy.ts";
 import type { IconName } from "./icons.tsx";
 import { addArtboard, insertLayer } from "./insert.ts";
 import { mod, shiftMod } from "./keys.ts";
+import { chooseToolRail, railFits } from "./toolRail.ts";
 
 export interface Command {
   readonly id: string;
@@ -30,6 +31,7 @@ export function listCommands(view: CanvasView): Command[] {
   const { editor } = view;
   const { doc, pageId, selection, theme, leftOpen, rightOpen, history } = editor.state;
   const single = selection.length === 1 ? selection[0]! : null;
+  const rail = toolRail.read() === "on";
   const next = isDark(theme) ? "light" : "dark";
   const action = (id: string, label: string, icon: IconName, run: () => void, more: Partial<Command> = {}): Command => ({ id, group: "Actions", label, icon, run, ...more });
   return [
@@ -41,6 +43,7 @@ export function listCommands(view: CanvasView): Command[] {
     action("present", "Present current artboard", "play", () => editor.set({ modal: "present" }), { keys: mod("↵"), words: "prototype preview play" }),
     action("shortcuts", "Show keyboard shortcuts", "command", () => editor.set({ modal: "shortcuts" }), { keys: "?", words: "help keys hotkeys 단축키" }),
     action("theme", `Switch to ${next} theme`, next === "dark" ? "moon" : "sun", () => chooseTheme(view, next), { words: "toggle appearance mode color dark light" }),
+    ...(railFits() ? [action("tool-rail", rail ? "Use the top bar" : "Use the vertical tool rail", "sliders", () => chooseToolRail(!rail), { words: "layout toolbar sidebar full tab" })] : []),
     action("fit", "Zoom to fit", "fit", () => view.fitPage(true), { keys: "⇧1", words: "view all artboards" }),
     ...(selection.length > 0 ? [action("fit-selection", "Zoom to selection", "fit", () => view.fitSelection(), { keys: "⇧2", words: "view" })] : []),
     action("actual", "Zoom to 100%", "search", () => view.zoomTo(1), { keys: mod("0"), words: "view actual size" }),

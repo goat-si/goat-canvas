@@ -44,6 +44,9 @@ function livePreference(name: string): LivePreference {
   };
 }
 
+/** "on" puts the tools of a wide window in a rail at the left edge. Off by default. */
+export const toolRail = livePreference("tool-rail");
+
 /** The titles of the inspector sections that are closed, one per line. */
 export const closedSections = livePreference("closed-sections");
 

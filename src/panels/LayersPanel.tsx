@@ -4,6 +4,8 @@ import { useT } from "../app/locale.ts";
 import { IconButton, NameField } from "../components/controls.tsx";
 import { Icon, type IconName } from "../components/icons.tsx";
 import { SheetGrip } from "../components/SheetGrip.tsx";
+import { useToolRail } from "../components/toolRail.ts";
+import { DocName, SaveStatus } from "../components/TopBar.tsx";
 import { ancestorsOf, isLocked, topMost } from "../core/tree.ts";
 import type { CanvasDoc, LayerNode } from "../core/types.ts";
 import { deleteSelection } from "../interaction/keyboard.ts";
@@ -89,6 +91,7 @@ function rowSelection(selection: readonly string[], id: string, selected: boolea
 export function LayersPanel() {
   const { editor, view } = useApp();
   const t = useT();
+  const rail = useToolRail();
   const doc = useEditor((state) => state.doc);
   const pageId = useEditor((state) => state.pageId);
   const selection = useEditor((state) => state.selection);
@@ -167,6 +170,7 @@ export function LayersPanel() {
   return (
     <aside className="panel is-left" aria-label={t("Pages and layers")}>
       <SheetGrip side="left" />
+      {rail && <header className="panel-title"><DocName /><SaveStatus /></header>}
       <Pages />
       <section className="layers">
         <header><h2>{t("Layers")}</h2>{found !== null && <span className="count" role="status">{found} {t("found")}</span>}</header>

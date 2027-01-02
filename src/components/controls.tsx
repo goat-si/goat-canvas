@@ -9,8 +9,10 @@ import { Icon, type IconName } from "./icons.tsx";
 import { addToNumber } from "./number.ts";
 import { useScrub } from "./useScrub.ts";
 
+export type TipSide = "up" | "down" | "right";
+
 /** `tip` shows the label and its keys as a hint next to the button. It needs a parent that does not clip. */
-export function IconButton({ icon, label, keys, tip, className = "", ref, ...rest }: { icon: IconName; label: string; keys?: string; tip?: "up" | "down"; ref?: Ref<HTMLButtonElement> } & ButtonHTMLAttributes<HTMLButtonElement>) {
+export function IconButton({ icon, label, keys, tip, className = "", ref, ...rest }: { icon: IconName; label: string; keys?: string; tip?: TipSide; ref?: Ref<HTMLButtonElement> } & ButtonHTMLAttributes<HTMLButtonElement>) {
   const t = useT();
   const translated = t(label);
   return (
