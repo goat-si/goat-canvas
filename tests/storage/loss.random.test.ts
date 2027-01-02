@@ -93,6 +93,10 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
       () => ({ op: "toggle", nodeId: pick(), hidden: random(2) === 0 }),
       () => ({ op: "update_style", nodeId: pick((id) => Boolean(frames[id])), styles: { [random(2) === 0 ? "width" : "left"]: `${400 + i}px` } }),
       () => ({ op: "detach_instance", nodeId: pick((id) => Boolean(nodes[id]!.instanceOf)) }),
+      () => ({ op: "duplicate", nodeId: pick((id) => !frames[id]) }),
+      () => ({ op: "set_link", nodeId: pick((id) => !frames[id]), linkToArtboardId: random(3) === 0 ? null : pick((id) => Boolean(frames[id])) }),
+      () => ({ op: "create_component", nodeId: pick((id) => !frames[id] && nodes[id]!.children.length > 0) }),
+      () => ({ op: "instantiate_component", nodeId: pick((id) => Boolean(nodes[id]!.component) && !frames[id]), parentId: pick((id) => nodes[id]!.text === undefined) }),
     ];
     const before = client.doc;
     let op: LayerPatchOp | string = kinds[random(kinds.length)]!();
@@ -118,7 +122,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
     const made = factsOf(before, after, homes);
     const read = readBy(client.sync);
     const isThere = (views: readonly View[], fact: Fact) => views.some((view) => view.nodes[fact.id] && fact.holds(view));
-    const own = made.filter((fact) => !(doneBy.get(fact.name)?.some((who) => who !== client) && isThere(stored, fact) && !isThere(read, fact)));
+    // What leads back to the version that this window has read leaves nothing to save.
+    const own = made.filter((fact) => !isThere(read, fact) && !(doneBy.get(fact.name)?.some((who) => who !== client) && isThere(stored, fact)));
     for (const { name } of made) doneBy.set(name, [...(doneBy.get(name) ?? []), client]);
     facts = [...stillOpen(facts, before, after, read), ...own];
     client.doc = after;

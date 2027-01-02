@@ -44,6 +44,23 @@ describe("when the reply to a write is lost and someone builds on it at once", (
     expect(copiesIn(cells)).toEqual([]);
   });
 
+  it("is a conflict if the person takes back what the agent could see, also if this window did not know yet that it was stored", async () => {
+    const { cells, a } = await pair();
+    const send = a.storage.set;
+    vi.spyOn(a.storage, "set").mockImplementationOnce(async (key, value, options) => {
+      await send(key, value, options);
+      throw new Error("storage_failed");
+    });
+    a.editor.edit([text("title", "Person")], "Person");
+    await finish(a.sync.flush());
+    // The second call waits for the first one, and meanwhile the person goes back.
+    const calls = [a.patch([text("b", "Agent")]), a.patch([text("title", "Agent")])];
+    a.editor.undo();
+    expect((await finish(Promise.all(calls))).map(({ ok, code }) => code ?? ok)).toEqual([true, "conflict"]);
+    await tick(20_000);
+    expect(["title", "b"].map((id) => layersIn(cells).get(id).text)).toEqual(["Hello", "Agent"]);
+  });
+
   it("leaves a new artboard alone that someone works in, also if its place on the page is taken", async () => {
     const { cells, a, b } = await pair();
     const send = a.storage.set;

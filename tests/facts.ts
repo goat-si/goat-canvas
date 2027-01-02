@@ -32,6 +32,11 @@ function turned(was: readonly string[], now: readonly string[]): (readonly [stri
   const common = now.filter((id) => was.includes(id));
   return common.flatMap((first, i) => common.slice(i + 1).flatMap((second) => (was.indexOf(first) > was.indexOf(second) ? [[first, second] as const] : [])));
 }
+/** Whether the layer is in a component or in an instance. Nothing in there can be a component itself. */
+const isNested = (nodes: View["nodes"], id: string): boolean => {
+  for (let at = nodes[nodes[id]?.parentId ?? ""]; at; at = nodes[at.parentId ?? ""]) if (at.component || at.instanceOf) return true;
+  return false;
+};
 const inOrder = (list: readonly string[], [first, second]: readonly [string, string]) => !list.includes(first) || !list.includes(second) || list.indexOf(first) < list.indexOf(second);
 
 /**
@@ -67,7 +72,7 @@ export function factsOf(before: CanvasDoc, after: CanvasDoc, homes: ReadonlyMap<
       const value = read(now, field);
       // Once the instance is detached, its own values are plain values.
       const marks = field.startsWith("overrides.") && Boolean(value);
-      add(id, `${field} ${id} = ${String(value).slice(0, 40)}`, ({ nodes }) => (nodes[id] ? same(read(nodes[id]!, field), value) || (marks && !nodes[id]!.sourceId && !nodes[id]!.instanceOf) : false) || (field === "text" && Boolean(value) && nodes[`${id}-text`]?.text === value));
+      add(id, `${field} ${id} = ${String(value).slice(0, 40)}`, ({ nodes }) => (nodes[id] ? same(read(nodes[id]!, field), value) || (marks && !nodes[id]!.sourceId && !nodes[id]!.instanceOf) : false) || (field === "component" && Boolean(nodes[id]) && isNested(nodes, id)) || (field === "text" && Boolean(value) && nodes[`${id}-text`]?.text === value));
     }
   }
   for (const id in after.frames) {

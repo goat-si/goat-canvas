@@ -138,7 +138,9 @@ export const knowsMore = (a: LayerNode, b: LayerNode): boolean => Object.keys(a.
 export function mergeVersions(node: LayerNode, other: LayerNode): LayerNode {
   const fields = Object.keys(other.edits ?? {}).filter((field) => newer(version(other, field), version(node, field)));
   if (fields.length === 0) return node;
-  const merged = fields.reduce((next, field) => write(next, field, read(other, field)), node);
+  const both = fields.reduce((next, field) => write(next, field, read(other, field)), node);
+  // One side can have let the instance go while the other one has edited something in it. A plain layer overrides nothing.
+  const merged = both.instanceOf || both.sourceId ? both : withOverrides(both, []);
   return { ...merged, edits: { ...node.edits, ...Object.fromEntries(fields.map((field) => [field, other.edits![field]!])) } };
 }
 

@@ -168,7 +168,9 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
         const value = await work(draft.host).catch(async (error) => Promise.reject(await explain(error, doc)));
         made = [doc, draft.doc];
         // A caller who has named the right revision has seen everything that is stored. Nobody has seen what the person has not stored yet.
-        const clash = (guarded ? null : findClash([known, doc], made)) ?? findClash([sync.storedDoc(), editor.state.doc], made);
+        // What was on screen counts as well. The person can have taken something back since then that was not known to be stored.
+        const screen = editor.state.doc;
+        const clash = (guarded ? null : findClash([known, doc], made) ?? findClash([shown, screen], made)) ?? findClash([sync.storedDoc(), screen], made);
         const problem = clash ? conflict(doc, clash) : typed(doc);
         if (problem) throw problem;
         return { value, label: draft.label, doc: draft.doc, uses: draft.uses, changed: draft.changed, publish: (step, changed) => editor.land(step, steps, changed) };

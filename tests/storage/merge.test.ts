@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CanvasDoc, LayerPatchOp } from "../../src/core/types.ts";
 import { serializeFrame } from "../../src/core/records.ts";
+import { applyLayerPatches } from "../../src/core/patch.ts";
+import { mergeVersions } from "../../src/core/versions.ts";
 import { ConflictCopies } from "../../src/storage/conflictCopies.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { sampleDoc, treeProblems } from "../helpers.ts";
@@ -455,4 +457,16 @@ describe("conflict copies", () => {
     }
     expect(layersIn(cells).size).toBe(5);
   });
+});
+
+it("a layer that one window has let go of its master and another one has edited keeps no overrides, whichever version is read first", () => {
+  const linked = applyLayerPatches(sampleDoc(), [{ op: "create_component", nodeId: "title" }, { op: "instantiate_component", nodeId: "title", parentId: "row" }]).doc;
+  const { id } = Object.values(linked.nodes).find(({ instanceOf }) => instanceOf === "title")!;
+  const free = applyLayerPatches({ ...linked, author: "one" }, [{ op: "detach_instance", nodeId: id }]).doc.nodes[id]!;
+  const edited = applyLayerPatches({ ...linked, author: "two" }, [text(id, "Mine"), { op: "toggle", nodeId: id, hidden: true }]).doc.nodes[id]!;
+  expect(edited.overrides).toContain("text");
+  for (const merged of [mergeVersions(free, edited), mergeVersions(edited, free)]) {
+    expect(merged).toMatchObject({ text: "Mine", hidden: true });
+    expect([merged.instanceOf, merged.overrides]).toEqual([undefined, undefined]);
+  }
 });
