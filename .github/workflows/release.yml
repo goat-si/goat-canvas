@@ -4,17 +4,13 @@ on:
   push:
     tags:
       - "v*"
+  # Runs again for a tag whose release was not published. Choose the tag as the ref.
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Existing release tag to build and publish (dispatch on the tag ref or on a branch at the exact same commit SHA)"
-        required: false
-        type: string
 
 permissions: {}
 
 concurrency:
-  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && inputs.tag || github.ref_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -39,35 +35,15 @@ jobs:
 
       - name: Verify tag format, origin/main ancestry, and version parity
         id: meta
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
 
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
-              echo "::error::Release push trigger must be a tag ref (got ${GITHUB_REF_TYPE:-unknown})"
-              exit 1
-            fi
-            TAG="${GITHUB_REF_NAME}"
-          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-              if [ -n "${INPUT_TAG}" ] && [ "${INPUT_TAG}" != "${GITHUB_REF_NAME}" ]; then
-                echo "::error::Dispatch input tag (${INPUT_TAG}) does not match dispatched tag ref (${GITHUB_REF_NAME})"
-                exit 1
-              fi
-              TAG="${GITHUB_REF_NAME}"
-            else
-              if [ -z "${INPUT_TAG}" ]; then
-                echo "::error::Provide inputs.tag when running workflow_dispatch from a branch (at the exact same commit SHA), or dispatch directly on the tag ref"
-                exit 1
-              fi
-              TAG="${INPUT_TAG}"
-            fi
-          else
-            echo "::error::Unsupported event: ${GITHUB_EVENT_NAME}"
+          # The build provenance names the ref this workflow runs on. GOAT takes a release file only with the provenance of its tag.
+          if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
+            echo "::error::A release is built on its tag (got ${GITHUB_REF}). Push the tag, or run this workflow with the tag as its ref"
             exit 1
           fi
+          TAG="${GITHUB_REF_NAME}"
 
           if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Tag '${TAG}' does not match ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$"
@@ -80,9 +56,9 @@ jobs:
           fi
           TAG_COMMIT="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
 
-          # Ensure OIDC github.sha matches the exact built & attested tag commit.
+          # The tag can have moved since this run began, and the provenance names the commit of the run.
           if [ "${GITHUB_SHA}" != "${TAG_COMMIT}" ]; then
-            echo "::error::Workflow GITHUB_SHA (${GITHUB_SHA}) does not match tag ${TAG} commit (${TAG_COMMIT}). Dispatch workflow_dispatch on refs/tags/${TAG} (or a branch pointing to the exact same commit) so build provenance matches the tagged commit."
+            echo "::error::Tag ${TAG} is at ${TAG_COMMIT}, but this run is for ${GITHUB_SHA}"
             exit 1
           fi
 
