@@ -56,12 +56,12 @@ change nothing in the document format (`LoosePatchOp` in `src/core/types.ts`).
 
 | Form | Meaning |
 |---|---|
-| `find` instead of `nodeId` | A whole name or text, or `{name?, text?, tag?, like?, in?, nth?}`, as it was before the batch. Several matches are refused with `ambiguous`, unless `all: true`. With `all`, copies in instances are left out, because they follow their master, and matches on several pages need `in`. `nth` needs `expectedRev`. For `insert` it names the parent |
+| `find` instead of `nodeId` | A whole name or text, or `{name?, text?, tag?, like?, in?, nth?}`, as it was before the batch. Several matches are refused with `ambiguous`, unless `all: true`. With `all`, copies in instances are left out, because they follow their master, and matches on several pages need `in`. `nth` counts inside one artboard or layer and needs `expectedRev`. For `insert` it names the parent |
 | `nodeIds` instead of `nodeId` | The same change on 1 to 500 layers |
 | `as: "b"`, later `@b` and `@b/<ID>` | The layer that an operation made or found, and the copy of an original layer in it, in `nodeId`, `nodeIds`, `parentId`, `linkToArtboardId`, `find.in` and `find.like` of later operations |
 | `op: "update"` | Any of `name`, `text`, `styles`, `attrs`, `hidden`, `locked` and `linkToArtboardId` at once |
 | `old` with `text` | Exchanges one part of a text. It has to occur exactly once. Only with `old`, `find` takes a part of a text |
-| `op: "replace"`, `node` | New content in the place of a layer. Layers that keep their tag, name and place keep their ID. Removing a component this way is refused |
+| `op: "replace"`, `node` | New content in the place of a layer. Layers that read the same, or keep their tag, name and place, keep their ID. One with a link or state is only continued by its ID (`canvas-id` in `brief`) or the same content. Removing a component this way is refused |
 | `op: "arrange"` | Artboards in rows of `columns` with `gap`, from `styles.left` and `styles.top`. `parentId` with a page ID means all of its artboards |
 | `name`, `text`, `styles`, `attrs` on `duplicate` and `instantiate_component` | Applied to the new layer. In an instance they are overrides |
 | `<use-layer>` in `html`, `{use, set?}` in a tree | A copy of a layer, or an instance if it is a master. `<set>` changes layers inside the copy. Not in `import_html` |
