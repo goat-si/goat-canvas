@@ -73,7 +73,12 @@ describe("pasted HTML", () => {
     expect(report).toMatchObject({ layers: 3, dropped: [], note: null, root: { tag: "section", styles: { color: "red", "padding-top": "16px" } } });
     expect(previewImport("<div>\n  <p className=\"a\">{name}</p>\n</div>")).toMatchObject({ root: null, layers: 0, note: expect.stringContaining("only the running program knows"), values: { line: 2, part: "{name}" } });
     expect(previewImport("<Card className=\"a\" />")).toMatchObject({ root: null, note: expect.stringContaining("is a component"), values: { part: "<Card>" } });
-    expect(previewImport("<p className=\"a\">open")).toMatchObject({ root: null, note: expect.stringContaining("cannot be read"), values: { line: 1 } });
+    expect(previewImport("<p tabIndex={1}>open")).toMatchObject({ root: null, note: expect.stringContaining("cannot be read"), values: { line: 1 } });
+    expect(previewImport("const A = () => <p/>;\nconst B = () => <b/>;")).toMatchObject({ root: null, note: expect.stringContaining("second piece"), values: { line: 2 } });
+    // HTML with a word of JSX in it stays what it is.
+    expect(previewImport('<div className="p-4">Hi<br>there</div>', { width: 390 })).toMatchObject({ note: null, root: { tag: "div", styles: { "padding-top": "16px" } } });
+    expect(previewImport('<section className="p-4">A</section>\n<!-- two -->\n<section className="p-4">B</section>')).toMatchObject({ note: null, layers: 3 });
+    for (const head of ["<script>document.documentElement.className='js'</script>", "<script>var a={b:1}</script>", "<style>.a{/* x */color:red}</style>"]) expect(previewImport(`<html><head>${head}</head><body><p>Hi</p></body></html>`).layers).toBeGreaterThan(0);
     // Braces in HTML are only words.
     expect(previewImport("<p>{{ name }}</p>")).toMatchObject({ root: { tag: "p", text: "{{ name }}" }, note: null });
   });

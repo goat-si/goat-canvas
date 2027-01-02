@@ -18,6 +18,7 @@ const KO = new Map<string, string>([
   ["Paste HTML with at least one element.", "요소가 하나 이상 있는 HTML을 붙여넣으세요."],
   ["Line {line}: only the running program knows {part}. Write the value itself, or paste the rendered HTML.", "{line}행: {part}의 값은 프로그램이 실행될 때만 알 수 있습니다. 값을 직접 쓰거나 렌더링된 HTML을 붙여넣으세요."],
   ["Line {line}: {part} is a component of the program. Paste the HTML that it renders.", "{line}행: {part}은(는) 프로그램의 컴포넌트입니다. 렌더링된 HTML을 붙여넣으세요."],
+  ["Line {line}: here begins a second piece of JSX. Paste only the one you want.", "{line}행: 여기서 두 번째 JSX가 시작됩니다. 필요한 것만 붙여넣으세요."],
   ["Line {line}: this JSX cannot be read.", "{line}행: JSX를 읽을 수 없습니다."],
   ["and {count} more", "외 {count}개"],
   ["{count} item will be removed", "항목 {count}개 제거 예정"],

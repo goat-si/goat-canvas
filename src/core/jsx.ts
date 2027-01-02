@@ -1,9 +1,13 @@
 import { escapeAttr, escapeText } from "./codegen.ts";
 import { toKebab, UNITLESS } from "./css.ts";
 import { decodeEntities, VOID_TAGS } from "./html.ts";
+import { detectJsxSyntax } from "./importHtml.ts";
 
-/** What stands in the way: a value that only the running program knows, a component of the program, or code that cannot be read. */
-export type JsxProblem = "value" | "component" | "code";
+/**
+ * What stands in the way: a value that only the running program knows, a component of the program, a second piece of JSX, or code
+ * that cannot be read.
+ */
+export type JsxProblem = "value" | "component" | "several" | "code";
 /** What is wrong with the code, and in which line. `part` is the piece of code that it is about. */
 export class JsxError extends Error {
   readonly line: number;
@@ -21,19 +25,168 @@ export class JsxError extends Error {
 type Literal = string | number | boolean | null | { readonly [key: string]: Literal };
 
 const MAX_DEPTH = 200;
-const ATTRIBUTES: Readonly<Record<string, string>> = { className: "class", htmlFor: "for", defaultValue: "value", defaultChecked: "checked", readOnly: "readonly", colSpan: "colspan", rowSpan: "rowspan", dateTime: "datetime", xlinkHref: "href" };
+const ATTRIBUTES = new Map(Object.entries({ className: "class", htmlFor: "for", defaultValue: "value", defaultChecked: "checked", readOnly: "readonly", colSpan: "colspan", rowSpan: "rowspan", dateTime: "datetime", xlinkHref: "href" }));
 /** Drawing attributes that keep their capital letters in SVG. All others are written with hyphens there. */
 const KEPT = /^(viewBox|preserveAspectRatio|gradientUnits|gradientTransform|spreadMethod|pattern(Units|ContentUnits|Transform)|clipPathUnits|mask(Units|ContentUnits)|marker(Width|Height|Units)|ref[XY]|pathLength|stdDeviation|filterUnits|primitiveUnits|textLength|lengthAdjust|startOffset)$/;
 /** They say how the code behaves and nothing about a still picture. */
-const IGNORED = /^(key|ref|on[A-Z]\w*|dangerouslySetInnerHTML|suppress\w+)$/;
+const IGNORED = /^(key|ref|on[A-Z]\w*|suppress\w+)$/;
+/** Attributes whose `true` and `false` are words. For all others `false` means that they are not there. */
+const WORDED = /^(aria-.*|data-.*|contentEditable|draggable|spellCheck)$/;
+/** Attributes that are there or not. An empty text means not. */
+const FLAGS = /^(disabled|hidden|checked|defaultChecked|readOnly|required|multiple|selected|open|autoFocus|inert|reversed)$/;
+const FRAGMENTS: ReadonlySet<string> = new Set(["", "Fragment", "React.Fragment"]);
+const ESCAPES: Readonly<Record<string, string>> = { n: "\n", t: "\t", r: "\r", b: "\b", v: "\v", f: "\f", 0: "\0", "\n": "" };
+
+/** Words after which a value begins. After any other word a `<` compares, and a `/` divides. */
+const OPENERS = new Set("return default yield await typeof case else do in of void delete throw new from import".split(" "));
+const WORD = /[\w$]+/y;
+
+/** The index of the quote that closes the one at `start`, or -1 if the line ends first. Then it is an apostrophe. */
+function closing(source: string, start: number): number {
+  for (let i = start + 1; i < source.length && source[i] !== "\n"; i += 1) {
+    if (source[i] === "\\") i += 1;
+    else if (source[i] === source[start]) return i;
+  }
+  return -1;
+}
+
+/** The index after the search pattern that begins at `start`. If the line ends first, its end as a negative number. */
+function patternEnd(source: string, start: number): number {
+  let inSet = false;
+  let i = start + 1;
+  for (; i < source.length && source[i] !== "\n"; i += 1) {
+    const char = source[i];
+    if (char === "\\") i += 1;
+    else if (char === "[") inSet = true;
+    else if (char === "]") inSet = false;
+    else if (char === "/" && !inSet) return i + 1;
+  }
+  return -i;
+}
+/** So often a line is searched for the end of a pattern. Without a limit a long line of slashes would take time by the square of its length. */
+const MAX_MISSES = 20;
+
+/**
+ * Goes through JavaScript from `from` without understanding it. Texts, comments and search patterns are passed over as one. `see`
+ * gets every other sign with its index, whether a value stands before it, and the number of open braces. It ends the walk by
+ * answering true. The result is that index, or the length of the source.
+ */
+function walk(source: string, from: number, see: (index: number, afterValue: boolean, depth: number) => boolean): number {
+  /** For each template text that waits for the end of a `${...}`: how many braces were open before it. */
+  const waiting: number[] = [];
+  let [depth, before] = [0, ""];
+  let [misses, missedLine] = [0, 0];
+  /** Passes over template text up to its end or to the next value in it. */
+  const template = (start: number): number => {
+    for (let i = start; i < source.length; i += 1) {
+      if (source[i] === "\\") i += 1;
+      else if (source[i] === "`") {
+        before = '"';
+        return i + 1;
+      } else if (source[i] === "$" && source[i + 1] === "{") {
+        waiting.push(depth);
+        depth += 1;
+        before = "{";
+        return i + 2;
+      }
+    }
+    return source.length;
+  };
+  for (let i = from; i < source.length;) {
+    const char = source[i]!;
+    if (/\s/.test(char)) {
+      i += 1;
+      continue;
+    }
+    if (source.startsWith("//", i) || source.startsWith("/*", i)) {
+      const end = source[i + 1] === "/" ? source.indexOf("\n", i) : source.indexOf("*/", i + 2) + 2;
+      i = end < i + 2 ? source.length : end;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      // No text begins right after a name. In the words of an element that is an apostrophe.
+      const end = /[\w$]/.test(source[i - 1] ?? "") && !OPENERS.has(before) ? -1 : closing(source, i);
+      if (end > 0) before = '"';
+      i = Math.max(i, end) + 1;
+      continue;
+    }
+    if (char === "`") {
+      i = template(i + 1);
+      continue;
+    }
+    WORD.lastIndex = i;
+    const word = WORD.exec(source)?.[0];
+    if (word) {
+      before = word;
+      i += word.length;
+      continue;
+    }
+    const afterValue = /[\w$)\]"]$/.test(before) && !OPENERS.has(before);
+    if (char === "/" && !afterValue && before !== "<" && source[i + 1] !== ">" && !(misses >= MAX_MISSES && i < missedLine)) {
+      const end = patternEnd(source, i);
+      if (end > 0) {
+        before = '"';
+        i = end;
+        continue;
+      }
+      misses = missedLine === -end ? misses + 1 : 1;
+      missedLine = -end;
+    }
+    if (char === "{") depth += 1;
+    if (char === "}") {
+      depth -= 1;
+      if (waiting.at(-1) === depth) {
+        waiting.pop();
+        i = template(i + 1);
+        continue;
+      }
+    }
+    if (see(i, afterValue, depth)) return i;
+    before = char;
+    i += 1;
+  }
+  return source.length;
+}
+
+/** Where the first thing stands that is no blank and no comment of JavaScript or JSX. */
+function beginning(source: string): number {
+  let i = 0;
+  for (;;) {
+    while (/\s/.test(source[i] ?? "")) i += 1;
+    const end = source.startsWith("//", i) ? source.indexOf("\n", i) + 1 : source.startsWith("/*", i) ? source.indexOf("*/", i) + 2 : source.startsWith("{/*", i) ? source.indexOf("*/}", i) + 3 : 0;
+    if (end <= i) return i;
+    i = end;
+  }
+}
+
+/** How the files and functions begin in which JSX stands. */
+const CODE = new RegExp(`^(?:${[
+  String.raw`import\s*(?:[{*"']|type\b|[\w$]+\s*(?:,|from\b))`, String.raw`export\s+(?:default|const|let|function|class|async|type|interface|\{|\*)`,
+  String.raw`(?:const|let|var)\s+(?:[\w$]+|[[{][^=\n]*[\]}])\s*(?::[^=\n]*)?=`, String.raw`(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*[(<]`, String.raw`class\s+[A-Z]\w*\s*(?:extends\b|\{)`,
+  String.raw`interface\s+[A-Z]`, String.raw`type\s+[A-Z]\w*\s*[=<]`, String.raw`return\b\s*\(?\s*<`, String.raw`async\s*\(`, String.raw`["']use \w+["']`, String.raw`\(\s*<[A-Za-z>]`, String.raw`(?:\([^()\n]*\)|[\w$]+)\s*=>`,
+].join("|")})`);
+
+/**
+ * Whether code is meant as JSX. "certain" is what HTML never holds. "possible" is what HTML from somewhere else holds too, such as
+ * `className`: if it cannot be read as JSX, it is HTML.
+ */
+export function guessJsx(source: string): "certain" | "possible" | "none" {
+  if (!/<[A-Za-z>]/.test(source)) return "none";
+  const start = beginning(source);
+  if (source[start] !== "<") return CODE.test(source.slice(start, start + 2000)) ? "certain" : "none";
+  if (/\S/.exec(source)!.index !== start || detectJsxSyntax(source)) return "certain";
+  // What stands in a comment, a script or a style sheet says nothing about the page.
+  const page = source.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, "");
+  return /<[a-z][^<>]*\s(?:className|htmlFor)=/i.test(page) || /\{\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')\s*\}/.test(page) ? "possible" : "none";
+}
 
 /**
  * Turns JSX into HTML if everything that is shown is written out in it. Nothing is ever run: the reader knows texts, numbers, `true`,
  * `false`, `null` and plain objects of them, and refuses every other expression by name and line. Around the JSX may stand the
- * component that returns it.
+ * component that returns it. If there is more than one piece of JSX in the code, nobody can tell which one is meant.
  */
 export function jsxToHtml(source: string): string {
-  let at = startOf(source);
+  let at = beginning(source);
   const fail = (message: string, kind: JsxProblem = "code", part = ""): never => {
     throw new JsxError(message, source.slice(0, at).split("\n").length, kind, part);
   };
@@ -53,13 +206,14 @@ export function jsxToHtml(source: string): string {
     if (!source.startsWith(text, at)) fail(`"${text}" is missing`);
     at += text.length;
   };
-  /** The expression from here to the end of its braces, for a message. */
   /** A value that is not written out. It is named by how it begins. */
   const unknown = (): never => {
+    space();
     const part = `{${source.slice(at, at + 40).split(/[\n}]/)[0]!.trim()}}`;
     return fail(`${part} depends on the running program. Write the value itself`, "value", part);
   };
 
+  /** A text of JavaScript. */
   const quoted = (): string => {
     const quote = source[at]!;
     let text = "";
@@ -76,16 +230,24 @@ export function jsxToHtml(source: string): string {
         const value = Number.parseInt((code[1] ?? code[2] ?? code[3])!, 16);
         text += value <= 0x10ffff ? String.fromCodePoint(value) : "\ufffd";
         at += code[0].length - 1;
-      } else text += { n: "\n", t: "\t", r: "\r", "\n": "" }[source[at]!] ?? source[at];
+      } else text += ESCAPES[source[at]!] ?? source[at] ?? "";
     }
     at += 1;
     return text;
+  };
+  /** A text of an attribute. It has no escapes, may hold entities, and may go over several lines. */
+  const plainText = (): string => {
+    const end = source[at] === '"' || source[at] === "'" ? source.indexOf(source[at]!, at + 1) : -1;
+    if (end < 0) fail("an attribute has no readable value");
+    const text = source.slice(at + 1, end);
+    at = end + 1;
+    return decodeEntities(text.replace(/\r?\n\s*/g, " "));
   };
   const literal = (depth = 0): Literal => {
     space();
     const char = source[at] ?? "";
     if (char === '"' || char === "'" || char === "`") return quoted();
-    const word = /^(?:-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?|true|false|null|undefined)(?![\w$.(])/i.exec(source.slice(at, at + 40))?.[0];
+    const word = /^(?:-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|true|false|null|undefined)(?![\w$.(])/.exec(source.slice(at, at + 40))?.[0];
     if (word) {
       at += word.length;
       return word === "true" ? true : word === "false" ? false : word === "null" || word === "undefined" ? null : Number(word);
@@ -99,11 +261,12 @@ export function jsxToHtml(source: string): string {
         at += 1;
         return result;
       }
-      const key = source[at] === '"' || source[at] === "'" ? quoted() : /^[A-Za-z_$][\w$]*/.exec(source.slice(at, at + 80))?.[0];
-      if (!key) return unknown();
-      if (source[at - 1] !== '"' && source[at - 1] !== "'") at += key.length;
+      const isQuoted = source[at] === '"' || source[at] === "'";
+      const key = isQuoted ? quoted() : /^[A-Za-z_$][\w$]*/.exec(source.slice(at, at + 80))?.[0];
+      if (key === undefined) return unknown();
+      if (!isQuoted) at += key.length;
       space();
-      if (source[at] !== ":") fail(`${key} has no written value`);
+      if (source[at] !== ":") fail(`{${key}} depends on the running program. Write the value itself`, "value", `{${key}}`);
       at += 1;
       Object.defineProperty(result, key, { value: literal(depth + 1), enumerable: true, configurable: true });
       space();
@@ -125,28 +288,28 @@ export function jsxToHtml(source: string): string {
     return value;
   };
   const skipBraces = () => {
-    let depth = 0;
-    for (; at < source.length; at += 1) {
-      const char = source[at]!;
-      if (char === '"' || char === "'" || char === "`") {
-        const end = closing(source, at);
-        at = end;
-      } else if (char === "{") depth += 1;
-      else if (char === "}" && (depth -= 1) === 0) {
-        at += 1;
-        return;
-      }
-    }
-    fail("a { is not closed");
+    const end = walk(source, at, (i, _afterValue, depth) => source[i] === "}" && depth === 0);
+    if (end >= source.length) fail("a { is not closed");
+    at = end + 1;
   };
+  /** A text as HTML shows it. Braces are written as entities, so that nobody takes them for code again. */
+  const shown = (text: string) => escapeText(text).replace(/[{}]/g, (brace) => `&#${brace.charCodeAt(0)};`);
 
-  const attributes = (isSvg: boolean): string => {
-    let html = "";
+  const styleOf = (value: { readonly [key: string]: Literal }): string => Object.entries(value).flatMap(([key, item]) => {
+    if (item === null || typeof item === "boolean") return [];
+    if (typeof item === "object") return fail(`${key} takes a text or a number here`);
+    const property = toKebab(key);
+    return [`${property}:${typeof item === "number" && item !== 0 && !UNITLESS.has(property) && !property.startsWith("--") ? `${item}px` : String(item)}`];
+  }).join(";");
+
+  /** The attributes of an element, and what some of them put into it. */
+  const attributes = (tag: string, isSvg: boolean): { html: string; inside: string | null } => {
+    let [html, inside] = ["", null as string | null];
     for (;;) {
       space();
       if (source[at] === "{") fail("{...} passes on values of the running program. Write the attributes out", "value", "{...}");
       const name = /^[A-Za-z_][\w:.-]*/.exec(source.slice(at, at + 100))?.[0];
-      if (!name) return html;
+      if (!name) return { html, inside };
       at += name.length;
       space();
       let value: Literal = true;
@@ -157,20 +320,27 @@ export function jsxToHtml(source: string): string {
           skipBraces();
           continue;
         }
-        value = source[at] === "{" ? braced() : decodeEntities(quoted());
+        value = source[at] === "{" ? braced() : plainText();
       }
-      if (IGNORED.test(name) || value === null || value === false) continue;
-      if (name === "style" && typeof value === "object") {
-        const css = Object.entries(value).flatMap(([key, item]) => {
-          if (item === null || typeof item === "boolean") return [];
-          const property = toKebab(key);
-          return [`${property}:${typeof item === "number" && item !== 0 && !UNITLESS.has(property) && !property.startsWith("--") ? `${item}px` : String(item)}`];
-        });
-        html += ` style="${escapeAttr(css.join(";"))}"`;
+      if (IGNORED.test(name)) continue;
+      if (name === "dangerouslySetInnerHTML") {
+        const code = value !== null && typeof value === "object" ? value.__html : undefined;
+        if (typeof code !== "string") return fail("the HTML is not written out", "value", "{__html}");
+        inside = code;
         continue;
       }
-      if (typeof value === "object") fail(`${name} takes a text or a number here`);
-      const plain = ATTRIBUTES[name] ?? (isSvg && !KEPT.test(name) ? toKebab(name) : name);
+      if (typeof value === "boolean" && WORDED.test(name)) value = String(value);
+      if (value === null || value === false || (FLAGS.test(name) && (value === "" || value === 0))) continue;
+      if (typeof value === "object") {
+        if (name !== "style") return fail(`${name} takes a text or a number here`);
+        html += ` style="${escapeAttr(styleOf(value))}"`;
+        continue;
+      }
+      if (tag === "textarea" && (name === "value" || name === "defaultValue")) {
+        inside = shown(String(value));
+        continue;
+      }
+      const plain = ATTRIBUTES.get(name) ?? (isSvg && !KEPT.test(name) ? toKebab(name) : name);
       html += value === true ? ` ${plain}=""` : ` ${plain}="${escapeAttr(String(value))}"`;
     }
   };
@@ -180,19 +350,20 @@ export function jsxToHtml(source: string): string {
     take("<");
     space();
     const name = /^[A-Za-z][\w.:-]*/.exec(source.slice(at, at + 100))?.[0] ?? "";
-    if (/^[A-Z]|\./.test(name)) fail(`<${name}> is a component of the program. Only HTML elements can be drawn`, "component", `<${name}>`);
+    const isFragment = FRAGMENTS.has(name);
+    if (!isFragment && /^[A-Z]|\./.test(name)) fail(`<${name}> is a component of the program. Only HTML elements can be drawn`, "component", `<${name}>`);
     at += name.length;
     const isSvg = inSvg || name === "svg";
-    const attrs = name ? attributes(isSvg) : "";
+    const { html, inside } = name ? attributes(name, isSvg) : { html: "", inside: null };
     space();
-    const open = name ? `<${name}${attrs}>` : "";
+    const wrap = (content: string) => (isFragment ? content : VOID_TAGS.has(name) ? `<${name}${html}>` : `<${name}${html}>${inside ?? content}</${name}>`);
     if (source.startsWith("/>", at)) {
       at += 2;
-      return VOID_TAGS.has(name) ? open : `${open}</${name}>`;
+      return wrap("");
     }
     if (source[at] !== ">") fail(`<${name}> is not closed`);
     at += 1;
-    const inside = children(depth, isSvg);
+    const content = children(depth, isSvg);
     take("</");
     space();
     const end = /^[A-Za-z][\w.:-]*/.exec(source.slice(at, at + 100))?.[0] ?? "";
@@ -200,16 +371,18 @@ export function jsxToHtml(source: string): string {
     at += end.length;
     space();
     take(">");
-    return name ? (VOID_TAGS.has(name) ? open : `${open}${inside}</${name}>`) : inside;
+    return wrap(content);
   };
-  const children = (depth: number, inSvg: boolean): string => {
+  /** What stands in an element. A snippet reads like the inside of one, and ends with the code. */
+  const children = (depth: number, inSvg: boolean, isSnippet = false): string => {
     let html = "";
     for (;;) {
-      const end = source.slice(at).search(/[<{]/);
-      if (end < 0) return fail("an element is not closed");
-      html += escapeText(decodeEntities(lines(source.slice(at, at + end))));
-      at += end;
-      if (source.startsWith("</", at)) return html;
+      const next = source.slice(at).search(/[<{]/);
+      if (next < 0 && !isSnippet) return fail("an element is not closed");
+      const end = next < 0 ? source.length : at + next;
+      html += shown(decodeEntities(lines(source.slice(at, end))));
+      at = end;
+      if (next < 0 || source.startsWith("</", at)) return html;
       if (source[at] === "<") {
         html += element(depth + 1, inSvg);
         continue;
@@ -226,38 +399,27 @@ export function jsxToHtml(source: string): string {
       at = start;
       const value = braced();
       if (value !== null && typeof value === "object") fail("an object cannot be shown");
-      if (typeof value === "string" || typeof value === "number") html += escapeText(String(value));
+      if (typeof value === "string" || typeof value === "number") html += shown(String(value));
     }
   };
 
-  space();
-  if (source[at] !== "<") fail("there is no element in the code");
+  if (source[at] === "<") {
+    // The comments before it are gone already, and a semicolon after it is no text.
+    source = source.replace(/;\s*$/, "");
+    const html = children(0, false, true);
+    if (at < source.length) fail("an element ends that has not begun");
+    return html;
+  }
+  const next = (from: number) => walk(source, from, (i, afterValue) => source[i] === "<" && !afterValue && /[A-Za-z>]/.test(source[i + 1] ?? ""));
+  at = next(at);
+  if (at >= source.length) fail("there is no element in the code");
   const html = element(0, false);
-  space();
-  // Several elements side by side have no common parent in JSX. In a snippet that is fine.
-  let more = "";
-  while (source[at] === "<" && /[A-Za-z>]/.test(source[at + 1] ?? "")) {
-    more += element(0, false);
-    space();
+  const second = next(at);
+  if (second < source.length) {
+    at = second;
+    fail("there is a second piece of JSX", "several");
   }
-  return html + more;
-}
-
-/** Where the JSX of a component begins, or of a snippet that is only JSX. */
-function startOf(source: string): number {
-  const first = /\S/.exec(source)?.index ?? 0;
-  if (source[first] === "<") return first;
-  const returned = /(?:\breturn\b|=>)\s*\(?\s*(?=<[A-Za-z>])/.exec(source);
-  return returned ? returned.index + returned[0].length : source.length;
-}
-
-/** The index of the quote that closes the one at `start`. */
-function closing(source: string, start: number): number {
-  for (let i = start + 1; i < source.length; i += 1) {
-    if (source[i] === "\\") i += 1;
-    else if (source[i] === source[start]) return i;
-  }
-  return source.length;
+  return html;
 }
 
 /** Text between tags as JSX reads it: line breaks with the blanks around them are only there for the eye. */
@@ -266,6 +428,3 @@ function lines(text: string): string {
   if (parts.length === 1) return text;
   return parts.map((part, i) => (i === 0 ? part.trimEnd() : i === parts.length - 1 ? part.trimStart() : part.trim())).filter(Boolean).join(" ");
 }
-
-/** Whether code is meant as JSX and not as HTML. */
-export const looksLikeJsx = (source: string): boolean => /<>|<\/>|\s[\w:-]+=\{|\bclassName=|\{\/\*|\breturn\s*\(\s*<|=>\s*\(?\s*</.test(source);
