@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { exportBriefHtml, exportInlineHtml } from "../../src/core/codegen.ts";
+import { parseDeclarations, sanitizeStyles, shortStyles } from "../../src/core/css.ts";
 import { outline, weigh } from "../../src/core/outline.ts";
 import { applyLayerPatches } from "../../src/core/patch.ts";
 import { cropOf, pictureKeys, planPicture } from "../../src/core/picture.ts";
@@ -28,7 +29,7 @@ describe("outline", () => {
     const styles = { color: "#ff0000", "font-weight": "700" };
     const { doc } = applyLayerPatches(sampleDoc(), ["a", "b"].map((nodeId) => ({ op: "update_style" as const, nodeId, styles })));
     const { text } = outline(doc, ["row"], { maxChars: 4000, styles: true });
-    expect(text.split("\n").slice(0, 2)).toEqual([".s1 {color:#ff0000;font-weight:700}", "row div {display:flex;gap:8px;padding-top:8px;padding-right:16px;padding-bottom:8px;padding-left:16px} Row"]);
+    expect(text.split("\n").slice(0, 2)).toEqual([".s1 {color:#ff0000;font-weight:700}", "row div {display:flex;gap:8px;padding:8px 16px}"]);
     expect(text.match(/font-weight/g)).toHaveLength(1);
     expect(text).toContain(" a button.s1 A 'First'");
   });
@@ -70,10 +71,21 @@ describe("layers without names", () => {
   it("marks each drawing, so that the same one is known in any size and color", () => {
     const draw = (d: string, more: string) => `<svg viewBox="0 0 8 8" ${more}><path d="${d}"/></svg>`;
     const { doc } = applyLayerPatches(sampleDoc(), [{ op: "insert", parentId: "side", node: { html: `<div>${draw("M0 0h8", 'width="8" stroke="#ff0000"')}${draw("M0 4h8", 'width="8"')}${draw("M0 0h8", 'width="20"')}</div>` } }]);
-    const marks = [...outline(doc, ["side"], { maxChars: 4000 }).text.matchAll(/ svg@(\w{4}) Drawing/g)].map(([, mark]) => mark);
+    const marks = [...outline(doc, ["side"], { maxChars: 4000 }).text.matchAll(/ svg@(\w{4})$/gm)].map(([, mark]) => mark);
     expect(marks).toHaveLength(3);
     expect(marks[0]).toBe(marks[2]);
     expect(marks[0]).not.toBe(marks[1]);
+  });
+});
+
+describe("short styles", () => {
+  it("are written as a person would, and lead back to the same styles", () => {
+    const short = (css: string) => Object.entries(shortStyles(sanitizeStyles(parseDeclarations(css), [], "") as Record<string, string>)).map(([name, value]) => `${name}:${value}`).join(";");
+    for (const css of ["padding:8px", "padding:8px 16px", "margin:1px 2px 3px", "margin:1px 2px 3px 4px", "border:1px solid #e2e4e8", "border:2px dashed $color-line", "color:red;padding:4px;gap:2px", "padding-top:3px", "border-width:1px 2px;border-style:solid;border-color:red", "border-width:$w;border-style:solid;border-color:red", "padding:calc(1px + 2px)"]) {
+      const styles = sanitizeStyles(parseDeclarations(css), [], "");
+      expect(sanitizeStyles(shortStyles(styles as Record<string, string>), [], "")).toEqual(styles);
+      if (!/calc|-(top|width)/.test(css)) expect(short(css).length).toBeLessThanOrEqual(css.length);
+    }
   });
 });
 
