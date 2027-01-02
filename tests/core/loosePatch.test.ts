@@ -570,10 +570,10 @@ describe("what a third review found", () => {
   });
 
   it("links a copy to another copy of the same batch, and takes a text with @ for a text", () => {
-    const { doc, created: [b, c] } = apply(sampleDoc(), [{ op: "duplicate", nodeId: "side", as: "b" }, { op: "duplicate", nodeId: "row", parentId: "hero", linkToArtboardId: "@b" }, { op: "insert", parentId: "side", node: { id: "who", tag: "p", text: "@jun" } }, { op: "update", find: "@jun", styles: { color: "#ff0000" } }, { op: "update", find: { text: "@jun", in: "Side" }, styles: { gap: 1 } }]);
+    const { doc, created: [b, c] } = apply(sampleDoc(), [{ op: "duplicate", nodeId: "side", as: "b" }, { op: "duplicate", nodeId: "row", parentId: "hero", linkToArtboardId: "@b" }, { op: "insert", parentId: "side", node: { id: "who", tag: "p", text: "@sam" } }, { op: "update", find: "@sam", styles: { color: "#ff0000" } }, { op: "update", find: { text: "@sam", in: "Side" }, styles: { gap: 1 } }]);
     expect(doc.nodes[c!]!.linkToArtboardId).toBe(b);
     expect(doc.nodes.who!.styles).toEqual({ color: "#ff0000", gap: "1px" });
-    expect(refusal(sampleDoc(), [{ op: "delete", nodeId: "@jun" }]).message).toContain('as: "jun"');
+    expect(refusal(sampleDoc(), [{ op: "delete", nodeId: "@sam" }]).message).toContain('as: "sam"');
   });
 
   it("refuses a malformed search or reference with a word about it", () => {
