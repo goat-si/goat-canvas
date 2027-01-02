@@ -1,3 +1,4 @@
+import { WorkingMarks } from "./working.ts";
 import type { OpenText } from "../interaction/openText.ts";
 import type { PaletteId } from "../styles/goat2Palettes.ts";
 import { readTheme, type Theme } from "../app/preferences.ts";
@@ -101,6 +102,7 @@ export class Editor {
   onDocChange: (source: ChangeSource) => void = () => {};
   /** Points out layers that an agent or another window changed. */
   onPulse: (ids: readonly string[]) => void = () => {};
+  readonly working = new WorkingMarks();
   sync: DocSync | null = null;
   /** The text editor that a person has open, on the canvas or in the inspector. */
   openText: OpenText | null = null;

@@ -9,6 +9,7 @@ let current: Locale = initialLocale();
 let gallery: Locale | null = initialGallery();
 
 const KO = new Map<string, string>([
+  ["Agent working", "에이전트 작업 중"],
   ["Lock {name}", "{name} 잠금"],
   ["Unlock {name}", "{name} 잠금 해제"],
   ["Hide {name}", "{name} 숨기기"],

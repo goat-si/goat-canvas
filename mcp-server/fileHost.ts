@@ -158,6 +158,7 @@ export async function openFileHost(path: string | null, demo: boolean): Promise<
     reply: (id, author, body) => save(replyToComment(doc, id, author, body)),
     resolve: (id, resolved) => save(resolveComment(doc, id, resolved)),
     screenshot: (id, scale) => chromeScreenshot(doc, id, scale),
+    working: null,
     picture: (request) => chromePicture(doc, request),
     async exclusive(writes, work) {
       if (!path) return work();
