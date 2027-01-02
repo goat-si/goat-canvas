@@ -1,6 +1,7 @@
 import { isImeKey } from "../interaction/ime.ts";
-import { type ButtonHTMLAttributes, type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
+import { type ButtonHTMLAttributes, createContext, type ReactNode, type Ref, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../app/locale.ts";
+import { closedSections, setSectionOpen } from "../app/preferences.ts";
 import { type Color, formatColor, parseColor } from "../core/color.ts";
 import { resolveTokenValue } from "../core/tokens.ts";
 import { useEditor } from "../state/useEditor.ts";
@@ -8,8 +9,10 @@ import { Icon, type IconName } from "./icons.tsx";
 import { addToNumber } from "./number.ts";
 import { useScrub } from "./useScrub.ts";
 
+export type TipSide = "up" | "down" | "right";
+
 /** `tip` shows the label and its keys as a hint next to the button. It needs a parent that does not clip. */
-export function IconButton({ icon, label, keys, tip, className = "", ref, ...rest }: { icon: IconName; label: string; keys?: string; tip?: "up" | "down"; ref?: Ref<HTMLButtonElement> } & ButtonHTMLAttributes<HTMLButtonElement>) {
+export function IconButton({ icon, label, keys, tip, className = "", ref, ...rest }: { icon: IconName; label: string; keys?: string; tip?: TipSide; ref?: Ref<HTMLButtonElement> } & ButtonHTMLAttributes<HTMLButtonElement>) {
   const t = useT();
   const translated = t(label);
   return (
@@ -277,15 +280,21 @@ export function ColorField({ label, value, fallback, onPreview, onCommit }: {
   );
 }
 
+/** Turns off what the sections inside hold, but not their headings, so that a locked layer can still be read. */
+export const SectionLock = createContext(false);
+
+/** A group of fields under a heading that opens and closes it. What a person closes stays closed for every layer. */
 export function Section({ title, action, children }: { title: string; action?: ReactNode; children?: ReactNode }) {
   const t = useT();
+  const locked = useContext(SectionLock);
+  const open = !useSyncExternalStore(closedSections.subscribe, closedSections.read).split("\n").includes(title);
   return (
-    <section className="section">
+    <section className={`section${open ? "" : " is-closed"}`}>
       <header>
-        <h2>{t(title)}</h2>
-        {action}
+        <h2><button type="button" className="section-toggle" aria-expanded={open} onClick={() => setSectionOpen(title, !open)}><Icon name="chevron" />{t(title)}</button></h2>
+        {open && action && <fieldset disabled={locked}>{action}</fieldset>}
       </header>
-      {children}
+      {open && <fieldset disabled={locked}>{children}</fieldset>}
     </section>
   );
 }

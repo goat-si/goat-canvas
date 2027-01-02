@@ -4,7 +4,7 @@ import { canCreateComponent, createComponent } from "../components/componentActi
 import { altMod } from "../components/keys.ts";
 import { instanceRoot } from "../core/components.ts";
 import { MasterSection, InstanceSection } from "./inspector/ComponentSection.tsx";
-import { IconButton, Section } from "../components/controls.tsx";
+import { IconButton, Section, SectionLock } from "../components/controls.tsx";
 import { Icon } from "../components/icons.tsx";
 import { addArtboard } from "../components/insert.ts";
 import { ancestorsOf } from "../core/tree.ts";
@@ -62,7 +62,7 @@ function Head({ bench: { editor, doc, nodes, first, frame, locked, view } }: { b
 export function Inspector() {
   const t = useT();
   const bench = useBench();
-  if (!bench) return <><TokensSection /><p className="empty">{t("Select a layer to change how it looks.")}</p><NewArtboards /></>;
+  if (!bench) return <><NewArtboards /><p className="empty">{t("Select a layer to change how it looks.")}</p><TokensSection /></>;
   const { nodes, first, drawing, locked } = bench;
   const instance = nodes.length === 1 && instanceRoot(bench.doc, first.id);
   return (
@@ -71,7 +71,7 @@ export function Inspector() {
       <TokensSection />
       {nodes.length === 1 && first.component && <MasterSection bench={bench} />}
       {instance && <InstanceSection bench={bench} root={instance} />}
-      <fieldset disabled={locked}>
+      <SectionLock value={locked}>
         {instance && <FillSection bench={bench} />}
         {nodes.length === 1 && <PrototypeSection bench={bench} />}
         <LayoutSection bench={bench} />
@@ -80,7 +80,7 @@ export function Inspector() {
         {!drawing && <StrokeSection bench={bench} />}
         {!drawing && <ShadowSection bench={bench} />}
         {!drawing && <TypeSection bench={bench} showContent={!instance} />}
-      </fieldset>
+      </SectionLock>
       {nodes.length === 1 && <ExportSection id={first.id} />}
     </div>
   );

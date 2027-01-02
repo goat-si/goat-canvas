@@ -19,6 +19,44 @@ export function writePreference(name: string, value: string): void {
   }
 }
 
+export interface LivePreference {
+  read(): string;
+  write(value: string): void;
+  subscribe(listener: () => void): () => void;
+}
+
+/** A preference that the interface follows at once. Without storage it still holds for this visit. */
+function livePreference(name: string): LivePreference {
+  const listeners = new Set<() => void>();
+  let value = readPreference(name) ?? "";
+  return {
+    read: () => value,
+    write(next) {
+      if (next === value) return;
+      value = next;
+      writePreference(name, next);
+      for (const listener of [...listeners]) listener();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+/** "on" puts the tools of a wide window in a rail at the left edge. Off by default. */
+export const toolRail = livePreference("tool-rail");
+
+/** The titles of the inspector sections that are closed, one per line. */
+export const closedSections = livePreference("closed-sections");
+
+export function setSectionOpen(title: string, open: boolean): void {
+  const closed = new Set(closedSections.read().split("\n").filter(Boolean));
+  if (open) closed.delete(title);
+  else closed.add(title);
+  closedSections.write([...closed].join("\n"));
+}
+
 export function readTheme(): Theme {
   const theme = document.documentElement.dataset.theme;
   return theme === "light" || theme === "dark" ? theme : "system";
