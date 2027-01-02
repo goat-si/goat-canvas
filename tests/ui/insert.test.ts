@@ -78,6 +78,7 @@ describe("pasted HTML", () => {
     // HTML with a word of JSX in it stays what it is.
     expect(previewImport('<div className="p-4">Hi<br>there</div>', { width: 390 })).toMatchObject({ note: null, root: { tag: "div", styles: { "padding-top": "16px" } } });
     expect(previewImport('<section className="p-4">A</section>\n<!-- two -->\n<section className="p-4">B</section>')).toMatchObject({ note: null, layers: 3 });
+    for (const [source, words] of [['(<a href="#x">docs</a>) Install it<br>and run', "Install it"], ["Home => <b>Products</b> => Shoes", "Shoes"], ['<pre><code>String[] a = {"x"};</code></pre>', '{"x"}'], ['<div className="p-4">Hello {{ name }}</div>', "{{ name }}"]] as const) expect([source, JSON.stringify(previewImport(source).root).replaceAll('\\"', '"').includes(words)]).toEqual([source, true]);
     for (const head of ["<script>document.documentElement.className='js'</script>", "<script>var a={b:1}</script>", "<style>.a{/* x */color:red}</style>"]) expect(previewImport(`<html><head>${head}</head><body><p>Hi</p></body></html>`).layers).toBeGreaterThan(0);
     // Braces in HTML are only words.
     expect(previewImport("<p>{{ name }}</p>")).toMatchObject({ root: { tag: "p", text: "{{ name }}" }, note: null });

@@ -51,10 +51,10 @@ describe("jsxToHtml", () => {
   });
 
   it("tells JSX from HTML, whatever stands in comments, scripts and style sheets", () => {
-    for (const source of ["<><p/></>", "<p a={1}/>", "const A = () => <p/>", "return (\n <p/>)", "{/* Hero */}\n<p/>", "// Hero\n<p/>", "(<p/>)", "export function A() {\n  return <p>x</p>;\n}", 'import { a } from "b";\n<p/>']) expect([source, guessJsx(source)]).toEqual([source, "certain"]);
-    for (const source of ['<div className="a"/>', '<div className="p-4">Hi<br>there</div>', '<p>Hi{" "}<b>x</b></p>']) expect([source, guessJsx(source)]).toEqual([source, "possible"]);
+    for (const source of ["<><p/></>", "<p a={1}/>", "{/* Hero */ }\n<p/>", "// Hero\n<p/>", "export function A() {\n  return <p>x</p>;\n}", 'import { a } from "b";\n<p/>']) expect([source, guessJsx(source)]).toEqual([source, "certain"]);
+    for (const source of ["const A = () => <p/>", "return (\n <p/>)", "return (\n // note\n <p/>)", "(<p/>)", "if (!x) return <p>x</p>", "root.render(<p>x</p>)", '<svg strokeWidth="2"/>', '<div className="a"/>', '<div className="p-4">Hi<br>there</div>', '<p>Hi{" "}<b>x</b></p>']) expect([source, guessJsx(source)]).toEqual([source, "possible"]);
     for (const source of ['<div class="a">{{name}}</div>', "<p>a = b</p>", '<img src="x" alt="a=b">', "<p>Set key={value} in the file</p>", "<html><head><script>document.documentElement.className='js'</script></head><p>x</p></html>", "<script>var a={b:1}</script><p>x</p>",
-      "<style>.a{/* x */color:red}</style><p>x</p>", "<!-- <p a={1}/> --><p>x</p>", "Please return <b>today</b>", "let me <b>know</b>", "just words", '<p>{"a":1}</p>']) expect([source, guessJsx(source)]).toEqual([source, "none"]);
+      "<style>.a{/* x */color:red}</style><p>x</p>", "<!-- <p a={1}/> --><p>x</p>", "Please return <b>today</b>", "let me <b>know</b>", "just words", '<p>{"a":1}</p>', '<p>The set {"a"} has one member</p>', '<p>{{ "now" }}</p>', '<p>{{ " " }}</p>']) expect([source, guessJsx(source)]).toEqual([source, "none"]);
   });
 
   it("never picks one of several pieces, and leaves nothing out of a snippet", () => {
@@ -70,6 +70,16 @@ describe("jsxToHtml", () => {
     expect(jsxToHtml("// return <b>no</b>\nconst text = `a ${`<i>${b}</i>`} <b>no</b>`, less = a <b, map = new Map<string, number>(), quote = /[/'\"]/g;\nexport default function A() { return <p>Yes</p>; }")).toBe("<p>Yes</p>");
   });
 
+  it("takes an element out of code only if nothing around it gets lost", () => {
+    for (const source of ["const A = () => (\n  <p>x</p>\n);\nexport default A;", "export default memo(function A() { return <p>x</p>; });", "const A = forwardRef((props, ref) => <p>x</p>, isSame);", "root.render(<p>x</p>)", "function A<T,>(a: T) {\n  return (\n    // note\n    <p>x</p>\n  );\n}", "const A = <T,>(a: T) => { const b = a < 2; return <p>x</p> }", "const a = <p>x</p>\nconst b = 1", "if (a) { return <p>x</p> }\nreturn null"]) {
+      expect([source, jsxToHtml(source)]).toEqual([source, "<p>x</p>"]);
+    }
+    for (const [source, part] of [["const rows = [1, 2].map((i) => <li>Row</li>);", "map(...)"], ["const rows = a.map((i) => { return <li>Row</li>; });", "map(...)"], ['const a = open ? <p>One</p> : "Two words";', "... ? ... : ..."], ["const a = open && <p>One</p>;", "... && ..."], ["const a = [<p>One</p>];", "[...]"], ["const a = { b: <p>One</p> };", "... ? ... : ..."], ["const a = <p>One</p> || b", "... || ..."]] as const) {
+      expect([source, problem(source).kind, problem(source).part]).toEqual([source, "value", part]);
+    }
+    for (const source of ['(<a href="#x">docs</a>) Install it<br>and run', "Home => <b>Products</b> => Shoes", "return <b>today</b> or tomorrow", "return <b>today</b>\nor tomorrow", "let x = <b>5</b> apples", '<DIV className="p-4">x</DIV>', "<p className=\"a\">{{ name }}</p>"]) expect([source, guessJsx(source) === "certain", problem(source).kind]).toEqual([source, false, "code"]);
+  });
+
   it("passes over handlers whole, with the comments, texts and patterns in them", () => {
     const button = (code: string, label: string) => `<button onClick={${code}}>${label}</button>`;
     for (const code of ["() => { go(); /* don't wait */ }", "() => {\n  // don't wait }\n  go();\n}", "(e) => set(e.target.value.replace(/'/g, \"\"))", "() => set(`a ${b ? `}${c}` : \"{\"} d`)", "() => show(<p>don't {x}</p>)", "() => a / 2 > b / 3", "() => set(/[}/]/)"]) {
@@ -82,16 +92,19 @@ describe("jsxToHtml", () => {
       ['<p className="flex\n  p-4" title="C:\\new\\table" data-a="\\d+">x</p>', '<p class="flex p-4" title="C:\\new\\table" data-a="\\d+">x</p>'],
       ["<i aria-hidden aria-expanded={false} aria-pressed={true} hidden={false} disabled=\"\" />", '<i aria-hidden="true" aria-expanded="false" aria-pressed="true"></i>'],
       ["<textarea defaultValue=\"Hello {x}\" rows={2} />", '<textarea rows="2">Hello &#123;x&#125;</textarea>'], ['<div dangerouslySetInnerHTML={{ __html: "<b>Hi</b>" }} />', "<div><b>Hi</b></div>"],
+      ['<div dangerouslySetInnerHTML={{ __html: "a <!-- b --> <style>p{}</style>" }} />', "<div>a <!-- b --> <style>p{}</style></div>"],
+      ["<p>&alpha;&Omega; &rArr; &rarr; caf&eacute;</p>", "<p>αΩ ⇒ → café</p>"], ["<p>a</p> caf&eacute;", "<p>a</p> café"],
       ["<div style={{ gridColumnStart: 2, gridRowEnd: 3, gridArea: 1, columns: 2, width: 2 }} />", '<div style="grid-column-start:2;grid-row-end:3;grid-area:1;columns:2;width:2px"></div>'],
       ["<p>Caf&eacute; &laquo;x&raquo; &frac12; &deg; {\"{ user.getName() }\"}</p>", "<p>Café «x» ½ ° &#123; user.getName() &#125;</p>"], ["<React.Fragment key=\"a\"><p/></React.Fragment>", "<p></p>"], ["<p constructor=\"a\" />", '<p constructor="a"></p>'], ["<p>{\"a\\0b\\bc\"}</p>", "<p>a\0b\bc</p>"],
     ] as const) expect([source, jsxToHtml(source)]).toEqual([source, html]);
+    for (const code of ["x <!-- y", "<script>a", "<style>p{}"]) expect(problem(`<div><i dangerouslySetInnerHTML={{ __html: ${JSON.stringify(code)} }} /><p>after</p></div>`).kind).toBe("code");
     for (const [source, part] of [["<p>{True}</p>", "{True}"], ["<p>{\n  1 + 1\n}</p>", "{1 + 1}"], ["<p style={{ color }} />", "{color}"], ["<div dangerouslySetInnerHTML={{ __html: html }} />", "{html}"]] as const) expect(problem(source)).toMatchObject({ kind: "value", part });
   });
 
   it("takes time that grows with the code and not faster", () => {
     const blanks = " ".repeat(400_000);
     const start = performance.now();
-    for (const source of [`<p>=>${blanks}x</p>`, `return ${blanks}x`, `const a =${blanks}x <b`, `<p className="a">${"{'".repeat(100_000)}</p>`, `<p a=${blanks}>`, `${"/* */".repeat(80_000)}<p/>`, `const a = ${"`${".repeat(50_000)}<p/>`, `const a = ${"/a".repeat(100_000)}<p/>`, `const a = ${"/[".repeat(200_000)}<p/>`]) {
+    for (const source of [`<p>=>${blanks}x</p>`, `return ${blanks}x`, `const a =${blanks}x <b`, `<p className="a">${"{'".repeat(100_000)}</p>`, `<p a=${blanks}>`, `${"/* */".repeat(80_000)}<p/>`, `const a = ${"`${".repeat(50_000)}<p/>`, `const a = ${"/a".repeat(100_000)}<p/>`, `const a = ${"/[".repeat(200_000)}<p/>`, `<p onClick={${"\\'".repeat(200_000)}`, `const a = ${"([".repeat(100_000)}<p/>`, `<p dangerouslySetInnerHTML={{ __html: "${"<script>".repeat(50_000)}" }}/>`]) {
       guessJsx(source);
       try { jsxToHtml(source); } catch (error) { expect(error).toBeInstanceOf(JsxError); }
     }

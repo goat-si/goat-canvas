@@ -2,6 +2,7 @@ import { escapeAttr, escapeText } from "./codegen.ts";
 import { toKebab, UNITLESS } from "./css.ts";
 import { decodeEntities, VOID_TAGS } from "./html.ts";
 import { detectJsxSyntax } from "./importHtml.ts";
+import { isAllowedTag } from "./sanitizer.ts";
 
 /**
  * What stands in the way: a value that only the running program knows, a component of the program, a second piece of JSX, or code
@@ -34,6 +35,8 @@ const IGNORED = /^(key|ref|on[A-Z]\w*|suppress\w+)$/;
 const WORDED = /^(aria-.*|data-.*|contentEditable|draggable|spellCheck)$/;
 /** Attributes that are there or not. An empty text means not. */
 const FLAGS = /^(disabled|hidden|checked|defaultChecked|readOnly|required|multiple|selected|open|autoFocus|inert|reversed)$/;
+/** Numbers that are counts and no lengths. For `columns` the tools go on reading a length. */
+const COUNTS: ReadonlySet<string> = new Set([...UNITLESS, "columns"]);
 const FRAGMENTS: ReadonlySet<string> = new Set(["", "Fragment", "React.Fragment"]);
 const ESCAPES: Readonly<Record<string, string>> = { n: "\n", t: "\t", r: "\r", b: "\b", v: "\v", f: "\f", 0: "\0", "\n": "" };
 
@@ -41,13 +44,14 @@ const ESCAPES: Readonly<Record<string, string>> = { n: "\n", t: "\t", r: "\r", b
 const OPENERS = new Set("return default yield await typeof case else do in of void delete throw new from import".split(" "));
 const WORD = /[\w$]+/y;
 
-/** The index of the quote that closes the one at `start`, or -1 if the line ends first. Then it is an apostrophe. */
-function closing(source: string, start: number): number {
-  for (let i = start + 1; i < source.length && source[i] !== "\n"; i += 1) {
+/** The index after the quote that closes the one at `start`. If the line ends first, it is an apostrophe, and the result the end of the line as a negative number. */
+function textEnd(source: string, start: number): number {
+  let i = start + 1;
+  for (; i < source.length && source[i] !== "\n"; i += 1) {
     if (source[i] === "\\") i += 1;
-    else if (source[i] === source[start]) return i;
+    else if (source[i] === source[start]) return i + 1;
   }
-  return -1;
+  return -i;
 }
 
 /** The index after the search pattern that begins at `start`. If the line ends first, its end as a negative number. */
@@ -63,19 +67,27 @@ function patternEnd(source: string, start: number): number {
   }
   return -i;
 }
-/** So often a line is searched for the end of a pattern. Without a limit a long line of slashes would take time by the square of its length. */
+/** So often a line is searched for an end that is not there. Without a limit a long line of slashes or quotes would take time by the square of its length. */
 const MAX_MISSES = 20;
 
 /**
  * Goes through JavaScript from `from` without understanding it. Texts, comments and search patterns are passed over as one. `see`
- * gets every other sign with its index, whether a value stands before it, and the number of open braces. It ends the walk by
- * answering true. The result is that index, or the length of the source.
+ * gets every other sign with its index, the word or sign before it, whether that ends a value, and the number of open braces. It
+ * ends the walk by answering true. The result is that index, or the length of the source.
  */
-function walk(source: string, from: number, see: (index: number, afterValue: boolean, depth: number) => boolean): number {
+function walk(source: string, from: number, see: (index: number, before: string, afterValue: boolean, depth: number) => boolean): number {
   /** For each template text that waits for the end of a `${...}`: how many braces were open before it. */
   const waiting: number[] = [];
   let [depth, before] = [0, ""];
   let [misses, missedLine] = [0, 0];
+  /** Passes over what `endOf` finds as a whole, if it ends in its line. */
+  const jump = (start: number, endOf: typeof textEnd): number => {
+    if (misses >= MAX_MISSES && start < missedLine) return 0;
+    const end = endOf(source, start);
+    if (end > 0) before = '"';
+    else [misses, missedLine] = [missedLine === -end ? misses + 1 : 1, -end];
+    return Math.max(0, end);
+  };
   /** Passes over template text up to its end or to the next value in it. */
   const template = (start: number): number => {
     for (let i = start; i < source.length; i += 1) {
@@ -105,9 +117,7 @@ function walk(source: string, from: number, see: (index: number, afterValue: boo
     }
     if (char === '"' || char === "'") {
       // No text begins right after a name. In the words of an element that is an apostrophe.
-      const end = /[\w$]/.test(source[i - 1] ?? "") && !OPENERS.has(before) ? -1 : closing(source, i);
-      if (end > 0) before = '"';
-      i = Math.max(i, end) + 1;
+      i = (/[\w$]/.test(source[i - 1] ?? "") && !OPENERS.has(before) ? 0 : jump(i, textEnd)) || i + 1;
       continue;
     }
     if (char === "`") {
@@ -122,15 +132,10 @@ function walk(source: string, from: number, see: (index: number, afterValue: boo
       continue;
     }
     const afterValue = /[\w$)\]"]$/.test(before) && !OPENERS.has(before);
-    if (char === "/" && !afterValue && before !== "<" && source[i + 1] !== ">" && !(misses >= MAX_MISSES && i < missedLine)) {
-      const end = patternEnd(source, i);
-      if (end > 0) {
-        before = '"';
-        i = end;
-        continue;
-      }
-      misses = missedLine === -end ? misses + 1 : 1;
-      missedLine = -end;
+    const end = char === "/" && !afterValue && before !== "<" && source[i + 1] !== ">" ? jump(i, patternEnd) : 0;
+    if (end > 0) {
+      i = end;
+      continue;
     }
     if (char === "{") depth += 1;
     if (char === "}") {
@@ -141,7 +146,7 @@ function walk(source: string, from: number, see: (index: number, afterValue: boo
         continue;
       }
     }
-    if (see(i, afterValue, depth)) return i;
+    if (see(i, before, afterValue, depth)) return i;
     before = char;
     i += 1;
   }
@@ -153,18 +158,45 @@ function beginning(source: string): number {
   let i = 0;
   for (;;) {
     while (/\s/.test(source[i] ?? "")) i += 1;
-    const end = source.startsWith("//", i) ? source.indexOf("\n", i) + 1 : source.startsWith("/*", i) ? source.indexOf("*/", i) + 2 : source.startsWith("{/*", i) ? source.indexOf("*/}", i) + 3 : 0;
+    const end = source.startsWith("//", i) ? source.indexOf("\n", i) + 1 : source.startsWith("/*", i) ? source.indexOf("*/", i) + 2 : source.startsWith("{/*", i) ? source.indexOf("*/", i) + 2 : 0;
     if (end <= i) return i;
+    if (source[i] === "{") {
+      const close = /^\s*\}/.exec(source.slice(end, end + 200));
+      if (!close) return i;
+      i = end + close[0].length;
+      continue;
+    }
     i = end;
   }
 }
 
-/** How the files and functions begin in which JSX stands. */
-const CODE = new RegExp(`^(?:${[
-  String.raw`import\s*(?:[{*"']|type\b|[\w$]+\s*(?:,|from\b))`, String.raw`export\s+(?:default|const|let|function|class|async|type|interface|\{|\*)`,
-  String.raw`(?:const|let|var)\s+(?:[\w$]+|[[{][^=\n]*[\]}])\s*(?::[^=\n]*)?=`, String.raw`(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*[(<]`, String.raw`class\s+[A-Z]\w*\s*(?:extends\b|\{)`,
-  String.raw`interface\s+[A-Z]`, String.raw`type\s+[A-Z]\w*\s*[=<]`, String.raw`return\b\s*\(?\s*<`, String.raw`async\s*\(`, String.raw`["']use \w+["']`, String.raw`\(\s*<[A-Za-z>]`, String.raw`(?:\([^()\n]*\)|[\w$]+)\s*=>`,
-].join("|")})`);
+/** Whether a comment, script or the like stays open at the end of written-out HTML. Then it would take in what follows its element. */
+function reachesOut(html: string): boolean {
+  const OPENING = /<!--|<(script|style|textarea|title|xmp|iframe|noembed|noframes|plaintext)\b/gi;
+  for (let match = OPENING.exec(html); match; match = OPENING.exec(html)) {
+    const close = match[1] ? new RegExp(`</${match[1]}\\s*>`, "gi") : /-->/g;
+    close.lastIndex = OPENING.lastIndex;
+    if (!close.test(html)) return true;
+    OPENING.lastIndex = close.lastIndex;
+  }
+  return false;
+}
+
+/** How files begin in which JSX stands. */
+const FILE = [
+  String.raw`import\s*(?:[{*"']|type\b|[\w$]+\s*(?:,|from\b))`, String.raw`export\s+(?:default|const|let|function|class|async|type|interface|\{|\*)`, String.raw`(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*[(<]`,
+  String.raw`class\s+[A-Z]\w*\s*(?:extends\b|\{)`, String.raw`interface\s+[A-Z]`, String.raw`type\s+[A-Z]\w*\s*[=<]`, String.raw`async\s*\(`, String.raw`["']use \w+["']`,
+].join("|");
+/** How smaller pieces of code begin. The words of a page can begin like that, too. */
+const PIECE = [
+  String.raw`(?:const|let|var)\s+(?:[\w$]+|[[{][^=\n]*[\]}])\s*(?::[^=\n]*)?=`, String.raw`return\b\s*\(?\s*(?:<|\/[/*])`, String.raw`return\b[^<>\n]*(?:&&|\|\||\?)\s*\(?\s*<`, String.raw`if\s*\(`,
+  String.raw`\(\s*<[A-Za-z>]`, String.raw`(?:\([^()\n]*\)|[\w$]+)\s*=>`, String.raw`[\w$.]+(?:\([^()\n]*\))?\.render\s*\(`,
+].join("|");
+const [IS_FILE, IS_PIECE] = [new RegExp(`^(?:${FILE})`), new RegExp(`^(?:${PIECE})`)];
+/** How the next statement begins after one that ended with its line. */
+const STATEMENT = new RegExp(`^(?:${FILE}|${PIECE}|(?:if|for|while|switch)\\s*\\(|(?:return|throw|try|break|case|default)\\b|[\\w$.]+\\s*(?:\\(|=(?![=>])))`);
+/** Names of attributes that only JSX writes like that. */
+const JSX_NAMES = /<[A-Za-z][^<>]*\s(?:className|htmlFor|tabIndex|stroke(?:Width|Linecap|Linejoin|Dasharray|Opacity)|(?:fill|clip)Rule|fillOpacity)=/;
 
 /**
  * Whether code is meant as JSX. "certain" is what HTML never holds. "possible" is what HTML from somewhere else holds too, such as
@@ -173,11 +205,53 @@ const CODE = new RegExp(`^(?:${[
 export function guessJsx(source: string): "certain" | "possible" | "none" {
   if (!/<[A-Za-z>]/.test(source)) return "none";
   const start = beginning(source);
-  if (source[start] !== "<") return CODE.test(source.slice(start, start + 2000)) ? "certain" : "none";
+  if (source[start] !== "<") {
+    const head = source.slice(start, start + 2000);
+    return IS_FILE.test(head) ? "certain" : IS_PIECE.test(head) ? "possible" : "none";
+  }
   if (/\S/.exec(source)!.index !== start || detectJsxSyntax(source)) return "certain";
   // What stands in a comment, a script or a style sheet says nothing about the page.
   const page = source.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, "");
-  return /<[a-z][^<>]*\s(?:className|htmlFor)=/i.test(page) || /\{\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')\s*\}/.test(page) ? "possible" : "none";
+  // Braces around words can be words themselves. Braces around a blank are only written in JSX.
+  return JSX_NAMES.test(page) || /(?<!\{)\{\s*(?:"\s+"|'\s+')\s*\}(?!\})/.test(page) ? "possible" : "none";
+}
+
+/** Calls that give back the element they are given, or that of the function they are given. */
+const KEEPERS = /^(?:memo|forwardRef|observer|render)$/;
+/** How a message shows the signs that decide about an element. */
+const DECIDERS: Readonly<Record<string, string>> = { "?": "... ? ... : ...", ":": "... ? ... : ...", "&": "... && ...", "|": "... || ...", ",": "[...]" };
+interface Place {
+  readonly index: number;
+  /** What hands the element on: nothing in the way, or the piece of code that decides about it. */
+  readonly by: string | null;
+}
+/**
+ * The next element in JavaScript from `from` on. It stands alone if it is returned, given a name, or given to a call that only
+ * passes it on. In a list, in a condition or in any other call the program decides what becomes of it.
+ */
+function nextElement(source: string, from: number): Place | null {
+  const open: { readonly by: string | null }[] = [];
+  /** Whether the last sign was the end of an arrow, or an equals sign that gives a name. */
+  let hands = false;
+  let found: Place | null = null;
+  const index = walk(source, from, (i, before, afterValue) => {
+    const char = source[i]!;
+    const isAlone = before === "" || /^(?:return|default|[;{}])$/.test(before) || (/[>=]/.test(before) && hands);
+    const inGroup = before === "(" ? open.at(-1)?.by ?? null : isAlone ? null : before;
+    if (char === "<" && !afterValue && /[A-Za-z>]/.test(source[i + 1] ?? "") && !/^<[A-Z]\w*\s*(?:,|extends\b)/.test(source.slice(i, i + 80))) {
+      // What a function in a call gives back belongs to the call, whatever is around it.
+      const by = open.findLast((item) => item.by !== null)?.by ?? inGroup;
+      found = { index: i, by: by === null ? null : DECIDERS[by] ?? by };
+      return true;
+    }
+    hands = char === ">" ? source[i - 1] === "=" : char === "=" && !/[=!<>]/.test(source[i - 1] ?? "");
+    if (char === "(") open.push({ by: afterValue ? (KEEPERS.test(before) ? null : `${before}(...)`) : inGroup });
+    else if (char === "[") open.push({ by: "[...]" });
+    else if (char === "{") open.push({ by: null });
+    else if (/[)\]}]/.test(char)) open.pop();
+    return false;
+  });
+  return index < source.length ? found : null;
 }
 
 /**
@@ -288,7 +362,7 @@ export function jsxToHtml(source: string): string {
     return value;
   };
   const skipBraces = () => {
-    const end = walk(source, at, (i, _afterValue, depth) => source[i] === "}" && depth === 0);
+    const end = walk(source, at, (i, _before, _afterValue, depth) => source[i] === "}" && depth === 0);
     if (end >= source.length) fail("a { is not closed");
     at = end + 1;
   };
@@ -299,7 +373,7 @@ export function jsxToHtml(source: string): string {
     if (item === null || typeof item === "boolean") return [];
     if (typeof item === "object") return fail(`${key} takes a text or a number here`);
     const property = toKebab(key);
-    return [`${property}:${typeof item === "number" && item !== 0 && !UNITLESS.has(property) && !property.startsWith("--") ? `${item}px` : String(item)}`];
+    return [`${property}:${typeof item === "number" && item !== 0 && !COUNTS.has(property) && !property.startsWith("--") ? `${item}px` : String(item)}`];
   }).join(";");
 
   /** The attributes of an element, and what some of them put into it. */
@@ -326,6 +400,7 @@ export function jsxToHtml(source: string): string {
       if (name === "dangerouslySetInnerHTML") {
         const code = value !== null && typeof value === "object" ? value.__html : undefined;
         if (typeof code !== "string") return fail("the HTML is not written out", "value", "{__html}");
+        if (reachesOut(code)) fail("the HTML does not end in its element");
         inside = code;
         continue;
       }
@@ -351,7 +426,9 @@ export function jsxToHtml(source: string): string {
     space();
     const name = /^[A-Za-z][\w.:-]*/.exec(source.slice(at, at + 100))?.[0] ?? "";
     const isFragment = FRAGMENTS.has(name);
-    if (!isFragment && /^[A-Z]|\./.test(name)) fail(`<${name}> is a component of the program. Only HTML elements can be drawn`, "component", `<${name}>`);
+    // Old HTML wrote its tags in capitals.
+    const isOldTag = name === name.toUpperCase() && isAllowedTag(name.toLowerCase());
+    if (!isFragment && /^[A-Z]|\./.test(name)) fail(`<${name}> is a component of the program. Only HTML elements can be drawn`, isOldTag ? "code" : "component", `<${name}>`);
     at += name.length;
     const isSvg = inSvg || name === "svg";
     const { html, inside } = name ? attributes(name, isSvg) : { html: "", inside: null };
@@ -395,6 +472,8 @@ export function jsxToHtml(source: string): string {
         at += 1;
         continue;
       }
+      // Two braces hold the place of a word in many kinds of templates, and can never be shown in JSX.
+      if (source[at] === "{") fail("an object cannot be shown");
       if (source[at] === "<") fail("an element in {...} depends on the running program", "value", "{<...>}");
       at = start;
       const value = braced();
@@ -405,18 +484,25 @@ export function jsxToHtml(source: string): string {
 
   if (source[at] === "<") {
     // The comments before it are gone already, and a semicolon after it is no text.
-    source = source.replace(/;\s*$/, "");
+    source = source.replace(/([>)}]\s*);\s*$/, "$1");
     const html = children(0, false, true);
     if (at < source.length) fail("an element ends that has not begun");
     return html;
   }
-  const next = (from: number) => walk(source, from, (i, afterValue) => source[i] === "<" && !afterValue && /[A-Za-z>]/.test(source[i + 1] ?? ""));
-  at = next(at);
-  if (at >= source.length) fail("there is no element in the code");
+  const place = nextElement(source, at);
+  at = place?.index ?? source.length;
+  if (!place) return fail("there is no element in the code");
+  if (place.by !== null) fail("the program decides what becomes of the element", "value", place.by);
   const html = element(0, false);
-  const second = next(at);
-  if (second < source.length) {
-    at = second;
+  const end = at;
+  // Only closing signs and further statements may follow. Words that go on are no code.
+  const rest = /^(?:\s|\)|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/.exec(source.slice(at))![0];
+  const after = source.slice(at + rest.length, at + rest.length + 2000);
+  if (/^(?:&&|\|\||[?:])/.test(after)) fail("the program decides what becomes of the element", "value", DECIDERS[after[0]!]!);
+  if (after !== "" && !/^[;},]/.test(after) && !(rest.includes("\n") && STATEMENT.test(after))) fail("the code does not go on after the element");
+  const second = nextElement(source, end);
+  if (second) {
+    at = second.index;
     fail("there is a second piece of JSX", "several");
   }
   return html;
