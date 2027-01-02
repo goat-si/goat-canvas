@@ -14,8 +14,13 @@ import { resolveStyleTokens, resolveTokenValue, tokensToCss } from "../core/toke
 import { listStudioTokens, patchTokenOps, TOKEN_KINDS, tokenContentHash, TokenPatchError, type TokenPatchOp, tokenUsage, tokenUsageDetails } from "../core/tokenStudio.ts";
 import { ancestorsOf, rootIdOf, subtreeIds } from "../core/tree.ts";
 import type { CanvasComment, CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
+import { holdsContent, layersIn, matchLayers } from "../core/find.ts";
+import { type Box, type Picture, pictureKeys, type PictureRequest } from "../core/picture.ts";
+import type { LoosePatchOp } from "../core/types.ts";
 import { measureFrameLayout } from "../renderer/snapshot.ts";
+import { asManyAsFit, DEFAULT_CHARS, firstThatFits, sizeOf } from "./budget.ts";
 import { getGuide, GUIDE_TOPICS } from "./guides.ts";
+import { foundLayers, listFrames, listPages, readBrief, readOutline, readSelection } from "./reading.ts";
 import { NAMESPACE, type Schema, TOOLS } from "./schemas.ts";
 
 export type ScreenshotScale = 1 | 2 | 3;
@@ -25,6 +30,8 @@ export interface McpHost {
   /** True when a person has the canvas open, so that there is a selection. */
   readonly live: boolean;
   getDoc(): CanvasDoc;
+  /** Draws parts, smaller pictures and sheets. */
+  picture(request: PictureRequest): Promise<Picture>;
   getPageId(): string;
   getSelection(): readonly string[];
   /** Publish the exact result that passed all revision checks, inside the same exclusive call. */
@@ -34,7 +41,7 @@ export interface McpHost {
   resolve(id: string, resolved: boolean): void | Promise<void>;
   screenshot(id: string, scale: 1 | 2): Promise<{ dataUrl: string; width: number; height: number }>;
   /** Runs one call on the newest document. A host whose document others can change too needs it. */
-  exclusive?<T>(writes: boolean, work: () => Promise<T>): Promise<T>;
+  exclusive?<T>(writes: boolean, work: (on?: McpHost) => Promise<T>): Promise<T>;
 }
 
 export class ToolError extends Error {
@@ -151,12 +158,19 @@ function validateImportHtmlSource(html: string, path: string): void {
   }
 }
 
+const NEEDS: Readonly<Record<string, readonly (readonly [field: string, type: "text" | "string" | "object"])[]>> = {
+  insert: [["parentId", "text"], ["node", "object"]], replace: [["node", "object"]], update_style: [["styles", "object"]], update_text: [["text", "string"]],
+  update_attrs: [["attrs", "object"]], rename: [["name", "string"]], instantiate_component: [["parentId", "text"]], move: [["parentId", "text"]],
+};
+const OPS = new Set(["insert", "update", "replace", "arrange", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete", "create_component", "instantiate_component", "detach_instance", "set_link"]);
+
 function validateOps(ops: readonly Record<string, unknown>[]): void {
+  const nonEmpty = (value: unknown) => typeof value === "string" && value.trim().length > 0;
   ops.forEach((raw, opIndex) => {
-    const op = raw.op;
+    const op = raw.op as string;
     const requireField = (field: string, ok: boolean, expected: string) => {
       if (!ok) {
-        throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}] (${String(op)}): ${field} must be ${expected}`, {
+        throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}] (${op}): ${field} must be ${expected}`, {
           path: `patch_layers.ops[${opIndex}].${field}`,
           opIndex,
           op,
@@ -165,53 +179,18 @@ function validateOps(ops: readonly Record<string, unknown>[]): void {
         });
       }
     };
-    const nonEmpty = (value: unknown) => typeof value === "string" && value.trim().length > 0;
-    switch (op) {
-      case "insert":
-        requireField("parentId", nonEmpty(raw.parentId), "a non-empty string");
-        requireField("node", isPlainObject(raw.node), "an object");
-        if (raw.parseTailwind === true && isPlainObject(raw.node) && typeof raw.node.html === "string") {
-          validateImportHtmlSource(raw.node.html, `patch_layers.ops[${opIndex}].node.html`);
-        }
-        break;
-      case "update_style":
-        requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string");
-        requireField("styles", isPlainObject(raw.styles), "an object");
-        break;
-      case "update_text":
-        requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string");
-        requireField("text", typeof raw.text === "string", "a string");
-        break;
-      case "update_attrs":
-        requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string");
-        requireField("attrs", isPlainObject(raw.attrs), "an object");
-        break;
-      case "rename":
-        requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string");
-        requireField("name", typeof raw.name === "string", "a string");
-        break;
-      case "toggle":
-        requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string");
-        requireField("hidden|locked", typeof raw.hidden === "boolean" || typeof raw.locked === "boolean", "at least one boolean (hidden or locked)");
-        break;
-      case "set_link":
-        requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string");
-        requireField("linkToArtboardId", raw.linkToArtboardId === null || nonEmpty(raw.linkToArtboardId), "an artboard ID or null");
-        break;
-      case "instantiate_component":
-      case "move":
-        requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string");
-        requireField("parentId", nonEmpty(raw.parentId), "a non-empty string");
-        break;
-      case "create_component":
-      case "detach_instance":
-      case "duplicate":
-      case "delete":
-        requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string");
-        break;
-      default:
-        throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}].op is unknown`, { path: `patch_layers.ops[${opIndex}].op`, opIndex, op });
+    if (!OPS.has(op)) throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}].op is unknown`, { path: `patch_layers.ops[${opIndex}].op`, opIndex, op });
+    if (op !== "insert" && raw.find === undefined && raw.nodeIds === undefined && !(op === "arrange" && nonEmpty(raw.parentId))) requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string. Or use find or nodeIds");
+    if (raw.old !== undefined) requireField("old", nonEmpty(raw.old) && typeof raw.text === "string" && (op === "update" || op === "update_text"), "a part of the old text, with text as its new words");
+    for (const [field, type] of NEEDS[op] ?? []) {
+      if (op === "insert" && field === "parentId" && raw.find !== undefined) continue;
+      if (type === "object") requireField(field, isPlainObject(raw[field]), "an object");
+      else if (type === "string") requireField(field, typeof raw[field] === "string", "a string");
+      else requireField(field, nonEmpty(raw[field]), "a non-empty string");
     }
+    if (op === "toggle") requireField("hidden|locked", typeof raw.hidden === "boolean" || typeof raw.locked === "boolean", "at least one boolean (hidden or locked)");
+    if (op === "set_link") requireField("linkToArtboardId", raw.linkToArtboardId === null || nonEmpty(raw.linkToArtboardId), "an artboard ID or null");
+    if (op === "insert" && raw.parseTailwind === true && isPlainObject(raw.node) && typeof raw.node.html === "string") validateImportHtmlSource(raw.node.html, `patch_layers.ops[${opIndex}].node.html`);
   });
 }
 
@@ -323,10 +302,6 @@ function describeFrame(doc: CanvasDoc, id: string) {
   return { id, name: node.name, pageId, x, y, width, height, rev, layers: subtreeIds(doc.nodes, id).length - 1, hidden: Boolean(node.hidden), locked: Boolean(node.locked) };
 }
 
-function describePages(doc: CanvasDoc, openPageId: string) {
-  return doc.pages.map(({ id, name, frameIds }) => ({ id, name, frames: frameIds.length, open: id === openPageId }));
-}
-
 function tree(doc: CanvasDoc, id: string, depth: number): Record<string, unknown> {
   const node = doc.nodes[id]!;
   return {
@@ -367,7 +342,10 @@ function checkRev(doc: CanvasDoc, touched: readonly string[], expected: unknown)
   }
   const missing = touched.filter((id) => !Object.hasOwn(wanted, id));
   if (missing.length > 0) {
-    throw new ToolError("invalid_args", "expectedRev must name every artboard the ops touch", { path: "expectedRev", missing, hint: `Include revisions for: ${missing.join(", ")}.` });
+    throw new ToolError("invalid_args", "expectedRev must name every artboard the ops touch", {
+      path: "expectedRev", missing: missing.slice(0, 20), currentRev: Object.fromEntries(missing.slice(0, 20).map((id) => [id, doc.frames[id]!.rev])),
+      hint: "Add these to expectedRev if nothing in them can surprise you. Otherwise read them first.",
+    });
   }
   const current: Record<string, number | null> = {};
   for (const [id, rev] of Object.entries(wanted)) {
@@ -393,28 +371,55 @@ function checkTokenHash(doc: CanvasDoc, expected: unknown): void {
   }
 }
 
-async function patch(host: McpHost, ops: readonly LayerPatchOp[], expectedRev: unknown, label: string) {
-  validateOps(ops);
+/** Copies with more layers than this only tell how many there are, unless the caller asks for the IDs. */
+const SHORT_COPY = 30;
+/** Of more operations with `find` than this, an answer shows the first ones. */
+const MANY = 20;
+
+/** What the next edit needs to know about the layers that `find` and `duplicate` have led to. */
+function receipts(before: CanvasDoc, ops: readonly LoosePatchOp[], { doc, found = [], copies = [], notes = [] }: PatchResult) {
+  const shown = (op: number, ids: readonly string[], similar: number | undefined) => {
+    const [id] = ids as [string];
+    const at = doc.nodes[id] ? doc : before;
+    const names = ids.length === 1 && at.nodes[id] ? { name: at.nodes[id].name.slice(0, 60), in: at.nodes[rootIdOf(at, id)!]!.name.slice(0, 60) } : {};
+    return {
+      op, ...(ids.length === 1 ? { id, ...names, ...(at === doc ? {} : { removed: true }) } : { ids: ids.slice(0, MANY), total: ids.length }),
+      ...(similar ? { similar, hint: "similar layers have the words only as a part of their name or text and were left out" } : {}),
+    };
+  };
+  const isCopy = (op: number) => ops[op]?.op === "duplicate" || ops[op]?.op === "instantiate_component";
+  const wanted = copies.filter(({ op, ids }) => isCopy(op) && (ids.size <= SHORT_COPY || ops[op]?.copiedIds === true))
+    .map(({ op, ids }) => ({ op, ids: Object.fromEntries([...ids].filter(([, copy]) => doc.nodes[copy])) }));
+  return {
+    ...(found.length > 0 ? { found: found.slice(0, MANY).map(({ op, ids, similar }) => shown(op, ids, similar)), ...(found.length > MANY ? { foundTotal: found.length } : {}) } : {}),
+    // One copy is a plain map. Several can have the same originals.
+    ...(wanted.length === 1 ? { copiedIds: wanted[0]!.ids } : wanted.length > 1 ? { copiedIds: wanted } : {}),
+    ...(notes.length > 0 ? { notes: notes.slice(0, MANY), ...(notes.length > MANY ? { notesTotal: notes.length } : {}) } : {}),
+  };
+}
+
+async function patch(host: McpHost, ops: readonly (LayerPatchOp | LoosePatchOp)[], expectedRev: unknown, label: string, references = false) {
+  validateOps(ops as unknown as readonly Record<string, unknown>[]);
   const before = host.getDoc();
   const direct = framesTouchedBy(before, ops);
   checkRev(before, direct, expectedRev);
   try {
     const result = applyLayerPatches(before, ops, {
-      parseTailwindHtml: (html, options) => importHtml(html, options),
+      parseTailwindHtml: (html, options) => importHtml(html, options), references,
     });
     const { doc, created, changed, dropped, frames } = result;
     // The operands include deleted artboards and unchanged masters. Propagation can
     // also change an existing artboard that wasn't named anywhere in the request.
-    const indirect = frames.filter((id) => before.frames[id] && !direct.includes(id));
+    const indirect = [...frames, ...Object.keys(before.frames).filter((id) => !doc.frames[id])].filter((id) => before.frames[id] && !direct.includes(id));
     if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev);
     await host.commit(result, label);
     return {
-      applied: ops.length, created, createdIds: created, changed, dropped, frames,
+      applied: ops.length, created, createdIds: created, ...(changed.length > MANY ? { changedTotal: changed.length } : { changed }), dropped: dropped.slice(0, MANY), ...(dropped.length > MANY ? { droppedTotal: dropped.length } : {}), frames, ...receipts(before, ops as readonly LoosePatchOp[], result),
       rev: Object.fromEntries(frames.map((id) => [id, doc.frames[id]!.rev])),
       summary: `Applied ${ops.length} op${ops.length === 1 ? "" : "s"} (${created.length} created, ${dropped.length} dropped)`,
     };
   } catch (error) {
-    if (error instanceof PatchError) throw new ToolError(error.code, `${error.message}. Nothing was applied`, { opIndex: error.index });
+    if (error instanceof PatchError) throw new ToolError(error.code, `${error.message}. Nothing was applied`, { opIndex: error.index, ...error.details });
     throw error;
   }
 }
@@ -496,6 +501,9 @@ function parseFontFamilies(value: string): string[] {
   return splitTopLevel(value, ",").map((item) => item.trim().replace(/^["']|["']$/g, "").trim()).filter(Boolean);
 }
 
+/** How many artboards one sheet can show so that they can still be told apart. */
+const MAX_SHEET = 32;
+
 const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
   read_guide(_host, { topic }) {
     const guide = getGuide(String(topic ?? ""));
@@ -508,7 +516,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     }
     return { topic: guide.topic, title: guide.title, topics: [...GUIDE_TOPICS], content: guide.content };
   },
-  list_frames(host, { pageId = host.getPageId() }) {
+  list_frames(host, { pageId = host.getPageId(), cursor, full }) {
     const doc = host.getDoc();
     const pages = pageId === "all" ? doc.pages : doc.pages.filter((page) => page.id === pageId);
     if (pages.length === 0) {
@@ -517,36 +525,62 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
         allowed: ["all", ...doc.pages.map((page) => page.id)],
       });
     }
-    return {
-      ...freshnessMeta(doc, pageId === "all" ? host.getPageId() : pageId),
-      pages: describePages(doc, host.getPageId()),
-      frames: pages.flatMap((page) => page.frameIds.map((id) => describeFrame(doc, id))),
-    };
+    const head = { ...freshnessMeta(doc, pageId === "all" ? host.getPageId() : pageId), ...listPages(doc, host.getPageId(), full === true) };
+    return listFrames(doc, head, pages.flatMap((page) => page.frameIds), pages.length > 1, (id) => describeFrame(doc, id), cursor, full === true);
   },
-  read_layers(host, { id, format = "tree", depth = 8 }) {
+  read_layers(host, { id, format, depth, styles, drawings, cursor, maxChars }) {
     const doc = host.getDoc();
+    const page = doc.pages.find((item) => item.id === id);
+    const given = { ...(depth !== undefined ? { depth } : {}), ...(styles ? { styles } : {}), ...(drawings ? { drawings } : {}), ...(cursor !== undefined ? { cursor } : {}), ...(maxChars !== undefined ? { maxChars } : {}) };
+    if (page) {
+      if (format !== undefined && format !== "outline") throw new ToolError("invalid_args", `A page can only be read as an outline, not as ${format}`, { path: "read_layers.format", allowed: ["outline"] });
+      return readOutline(doc, { ...freshnessMeta(doc, page.id), id }, page.frameIds, given);
+    }
     const frameId = rootOf(doc, id);
     const frame = doc.frames[frameId]!;
-    const head = { ...freshnessMeta(doc, frame.pageId), id, frameId, rev: frame.rev, format };
-    return format === "html" ? { ...head, html: exportInlineHtml(doc, id) } : { ...head, layer: tree(doc, id, depth) };
+    const head = { ...freshnessMeta(doc, frame.pageId), id, frameId, rev: frame.rev };
+    if (format === "html") return { ...head, format, html: exportInlineHtml(doc, id) };
+    if (format === "brief") return readBrief(doc, head, id, maxChars);
+    const isPlain = styles === undefined && drawings === undefined && cursor === undefined && maxChars === undefined;
+    if (format === "tree" || (format === undefined && isPlain && depth !== undefined)) return { ...head, format: "tree", layer: tree(doc, id, depth ?? 8) };
+    if (format === undefined && isPlain) {
+      // A small layer comes as it always did. For a large one the same words are only a name for everything inside.
+      const whole = { ...head, format: "tree", layer: tree(doc, id, 8) };
+      if (sizeOf(whole) <= DEFAULT_CHARS) return whole;
+      // Code that goes through `layer` still finds the layer itself and what is directly inside, with childCount where it ends.
+      const children = doc.nodes[id]!.children.map((child) => {
+        const { styles: _styles, attrs: _attrs, overrides: _overrides, ...rest } = tree(doc, child, 0);
+        return rest;
+      });
+      const { childCount, ...own } = tree(doc, id, 0);
+      const layer = sizeOf(children) <= DEFAULT_CHARS / 4 ? { ...own, children } : { ...own, childCount };
+      return readOutline(doc, { ...head, layer: sizeOf(layer) <= DEFAULT_CHARS / 2 ? layer : { id, tag: own.tag, name: own.name, childCount } }, [id], given);
+    }
+    return readOutline(doc, head, [id], given);
   },
-  find_layers(host, { query = "", tag, styleFilters, frameId, limit = 50 }) {
+  find_layers(host, { query = "", tag, like, styleFilters, frameId, limit }) {
     const doc = host.getDoc();
     if (frameId !== undefined && !(isId(frameId) && doc.frames[frameId])) throw new ToolError("not_found", `No artboard ${frameId}`, { frameId });
+    if (like !== undefined) {
+      rootOf(doc, like);
+      if (!holdsContent(doc.nodes[like]!)) throw new ToolError("invalid_target", `Layer ${like} holds nothing that other layers could hold too`, { like });
+    }
     const needle = String(query).trim().toLowerCase();
     const cleanTag = tag !== undefined ? String(tag).trim().toLowerCase() : "";
     const filterEntries: [string, string | number][] = styleFilters
       ? Object.entries(styleFilters as Record<string, string | number>).map(([rawKey, rawVal]) => [toKebab(rawKey), rawVal])
       : [];
-    if (!needle && !cleanTag && filterEntries.length === 0) {
-      throw new ToolError("invalid_args", "Provide at least one of query, tag, or styleFilters", {
+    if (!needle && !cleanTag && !like && filterEntries.length === 0) {
+      throw new ToolError("invalid_args", "Provide at least one of query, tag, like, or styleFilters", {
         path: "find_layers",
-        hint: "Specify query, tag, or non-empty styleFilters.",
+        hint: "Specify query, tag, like, or non-empty styleFilters.",
       });
     }
+    const alike = like === undefined ? null : new Set(matchLayers(doc, layersIn(doc, doc.pages.flatMap((page) => page.frameIds)), { like }).map((node) => node.id));
     const frames = frameId ? [frameId] : doc.pages.flatMap((page) => page.frameIds);
     const found = frames.flatMap((frame) => subtreeIds(doc.nodes, frame).map((id) => ({ frame, node: doc.nodes[id]! })))
       .filter(({ node }) => {
+        if (alike && !alike.has(node.id)) return false;
         if (cleanTag && node.tag.toLowerCase() !== cleanTag) return false;
         if (needle && !`${node.name}\n${node.text ?? ""}`.toLowerCase().includes(needle)) return false;
         if (filterEntries.length > 0) {
@@ -557,23 +591,19 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
         }
         return true;
       });
-    const byFrame: Record<string, { frameId: string; frameName: string; rev: number; count: number }> = {};
-    for (const { frame } of found) {
-      const entry = byFrame[frame];
-      if (entry) entry.count += 1;
-      else byFrame[frame] = { frameId: frame, frameName: doc.nodes[frame]!.name, rev: doc.frames[frame]!.rev, count: 1 };
-    }
-    return {
-      total: found.length,
-      byFrame,
-      layers: found.slice(0, limit).map(({ frame, node }) => ({
-        id: node.id, name: node.name, tag: node.tag, ...(node.text ? { text: node.text } : {}), frameId: frame, rev: doc.frames[frame]!.rev,
-        path: ancestorsOf(doc, node.id).map((item) => item.name).reverse().join(" / "),
-      })),
-    };
+    return foundLayers(doc, found, needle, limit);
   },
   patch_layers(host, { ops, expectedRev, label }) {
-    return patch(host, ops, expectedRev, label ? String(label).slice(0, 120) : "Agent edit");
+    const made = new Set<unknown>();
+    (ops as readonly LoosePatchOp[]).forEach((op, opIndex) => {
+      // Somebody can put a row on top of a list. Counting is only safe in a list that is as the caller has read it.
+      const { nth, in: where } = typeof op.find === "object" && op.find ? op.find : {};
+      if (nth !== undefined && (expectedRev === undefined || expectedRev === null) && !(where?.startsWith("@") && made.has(where.slice(1).split("/", 1)[0]))) {
+        throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}]: find.nth needs expectedRev, so that it counts the layers you have read`, { path: "patch_layers.expectedRev", opIndex });
+      }
+      made.add(op.as);
+    });
+    return patch(host, ops, expectedRev, label ? String(label).slice(0, 120) : "Agent edit", true);
   },
   import_html(host, { parentId, html, index, viewportWidth, expectedRev, label }) {
     validateImportHtmlSource(String(html), "import_html.html");
@@ -595,24 +625,34 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
   instantiate_component(host, { nodeId, parentId, index, expectedRev }) {
     return patch(host, [{ op: "instantiate_component", nodeId, parentId, index }], expectedRev, "Create instance");
   },
-  read_selection(host) {
+  read_selection(host, { full }) {
     const doc = host.getDoc();
-    return {
-      ...freshnessMeta(doc, host.getPageId()),
-      live: host.live,
-      selection: host.getSelection().filter((id) => doc.nodes[id]).map((id) => {
-        const node = doc.nodes[id]!;
-        const frameId = rootOf(doc, id);
-        return { id, kind: id === frameId ? "frame" : "layer", name: node.name, tag: node.tag, ...(node.text ? { text: node.text } : {}), frameId, frameName: doc.nodes[frameId]!.name, rev: doc.frames[frameId]!.rev };
-      }),
-    };
+    return readSelection(doc, { ...freshnessMeta(doc, host.getPageId()), live: host.live }, host.getSelection().filter((id) => doc.nodes[id]), full === true);
   },
-  async screenshot(host, { id, scale = 1 }) {
-    rootOf(host.getDoc(), id);
-    const validScale = scale as ScreenshotScale;
+  async screenshot(host, { id, ids, scale = 1, maxWidth, region, pad, unless }) {
+    const doc = host.getDoc();
+    if ((id === undefined) === (ids === undefined)) throw new ToolError("invalid_args", "Give either id or ids", { path: "screenshot.id" });
+    const page = doc.pages.find((item) => item.id === id);
+    const wanted: string[] = ids ?? (page ? page.frameIds.filter((frame) => !doc.nodes[frame]!.hidden).slice(0, MAX_SHEET) : [id]);
+    if (wanted.length === 0) throw new ToolError("screenshot_failed", `The page ${id} has no artboard to show`);
+    for (const item of wanted) rootOf(doc, item);
+    if (region && wanted.length > 1) throw new ToolError("invalid_args", "region goes with one artboard or layer", { path: "screenshot.region" });
+    const request: PictureRequest = { ids: wanted, scale, ...(maxWidth !== undefined ? { maxWidth } : {}), ...(region ? { region: region as Box } : {}), ...(pad ? { pad } : {}) };
+    const keys = pictureKeys(doc, request);
+    const known = new Set(typeof unless === "string" ? unless.split(".") : []);
+    const isSheet = ids !== undefined || page !== undefined;
+    const head = { ...(isSheet ? {} : { id }), key: keys.join(".") };
+    const fresh = wanted.filter((_, i) => !known.has(keys[i]!));
+    if (fresh.length === 0) return { ...head, unchanged: true };
+    const isWhole = !isSheet && maxWidth === undefined && !region && !pad && Number.isInteger(scale);
     try {
-      const render = host.screenshot as (targetId: string, targetScale: ScreenshotScale) => Promise<{ dataUrl: string; width: number; height: number }>;
-      return { id, scale: validScale, mimeType: "image/png", ...(await render(id, validScale)) };
+      if (isWhole) return { ...head, scale, mimeType: "image/png", ...(await host.screenshot(wanted[0]!, scale as 1 | 2)) };
+      const { dataUrl, width, height, scale: drawn } = await host.picture({ ...request, ids: fresh });
+      const left = page && page.frameIds.length > MAX_SHEET ? { truncated: true, total: page.frameIds.length, hint: `A sheet holds ${MAX_SHEET} artboards. Pass the others as ids` } : {};
+      return {
+        ...head, scale: Math.round(drawn * 1000) / 1000, mimeType: "image/png", dataUrl, width, height,
+        ...(isSheet ? { ids: fresh, ...(fresh.length < wanted.length ? { unchangedIds: wanted.filter((item) => !fresh.includes(item)) } : {}) } : {}), ...left,
+      };
     } catch (error) {
       if (error instanceof ToolError) throw error;
       throw new ToolError("screenshot_failed", error instanceof Error ? error.message : "The picture could not be drawn");
@@ -684,7 +724,12 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
         usedBy: usageDetails![item.storageName] ?? { count: 0, nodeIds: [], tokenRefs: [] },
       } : {}),
     }));
-    return { ...base, tokens, map: filteredMap };
+    return firstThatFits([
+      () => ({ ...base, tokens, map: filteredMap }),
+      // The list says all that the map says, and the kind follows from the name.
+      () => ({ ...base, map: filteredMap, truncated: true, hint: "Without resolved values and usage. Pass prefix for the full form of fewer tokens" }),
+      () => asManyAsFit(Object.entries(filteredMap), (shown) => ({ ...base, map: Object.fromEntries(shown), truncated: true, hint: `${shown.length} of ${base.count} tokens. Pass prefix, such as color-` })),
+    ]);
   },
   async patch_tokens(host, { ops, expectedTokenHash, label }) {
     const validatedOps = validateTokenOps(ops);
@@ -722,7 +767,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       rev: Object.fromEntries(settled.frames.map((id) => [id, doc.frames[id]!.rev])),
       count: Object.keys(doc.tokens ?? {}).length,
       contentHash: { tokens: tokenContentHash(doc.tokens) },
-      tokens: doc.tokens ?? {},
+      ...(sizeOf(doc.tokens ?? {}) <= DEFAULT_CHARS / 2 ? { tokens: doc.tokens ?? {} } : { hint: "Too many tokens to repeat them here. Use list_tokens" }),
     };
   },
   read_styles(host, { ids, properties }) {
@@ -746,9 +791,12 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
         ? Object.fromEntries(Object.entries(computed).filter(([key]) => filter.has(key)))
         : computed;
     }
-    return { styles, notFound, revByFrame };
+    return asManyAsFit(Object.entries(styles), (shown) => {
+      const omitted = Object.keys(styles).slice(shown.length);
+      return { styles: Object.fromEntries(shown), notFound, revByFrame, ...(omitted.length > 0 ? { truncated: true, omitted: omitted.slice(0, 100), hint: "Pass properties to read only some, or fewer ids" } : {}) };
+    }, filter ? Number.POSITIVE_INFINITY : DEFAULT_CHARS);
   },
-  measure_layers(host, { ids }) {
+  measure_layers(host, { ids, fields }) {
     const doc = host.getDoc();
     const notFound: string[] = [];
     const found: { id: string; frameId: string }[] = [];
@@ -799,7 +847,14 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       };
     });
     const measured = found.length > 0 && [...measurements.values()].every((m) => m.measured);
-    return { nodes, notFound, measured };
+    if (fields) return { nodes: nodes.map((node) => Object.fromEntries(Object.entries(node).filter(([key]) => key === "id" || fields.includes(key)))), notFound, measured };
+    return firstThatFits([
+      () => ({ nodes, notFound, measured }),
+      () => asManyAsFit(nodes, (shown) => ({
+        nodes: shown.map(({ id, frameId, rev, tag, name, parentId, childCount, hidden, bounds }) => ({ id, frameId, rev, tag, name, parentId, childCount, hidden, bounds })), notFound, measured,
+        truncated: true, ...(shown.length < nodes.length ? { omitted: nodes.slice(shown.length).map((node) => node.id) } : {}), hint: "Places and sizes only. Pass fields, such as [\"bounds\", \"styles\"], for the others",
+      })),
+    ]);
   },
   list_fonts(host, { familyNames }) {
     const doc = host.getDoc();
@@ -869,7 +924,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       requested.push({ family, available, source });
     }
 
-    return {
+    const answer = {
       runtimeFontsAvailable: hasDocumentFonts,
       loadedFamilies: [...loadedFonts].sort(),
       builtinStacks: BUILTIN_FONT_STACKS,
@@ -878,6 +933,12 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       ...(checkList.length > 0 ? { requested } : {}),
       missing,
     };
+    const families = answer.documentFamilies.map(({ family, count }) => ({ family, count }));
+    return firstThatFits([
+      () => answer,
+      () => ({ ...answer, documentFamilies: families, truncated: true, hint: "Without the IDs of the layers. Find them with find_layers and styleFilters" }),
+      () => ({ ...answer, loadedFamilies: answer.loadedFamilies.slice(0, 40), documentFamilies: families.slice(0, 20), truncated: true, hint: "Pass familyNames to check the ones you mean" }),
+    ]);
   },
   async patch_pages(host, { ops, expectedRev, label }) {
     validatePageOps(ops);
@@ -996,11 +1057,14 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       changed: liveChanged,
       frames: liveFrames,
       rev: Object.fromEntries(liveFrames.map((id) => [id, current.frames[id]!.rev])),
-      pages: describePages(current, host.getPageId()),
+      ...listPages(current, host.getPageId()),
     };
   },
   async comments(host, { action = "list", commentId, id, body, author = "Agent", pageId, includeResolved = false }) {
-    if (action === "list") return { comments: visibleComments(host.getDoc(), pageId).filter((comment) => includeResolved || !comment.resolved).map(describeComment) };
+    if (action === "list") {
+      const all = visibleComments(host.getDoc(), pageId).filter((comment) => includeResolved || !comment.resolved).map(describeComment);
+      return asManyAsFit(all, (shown) => (shown.length === all.length ? { comments: shown } : { comments: shown, total: all.length, truncated: true, hint: "Pass pageId for the comments of one page, or resolve those that are done" }));
+    }
     if (action === "add" || action === "reply") {
       if (!String(body ?? "").trim()) throw new ToolError("invalid_args", "body is missing", { path: "comments.body", field: "body" });
     }
@@ -1038,7 +1102,8 @@ export function createEngine(host: McpHost): McpEngine {
       }
       const input = args === undefined ? {} : args;
       check(tool.inputSchema, input, bare);
-      const work = async () => handlers[bare]!(host, input as Args);
+      // A host that works on a draft hands its own one over.
+      const work = async (on: McpHost = host) => handlers[bare]!(on, input as Args);
       const writes = !tool.readOnly && (bare !== "comments" || ((input as Args).action ?? "list") !== "list");
       return host.exclusive ? host.exclusive(writes, work) : work();
     },
@@ -1067,7 +1132,8 @@ export async function callForMcp(engine: McpEngine, name: string, args: unknown)
     const value = (await engine.call(name, args)) as Record<string, unknown>;
     if (typeof value.dataUrl === "string") {
       const { dataUrl, ...rest } = value;
-      return { content: [{ type: "image", data: (dataUrl as string).slice((dataUrl as string).indexOf(",") + 1), mimeType: "image/png" }, { type: "text", text: JSON.stringify(rest) }], structuredContent: rest };
+      // Some clients show a model only structuredContent if there is any, and then no picture. The text says the same.
+      return { content: [{ type: "image", data: (dataUrl as string).slice((dataUrl as string).indexOf(",") + 1), mimeType: "image/png" }, { type: "text", text: JSON.stringify(rest) }] };
     }
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   } catch (error) {

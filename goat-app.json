@@ -49,6 +49,7 @@
               "type": "string",
               "enum": [
                 "canvas-instructions",
+                "short-edits",
                 "tokens-and-themes",
                 "components-and-overrides",
                 "tailwind-and-export",
@@ -65,7 +66,7 @@
       },
       {
         "name": "list_frames",
-        "description": "List artboard frames on the current or specified page with document freshness metadata.",
+        "description": "List pages and artboards: ID, name, place, size and rev. To see what is on a page, use read_layers or screenshot with the page ID.",
         "readOnly": true,
         "annotations": {
           "readOnlyHint": true,
@@ -79,6 +80,14 @@
             "pageId": {
               "type": "string",
               "description": "Page ID. Default: the open page. Use \"all\" for every page"
+            },
+            "cursor": {
+              "type": "string",
+              "description": "nextCursor of the answer before"
+            },
+            "full": {
+              "type": "boolean",
+              "description": "All artboards with all fields, whatever the size"
             }
           },
           "additionalProperties": false
@@ -86,7 +95,7 @@
       },
       {
         "name": "read_layers",
-        "description": "Read the layer tree or sanitized HTML of a frame or layer.",
+        "description": "Read what is in a layer, artboard or page. Large ones come as an outline, one line a layer with its ID and text.",
         "readOnly": true,
         "annotations": {
           "readOnlyHint": true,
@@ -99,22 +108,41 @@
           "properties": {
             "id": {
               "type": "string",
-              "description": "Artboard or layer ID"
+              "description": "Layer, artboard or page ID"
             },
             "format": {
               "type": "string",
               "enum": [
+                "outline",
+                "brief",
                 "tree",
                 "html"
               ],
-              "default": "tree"
+              "description": "brief: short HTML to edit and send back with replace. tree, html: everything, large. Default: tree if small, else outline"
             },
             "depth": {
               "type": "integer",
               "minimum": 0,
               "maximum": 48,
-              "default": 8,
-              "description": "Levels of child layers in a tree"
+              "description": "Levels. Default: as many as fit (tree: 8)"
+            },
+            "styles": {
+              "type": "boolean",
+              "description": "outline: add the styles of each layer"
+            },
+            "drawings": {
+              "type": "boolean",
+              "description": "outline: show the shapes inside drawings"
+            },
+            "maxChars": {
+              "type": "integer",
+              "minimum": 500,
+              "maximum": 200000,
+              "description": "outline, brief: size limit. Default 4000"
+            },
+            "cursor": {
+              "type": "string",
+              "description": "outline: nextCursor of the answer before"
             }
           },
           "required": [
@@ -125,7 +153,7 @@
       },
       {
         "name": "find_layers",
-        "description": "Search layers by text, tag, or resolved CSS styles across frames with per-frame counts.",
+        "description": "Search layers by text, tag, drawing or CSS styles, with counts per artboard. patch_layers can find a layer by itself.",
         "readOnly": true,
         "annotations": {
           "readOnlyHint": true,
@@ -146,6 +174,10 @@
               "maxLength": 64,
               "description": "Only this tag, such as button"
             },
+            "like": {
+              "type": "string",
+              "description": "Only layers that hold the same as this one, such as the same drawing in any size or color. Layer ID"
+            },
             "styleFilters": {
               "type": "object",
               "description": "Resolved CSS property-value pairs to match (e.g. {\"background-color\": \"#ffffff\"})",
@@ -164,7 +196,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 200,
-              "default": 50
+              "description": "Return this many in full. Default: as many as fit into 4000 characters"
             }
           },
           "additionalProperties": false
@@ -172,7 +204,7 @@
       },
       {
         "name": "patch_layers",
-        "description": "Atomically apply layer patches with expectedRev. Call read_guide(\"canvas-instructions\") first for schema/layout rules.",
+        "description": "Change layers in one undo step: all ops or none. read_guide(\"short-edits\") shows how to edit, copy and reuse without reading first.",
         "readOnly": false,
         "annotations": {
           "readOnlyHint": false,
@@ -199,6 +231,8 @@
                     "type": "string",
                     "enum": [
                       "insert",
+                      "update",
+                      "replace",
                       "update_style",
                       "update_text",
                       "update_attrs",
@@ -210,16 +244,70 @@
                       "create_component",
                       "instantiate_component",
                       "detach_instance",
-                      "set_link"
-                    ]
+                      "set_link",
+                      "arrange"
+                    ],
+                    "description": "update: any of name, text, styles, attrs, hidden, locked at once. replace: node takes the place of a layer. arrange: artboards in rows"
                   },
                   "nodeId": {
                     "type": "string",
-                    "description": "Layer or artboard ID. Every op except insert needs it"
+                    "description": "Layer or artboard ID, @name, or @name/ID for the copy of that layer"
+                  },
+                  "nodeIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Several instead of nodeId"
+                  },
+                  "find": {
+                    "type": [
+                      "string",
+                      "object"
+                    ],
+                    "description": "Instead of nodeId (insert: the parent): a whole name or text, or these fields. Several matches are refused",
+                    "additionalProperties": false,
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "tag": {
+                        "type": "string"
+                      },
+                      "like": {
+                        "type": "string",
+                        "description": "ID of a layer with the same drawing or content"
+                      },
+                      "in": {
+                        "type": "string",
+                        "description": "Artboard or page name, ID, or @name"
+                      },
+                      "nth": {
+                        "type": "integer",
+                        "description": "1 first, -1 last. Needs in and expectedRev"
+                      }
+                    }
+                  },
+                  "all": {
+                    "type": "boolean",
+                    "description": "find: change every match"
+                  },
+                  "as": {
+                    "type": "string",
+                    "description": "Names the layer this op makes or finds. Later ops use @name"
+                  },
+                  "copiedIds": {
+                    "type": "boolean",
+                    "description": "duplicate, instantiate_component: return the old and new ID of every layer"
                   },
                   "parentId": {
                     "type": "string",
-                    "description": "Parent layer for insert, move, duplicate or instantiate_component. A page ID places an artboard"
+                    "description": "Parent layer ID or @name for insert, move, duplicate, instantiate_component. A page ID places an artboard, or arranges all of a page"
                   },
                   "index": {
                     "type": "integer",
@@ -243,21 +331,21 @@
                   },
                   "node": {
                     "type": "object",
-                    "description": "insert: {html} with inline styles (or HTML+Tailwind when parseTailwind is true), or {id?, tag, name?, text?, styles?, attrs?, children?}"
+                    "description": "insert, replace: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}. In html, <use-layer name=\"Rail\" in=\"Inbox\"/> places a layer again"
                   },
                   "parseTailwind": {
                     "type": "boolean",
-                    "description": "insert: parse Tailwind utility classes and CSS vars in plain HTML (JSX expressions are refused)"
+                    "description": "insert: html has Tailwind classes"
                   },
                   "viewportWidth": {
                     "type": "number",
                     "minimum": 1,
                     "maximum": 20000,
-                    "description": "insert with parseTailwind: viewport width in px for responsive breakpoint classes"
+                    "description": "parseTailwind: width in px for responsive classes"
                   },
                   "styles": {
                     "type": "object",
-                    "description": "update_style: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size",
+                    "description": "CSS in kebab-case, also for duplicate and instantiate_component. null removes one. On an artboard left, top, width and height set its place and size",
                     "additionalProperties": {
                       "type": [
                         "string",
@@ -268,7 +356,7 @@
                   },
                   "attrs": {
                     "type": "object",
-                    "description": "update_attrs: attributes. null removes one",
+                    "description": "Attributes. null removes one",
                     "additionalProperties": {
                       "type": [
                         "string",
@@ -280,25 +368,39 @@
                   },
                   "text": {
                     "type": "string",
-                    "description": "update_text"
+                    "description": "New text"
+                  },
+                  "old": {
+                    "type": "string",
+                    "description": "Only this part of the old text turns into text"
+                  },
+                  "columns": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "arrange: artboards in a row. Default: all"
+                  },
+                  "gap": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "arrange: default 80"
                   },
                   "name": {
                     "type": "string",
-                    "description": "rename"
+                    "description": "New name, also for duplicate and instantiate_component"
                   },
                   "hidden": {
-                    "type": "boolean",
-                    "description": "toggle"
+                    "type": "boolean"
                   },
                   "locked": {
-                    "type": "boolean",
-                    "description": "toggle"
+                    "type": "boolean"
                   }
                 }
               }
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing"
             },
             "label": {
               "type": "string",
@@ -324,13 +426,18 @@
         },
         "inputSchema": {
           "type": "object",
-          "properties": {},
+          "properties": {
+            "full": {
+              "type": "boolean",
+              "description": "All of them with all fields, whatever the size"
+            }
+          },
           "additionalProperties": false
         }
       },
       {
         "name": "screenshot",
-        "description": "Render a PNG data URL snapshot of a frame or layer at 1x, 2x, or 3x scale.",
+        "description": "Draw a layer, an artboard, a part of it, or several on one sheet. Cost grows with pixels: crop to the change, or use maxWidth.",
         "readOnly": true,
         "annotations": {
           "readOnlyHint": true,
@@ -343,21 +450,69 @@
           "properties": {
             "id": {
               "type": "string",
-              "description": "Artboard or layer ID"
+              "description": "Layer, artboard, or a page for a sheet of its artboards"
+            },
+            "ids": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "description": "Instead of id: several on one sheet"
             },
             "scale": {
-              "type": "integer",
-              "enum": [
-                1,
-                2,
-                3
-              ],
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 3,
               "default": 1
+            },
+            "maxWidth": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 2000,
+              "description": "Largest width. 720 is enough for a layout"
+            },
+            "region": {
+              "type": "object",
+              "required": [
+                "x",
+                "y",
+                "width",
+                "height"
+              ],
+              "additionalProperties": false,
+              "description": "Only this part, in pixels from the top left of id",
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "width": {
+                  "type": "number",
+                  "minimum": 1
+                },
+                "height": {
+                  "type": "number",
+                  "minimum": 1
+                }
+              }
+            },
+            "pad": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2000,
+              "description": "Pixels to show around a layer"
+            },
+            "unless": {
+              "type": "string",
+              "description": "key of an earlier picture. No picture if it would look the same"
             }
           },
-          "required": [
-            "id"
-          ],
           "additionalProperties": false
         }
       },
@@ -468,7 +623,7 @@
               "description": "Artboard or layer ID"
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing"
             }
           },
           "required": [
@@ -503,7 +658,7 @@
               "description": "Place among the parent's children, counted without the moved layer"
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing"
             }
           },
           "required": [
@@ -676,7 +831,7 @@
               "description": "Viewport width in px for responsive Tailwind prefixes (defaults to target artboard width)"
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing"
             },
             "label": {
               "type": "string",
@@ -725,7 +880,7 @@
                 "minLength": 1,
                 "maxLength": 80
               },
-              "description": "Optional list of CSS property names to include"
+              "description": "Only these CSS properties"
             }
           },
           "required": [
@@ -758,6 +913,17 @@
                 "description": "Artboard or layer ID"
               },
               "description": "1 to 100 artboard or layer IDs to inspect"
+            },
+            "fields": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 30,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40
+              },
+              "description": "Only these fields, such as bounds, canvasBounds, children, textContent, styles"
             }
           },
           "required": [
@@ -863,7 +1029,7 @@
               }
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing"
             },
             "label": {
               "type": "string",

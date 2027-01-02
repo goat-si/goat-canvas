@@ -12,9 +12,9 @@ export const SERVER_INFO = { name: "goat-canvas", title: "GOAT Canvas", version:
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 export const INSTRUCTIONS = [
   "GOAT Canvas is a sanitized HTML/CSS visual design canvas with pages, artboards, layers, reusable components, and $token design tokens.",
-  "Call read_guide({ topic: \"canvas-instructions\" }) first for full authoring instructions (other topics: tokens-and-themes, components-and-overrides, tailwind-and-export, layout-and-typography).",
-  "Workflow: inspect with list_frames, read_layers, find_layers, measure_layers, read_styles, list_tokens, and list_fonts; mutate atomically with patch_layers, import_html (plain HTML+Tailwind only, <=512 KiB), patch_tokens, and patch_pages; export with read_code; verify visually with screenshot.",
-  "Concurrency & safety: pass expectedRev (number or {artboardId: rev}) on layer/component/page mutations and expectedTokenHash (from contentHash.tokens) on patch_tokens. Disallowed HTML/CSS is stripped into dropped[]; JSX expressions are rejected with jsx_not_supported.",
+  "Call read_guide({ topic: \"canvas-instructions\" }) first, and \"short-edits\" before copying screens or changing many layers.",
+  "Look around with read_layers and screenshot on a page ID. patch_layers finds layers by name or text, copies screens and uses parts again, so most edits need no read before them. After an edit, screenshot only the changed layer.",
+  "Pass expectedRev (number or {artboardId: rev}) on changes of layers and expectedTokenHash on patch_tokens. Disallowed HTML/CSS is stripped into dropped[]; JSX expressions are rejected.",
 ].join("\n");
 
 export function isRequest(value: unknown): value is RpcRequest {

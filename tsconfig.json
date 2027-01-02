@@ -19,5 +19,5 @@
     "noEmit": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["src", "mcp-server", "tests", "e2e", "vite.config.ts", "playwright.config.ts"]
+  "include": ["src", "mcp-server", "scripts", "tests", "e2e", "vite.config.ts", "playwright.config.ts"]
 }
