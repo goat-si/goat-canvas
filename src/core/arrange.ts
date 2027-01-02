@@ -1,5 +1,8 @@
 import { middle, OTHER, SIZE, type Axis, type Item, union } from "./rects.ts";
 
+export const ARRANGE_MODES = ["tidy", "align-left", "align-center", "align-right", "align-top", "align-middle", "align-bottom", "distribute-h", "distribute-v"] as const;
+export type ArrangeMode = (typeof ARRANGE_MODES)[number];
+
 export const dominantAxis = (items: readonly Item[]): Axis => {
   if (items.length < 2) return "x";
   const bounds = union(items.map(({ rect }) => rect));

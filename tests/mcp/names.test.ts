@@ -170,3 +170,48 @@ describe("a layer that is found by its name", () => {
     expect(layersIn(cells).get("title").styles.color).toBe("#ff0000");
   });
 });
+
+describe("the tools for instances and places", () => {
+  /** An instance of the row in the other artboard, with a colour of its own. */
+  async function withInstance(page: Page): Promise<string> {
+    const made = await finish(page.call("patch_layers", { ops: [{ op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side", styles: { color: "#111111" } }] }));
+    expect(made).toMatchObject({ ok: true });
+    await vi.advanceTimersByTimeAsync(2000);
+    return made.value.createdIds[0];
+  }
+  const instanceIn = (cells: MemoryCells, id: string) => stored(cells, SIDE).nodes.find((node: { id: string }) => node.id === id);
+
+  it("have stored their change when the answer comes", async () => {
+    const cells = new MemoryCells();
+    const page = await openPage(cells, "one");
+    const id = await withInstance(page);
+    expect(instanceIn(cells, id)).toMatchObject({ overrides: ["styles.color"], styles: { color: "#111111" } });
+    expect(await finish(page.call("reset_instance_overrides", { nodeId: id }))).toMatchObject({ ok: true, value: { artboards: { side: "stored" } } });
+    expect(instanceIn(cells, id).overrides ?? []).toEqual([]);
+    expect(instanceIn(cells, id).styles.color).toBe(layersIn(cells).get("row").styles.color);
+
+    expect(await finish(page.call("patch_layers", { ops: [{ op: "update_style", nodeId: "side", styles: { left: 40, top: 700 } }] }))).toMatchObject({ ok: true });
+    expect(await finish(page.call("arrange_layers", { nodeIds: ["hero", "side"], mode: "align-left" }))).toMatchObject({ ok: true });
+    const left = (key: string) => stored(cells, key).frame.x;
+    expect(left(SIDE)).toBe(left(HERO));
+    expect(await finish(page.call("arrange_layers", { nodeIds: ["hero", "side"], mode: "align-left" }))).toMatchObject({ ok: true, value: { applied: 0 } });
+  });
+
+  it("do not take back what someone else has set in the instance at the same moment", async () => {
+    const { cells, mine, other, before } = await twoPages(SIDE);
+    const id = await withInstance(other);
+    before((page) => page.call("patch_layers", { ops: [{ op: "update_style", nodeId: id, styles: { color: "#222222" } }] }));
+    expect(await finish(mine.call("reset_instance_overrides", { nodeId: id }))).toMatchObject({ ok: false, code: "conflict" });
+    expect(instanceIn(cells, id)).toMatchObject({ overrides: ["styles.color"], styles: { color: "#222222" } });
+  });
+
+  it("leave an artboard alone that someone else has moved at the same moment", async () => {
+    const { cells, mine, other, before } = await twoPages(SIDE);
+    await finish(other.call("patch_layers", { ops: [{ op: "update_style", nodeId: "side", styles: { left: 40, top: 700 } }] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    before((page) => page.call("patch_layers", { ops: [{ op: "update_style", nodeId: "side", styles: { left: 90 } }] }));
+    const answer = await finish(mine.call("arrange_layers", { nodeIds: ["hero", "side"], mode: "align-left" }));
+    expect(answer).toMatchObject({ ok: false, code: "conflict" });
+    expect(stored(cells, SIDE).frame.x).toBe(90);
+  });
+});

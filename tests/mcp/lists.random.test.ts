@@ -130,7 +130,9 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("tokens, pages and i
     const layer = () => pick(ids.filter((id) => !doc.frames[id])) ?? "gone";
     const box = () => pick(ids.filter((id) => doc.nodes[id]!.text === undefined && doc.nodes[id]!.tag !== "img")) ?? "gone";
     const value = () => "#" + (100_000 + random(800_000));
+    const derived = ids.filter((id) => doc.nodes[id]!.instanceOf || doc.nodes[id]!.sourceId);
     const call = async (i: number): Promise<Call> => {
+      const [part, copy] = [box(), pick(derived) ?? "gone"];
       const id = `n${round}${"abc"[i]!}`;
       const upsert = () => ({ op: "upsert", name: random(2) === 0 ? token() : "color-" + "pqrs"[random(4)]!, value: value() });
       const kinds: readonly (readonly [string, readonly any[]])[] = [
@@ -146,6 +148,9 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("tokens, pages and i
         ["patch_layers", [{ op: "insert", parentId: pick(doc.pages)!.id, node: { id, name: id, tag: "div", children: [{ id: id + "x", name: id, tag: "img", attrs: { src: image(id) } }] } }]],
         ["patch_layers", [{ op: "insert", parentId: box(), node: { id, name: id, tag: "img", attrs: { src: image(id) } } }]],
         ["patch_layers", [{ op: "update_style", nodeId: layer(), styles: { color: "$" + token() } }, { op: "update_style", nodeId: layer(), styles: { "background-color": "$" + token() } }]],
+        ["patch_layers", [{ op: "create_component", nodeId: part }, { op: "instantiate_component", nodeId: part, parentId: box(), styles: { color: "$" + token() } }]],
+        ["patch_layers", [{ op: "update_style", nodeId: copy, styles: { color: "$" + token() } }]],
+        ["reset_instance_overrides", [{ nodeId: copy }]],
         ["import_html", [`<div class="p-4">${id}</div>`]],
       ];
       const [tool, ops] = kinds[random(kinds.length)]!;
@@ -153,7 +158,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("tokens, pages and i
       answered.delete(names[i]!);
       // The revisions of all artboards say nothing about the names of pages and tokens.
       const guard = tool === "patch_pages" && random(3) === 0 ? { expectedRev: Object.fromEntries(Object.values(pages[i]!.editor.state.doc.frames).map((frame) => [frame.id, frame.rev])) } : {};
-      const answer = await pages[i]!.call(tool, tool === "import_html" ? { parentId: box(), html: ops[0] } : { ops, ...guard });
+      const answer = await pages[i]!.call(tool, tool === "import_html" ? { parentId: box(), html: ops[0] } : tool === "reset_instance_overrides" ? ops[0] : { ops, ...guard });
       answered.add(names[i]!);
       return { who: names[i]!, tool, ops, answer, span: [start, log.length] };
     };
@@ -181,7 +186,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("tokens, pages and i
     for (const item of all) {
       const { who, tool, ops, answer, span } = item;
       const mine = log.slice(...span).filter(({ by, key }) => by === who && key.startsWith("canvas/") && !key.startsWith(ASSET_PREFIX));
-      expect(["conflict", "not_saved", "unconfirmed", "partly_saved", "not_found", "invalid_target", "invalid_args", undefined], story()).toContain(answer.code);
+      expect(["conflict", "not_saved", "unconfirmed", "partly_saved", "not_found", "invalid_target", "invalid_args", "split_needed", undefined], story()).toContain(answer.code);
       if (answer.ok) applied += 1;
       const lists = mine.filter(({ key }) => key === INDEX);
       if (answer.ok && (tool === "patch_tokens" || tool === "patch_pages")) {

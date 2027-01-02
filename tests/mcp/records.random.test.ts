@@ -247,6 +247,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
     const child = choose(({ parentId, sourceId }) => !sourceId && (nodes[parentId ?? ""]?.children.length ?? 0) > 1);
     const group = choose(({ parentId, children, sourceId }) => parentId !== null && !sourceId && children.length > 0);
     const master = choose(({ component }) => Boolean(component));
+    const copy = choose((layer) => isDerived(layer));
+    const changed = choose(({ overrides }) => Boolean(overrides?.length));
     const plain = choose(({ component, instanceOf, sourceId, children, parentId }) => parentId !== null && !component && !instanceOf && !sourceId && children.length > 0);
     const [first, second] = [choose(({ id }) => Boolean(frames[id])), choose(({ id }) => Boolean(frames[id]))];
     const away = choose((node) => node.parentId !== null && !node.sourceId && homeOf(node.id) !== homeOf(box));
@@ -282,6 +284,9 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
         [false, [{ op: "replace", nodeId: plain, node: { html: `<div><p>${id}</p><use-layer id="${nodes[plain]?.children[0] ?? "gone"}"/></div>` } }]],
         [false, [insert(other, id, [id + "x"]), { op: "insert", parentId: box, node: { html: `<section><use-layer id="${id}"/><use-layer id="${id}"/><use-layer id="${group}"/></section>` } }]],
         [false, [{ op: "duplicate", nodeId: group, as: "copy" }, { op: "update", nodeId: "@copy", name: id }, { op: "duplicate", nodeId: group }]],
+        [false, [{ op: "update_style", nodeId: copy, styles: { color } }, { op: "update_attrs", nodeId: copy, attrs: { title: id } }]],
+        [false, [{ op: "reset_overrides", nodeId: copy }]],
+        [false, [{ op: "reset_overrides", nodeId: changed }]],
         [true, [{ op: "arrange", nodeIds: [...new Set([first, second])], columns: 1 }, { op: "update", nodeId: words, attrs: { title: id } }]],
         [false, [insert(box, id), { op: "delete", nodeId: group }]],
         [false, [{ op: "move", nodeId: away, parentId: box }, { op: "move", nodeId: back, parentId: nodes[away]?.parentId ?? "gone" }]],
@@ -301,7 +306,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
       const guard = random(4) === 0 ? Object.fromEntries(Object.values(now.frames).map((frame) => [frame.id, frame.rev])) : undefined;
       answered.delete(names[i]!);
       const start = values();
-      const answer = await page.patch(ops, guard);
+      const [only] = ops as readonly LoosePatchOp[];
+      const answer = only!.op === "reset_overrides" ? await page.call("reset_instance_overrides", { nodeId: only!.nodeId, ...(guard ? { expectedRev: guard } : {}) }) : await page.patch(ops, guard);
       answered.add(names[i]!);
       // A component that gets and loses layers at once has to be split.
       return { who: names[i]!, ops, common: usual ? [box, other, away, child, words] : null, answer, start, writes: [] };
@@ -344,7 +350,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
       const mine = { ...item, writes: log.filter(({ by, key }) => by === item.who && key.startsWith("canvas/")) };
       const { answer, common, writes } = mine;
       const vanished = gone !== undefined && names[gone] === item.who;
-      expect(["conflict", "not_saved", "unconfirmed", "partly_saved", "split_needed", "not_found", "invalid_target", "ambiguous", undefined], JSON.stringify(answer)).toContain(answer!.code);
+      expect(["conflict", "not_saved", "unconfirmed", "partly_saved", "split_needed", "not_found", "invalid_target", "ambiguous", "invalid_op", undefined], JSON.stringify(answer)).toContain(answer!.code);
       // What the same call has made is there, whatever it was called. Another agent cannot have taken it away.
       const own = /^n\d+[abc]/.exec(JSON.stringify(item.ops).match(/"(n\d+[abc])"/)?.[1] ?? "")?.[0];
       if (own && answer!.code === "not_found") expect(answer!.message, story()).not.toMatch(new RegExp(`(layer|find) "?${own}[xyz]?\\b(?!-)`));
@@ -353,6 +359,13 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
       if (isCommon) expect(answer!.code, `round ${round}: agents do this all the time\n${story()}`).not.toBe("split_needed");
       expect(await wrongWrites(mine, log), `round ${round}: ${item.who} has stored something else\n${story()}`).toEqual([]);
       if (answer!.ok) applied += 1;
+      // What the instance has changed by itself is gone in the version that the answer speaks of.
+      const [reset] = item.ops as readonly LoosePatchOp[];
+      if (answer!.ok && reset!.op === "reset_overrides") for (const { key, value } of writes) {
+        const list = key.startsWith(FRAME) ? nodesOf(value) : [];
+        const inside = (layer: string): string[] => [layer, ...(list.find((node) => node.id === layer)?.children ?? []).flatMap(inside)];
+        if (list.some((node) => node.id === reset!.nodeId && node.instanceOf)) expect(inside(reset!.nodeId!).filter((layer) => list.find((node) => node.id === layer)?.overrides?.length), `round ${round}: reset\n${story()}`).toEqual([]);
+      }
       const said: Record<string, string> = { ...(answer!.ok ? answer!.value.artboards : answer!.details?.artboards) };
       if (answer!.ok) expect(Object.values(said).every((outcome) => outcome === "stored")).toBe(true);
       const written = new Set(writes.filter(({ key }) => key.startsWith(FRAME)).map(({ key }) => key.slice(FRAME.length)));
