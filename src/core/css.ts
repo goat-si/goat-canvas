@@ -185,6 +185,29 @@ export function mergeRecord(base: Readonly<Record<string, string>>, change: Read
   return next;
 }
 
+/**
+ * Styles as a person would write them: four sides as `padding`, and width, style and color as `border`. Only where
+ * `sanitizeStyles` makes the same longhands of it again.
+ */
+export function shortStyles(styles: Readonly<Record<string, string>>): Record<string, string> {
+  let result: Record<string, string> = { ...styles };
+  const fold = (name: string, parts: readonly string[], value: string | null) => {
+    if (value === null || parts.some((part) => styles[part] === undefined) || styles[name] !== undefined) return;
+    const back = sanitizeStyles({ [name]: value }, [], "");
+    if (Object.keys(back).length !== parts.length || parts.some((part) => back[part] !== styles[part])) return;
+    const rest = Object.entries(result).flatMap(([key, item]): [string, string][] => (key === parts[0] ? [[name, value]] : parts.includes(key) ? [] : [[key, item]]));
+    result = Object.fromEntries(rest);
+  };
+  for (const name of ["padding", "margin"]) {
+    const parts = SIDES.map((side) => `${name}-${side}`);
+    const [top, right, bottom, left] = parts.map((part) => styles[part] ?? "") as [string, string, string, string];
+    fold(name, parts, [top, right, bottom, left].some((value) => !value || /\s/.test(value)) ? null : left !== right ? `${top} ${right} ${bottom} ${left}` : top !== bottom ? `${top} ${right} ${bottom}` : top !== right ? `${top} ${right}` : top);
+  }
+  const border = ["border-width", "border-style", "border-color"];
+  fold("border", border, border.map((part) => styles[part]).join(" "));
+  return result;
+}
+
 export function parsePx(value: string | number | null | undefined): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   const match = /^\s*(-?(?:\d+\.?\d*|\.\d+))(px)?\s*$/i.exec(value ?? "");

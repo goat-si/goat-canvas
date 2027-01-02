@@ -1,5 +1,5 @@
 import { type FrameRecord, parseFrame } from "../src/core/records.ts";
-import { nameOfText } from "../src/core/sanitizer.ts";
+import { nameFromText } from "../src/core/sanitizer.ts";
 import { rootIdOf } from "../src/core/tree.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode } from "../src/core/types.ts";
 import { changedFields, read, same } from "../src/core/versions.ts";
@@ -82,7 +82,7 @@ export function factsOf(before: CanvasDoc, after: CanvasDoc, moved?: string): Fa
     for (const field of changedFields(was, now)) {
       if (field === "children") continue;
       // The name of a layer that nobody has named follows its text.
-      if (field === "name" && [was, now].every(({ name, text }) => text !== undefined && name === nameOfText(text))) continue;
+      if (field === "name" && [was, now].every(({ name, text }) => text !== undefined && name === nameFromText(text))) continue;
       // What an instance takes over is an edit of its master.
       if ((now.sourceId || now.instanceOf || was.sourceId || was.instanceOf) && !field.startsWith("overrides.") && !now.overrides?.includes(field)) continue;
       const value = read(now, field);

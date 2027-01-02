@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyLayerPatches } from "../../src/core/patch.ts";
 import { ancestorsOf, rootIdOf, subtreeIds } from "../../src/core/tree.ts";
-import type { CanvasDoc, LayerNode, LayerPatchOp } from "../../src/core/types.ts";
+import type { CanvasDoc, LayerNode, LayerPatchOp, LoosePatchOp } from "../../src/core/types.ts";
 import { MemoryCells, memoryStorage } from "../../src/storage/memory.ts";
 import { readDocument } from "../../src/storage/syncRecords.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
@@ -33,7 +33,7 @@ interface Write {
 }
 interface Call {
   readonly who: string;
-  readonly ops: readonly LayerPatchOp[];
+  readonly ops: readonly (LayerPatchOp | LoosePatchOp)[];
   /** Whether agents do this all the time, so that it must never be refused as a whole. Then these are the layers that it touches. */
   readonly common: readonly string[] | null;
   /** Missing for a window that has vanished. */
@@ -69,35 +69,37 @@ function idsOf(writes: readonly Write[]): Map<string, string> {
   const layers = writes.filter(({ key }) => key.startsWith(FRAME)).flatMap(({ value }) => nodesOf(value)).filter((node) => !isDerived(node));
   return new Map(layers.flatMap(({ id }) => (/^n\d+[abc][xyz]?-[0-9a-z]{12}$/.test(id) ? [[id.slice(0, id.indexOf("-")), id] as const] : [])));
 }
-const withIds = (ops: readonly LayerPatchOp[], ids: ReadonlyMap<string, string>) => ops.map((op) => {
-  const next: Record<string, unknown> = { ...op };
-  for (const key of ["nodeId", "parentId", "linkToArtboardId"]) if (typeof next[key] === "string") next[key] = ids.get(next[key]) ?? next[key];
-  const own = (node: any): any => ({ ...node, id: ids.get(node.id) ?? node.id, children: (node.children ?? []).map(own) });
-  if (op.op === "insert") next.node = own(op.node);
-  return next as unknown as LayerPatchOp;
-});
 
 /** The layers in which the record is not what the operations make of the artboard `id` in the document `values`. */
-async function differences(id: string, values: ReadonlyMap<string, string>, ops: readonly LayerPatchOp[], { value }: Write, here: ReadonlySet<string>): Promise<string[]> {
+async function differences(id: string, values: ReadonlyMap<string, string>, ops: Call["ops"], ids: ReadonlyMap<string, string>, { value }: Write, here: ReadonlySet<string>): Promise<string[]> {
   const before = await docOf(values);
   let after: CanvasDoc;
   try {
-    ({ doc: after } = applyLayerPatches(before, ops));
+    ({ doc: after } = applyLayerPatches(before, ops, { references: true, ownId: (wanted, _index, isTaken) => ids.get(wanted) ?? (isTaken ? null : wanted) }));
   } catch {
     return ["the operations do not fit"];
   }
   const layers = after.frames[id] ? subtreeIds(after.nodes, id).map((layer) => after.nodes[layer]!) : [];
   if ((value === null) !== (layers.length === 0)) return [value === null ? "it is gone" : "it is still there"];
   const found = new Map(nodesOf(value).map((node) => [node.id, node]));
-  const different = layers.filter((node) => !isDerived(node)).filter((node) => {
+  // A copy and a layer from HTML get an ID by chance, so those are compared by what they show and where they are.
+  const chosen = new Set(ids.values());
+  const isNamed = (layer: string) => before.nodes[layer] !== undefined || chosen.has(layer);
+  const nameless = (layer: string) => (isNamed(layer) ? layer : "new");
+  const look = (node: LayerNode) => lookOf({ ...node, id: nameless(node.id), parentId: node.parentId && nameless(node.parentId), children: node.children.map(nameless) });
+  const fresh = (nodes: readonly LayerNode[]) => nodes.filter((node) => !isNamed(node.id) && !isDerived(node)).map(look).sort().join("\n");
+  const different = layers.filter((node) => !isDerived(node) && isNamed(node.id)).filter((node) => {
     const there = found.get(node.id);
     if (!there) return true;
     // A layer that comes from another artboard can have layers inside that this one has a newer version of.
-    if (!here.has(node.id) && before.nodes[node.id]) return lookOf({ ...there, children: [] }) !== lookOf({ ...node, children: [] });
-    return lookOf(there) !== lookOf(node) && !node.children.some((child) => isDerived(after.nodes[child]!));
+    if (!here.has(node.id) && before.nodes[node.id]) return look({ ...there, children: [] }) !== look({ ...node, children: [] });
+    return look(there) !== look(node) && !node.children.some((child) => isDerived(after.nodes[child]!));
   });
   // What else is stored there is shown in another artboard, whose own version is older.
-  return [...different.map((node) => node.id), ...[...found.values()].filter((node) => !isDerived(node) && !after.nodes[node.id]).map((node) => node.id)];
+  return [
+    ...different.map((node) => node.id), ...(fresh(layers) === fresh([...found.values()]) ? [] : ["new layers"]),
+    ...[...found.values()].filter((node) => !isDerived(node) && isNamed(node.id) && !after.nodes[node.id]).map((node) => node.id),
+  ];
 }
 
 /**
@@ -135,7 +137,7 @@ async function wrongWrites({ ops, writes, answer, start }: Call, log: readonly W
     if (was === null) old.delete(key);
     else old.set(key, was);
     const complaints: string[][] = [];
-    const compare = async (values: ReadonlyMap<string, string>) => void complaints.push(await differences(id, values, withIds(ops, ids), write, here));
+    const compare = async (values: ReadonlyMap<string, string>) => void complaints.push(await differences(id, values, ops, ids, write, here));
     for (const values of [base, only(base), old, only(old)]) await compare(values);
     // It can also have met the others in between. And what they have stored shortly before the call it can hear of later.
     if (complaints.every((list) => list.length > 0)) for (const { before } of log.slice(0, log.indexOf(write))) {
@@ -254,7 +256,9 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
       const node = (name: string, children: readonly string[] = []) => ({ id: name, name, tag: "div", children: children.map((item) => ({ id: item, name: item, tag: "div" })) });
       const insert = (parentId: string, name: string, children?: readonly string[]): LayerPatchOp => ({ op: "insert", parentId, node: node(name, children) });
       const link = (nodeId: string, linkToArtboardId: string): LayerPatchOp => ({ op: "set_link", nodeId, linkToArtboardId });
-      const kinds: readonly (readonly [boolean, LayerPatchOp[]])[] = [
+      const nameOf = (layer: string) => nodes[layer]?.name ?? "nobody";
+      const color = "#" + (200 + round);
+      const kinds: readonly (readonly [boolean, (LayerPatchOp | LoosePatchOp)[]])[] = [
         [true, [{ op: "insert", parentId: box, index: random(3), node: node(id) }]],
         [true, [insert(box, id), insert(other, id + "x")]],
         [true, [insert("page-1", id, [id + "x"])]],
@@ -268,6 +272,17 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
         [true, [{ op: "move", nodeId: away, parentId: box }, { op: "rename", nodeId: away, name: id }, insert(other, id)]],
         [true, [{ op: "delete", nodeId: words }]],
         [true, [link(words, first)]],
+        // By name, in lists, and with IDs of the same call in every place.
+        [true, [{ op: "update", find: { name: nameOf(words) }, styles: { color }, attrs: { title: id } }]],
+        [true, [{ op: "rename", nodeId: words, name: nameOf(child) }]],
+        [true, [{ op: "update_style", nodeIds: [words, away, child], styles: { color } }]],
+        [true, [{ op: "update", find: { name: nameOf(words), in: homeOf(words) ?? "gone" }, all: true, attrs: { title: id } }]],
+        [true, [insert(box, id, [id + "x"]), { op: "update", find: id + "x", styles: { color } }, { op: "insert", find: { name: id }, node: node(id + "y") }, { op: "update", nodeIds: [id, words], attrs: { title: id } }]],
+        [true, [insert("page-1", id), { op: "duplicate", nodeId: words, as: "copy" }, { op: "update", nodeId: "@copy", name: id + " copy", linkToArtboardId: id }]],
+        [false, [{ op: "replace", nodeId: plain, node: { html: `<div><p>${id}</p><use-layer id="${nodes[plain]?.children[0] ?? "gone"}"/></div>` } }]],
+        [false, [insert(other, id, [id + "x"]), { op: "insert", parentId: box, node: { html: `<section><use-layer id="${id}"/><use-layer id="${id}"/><use-layer id="${group}"/></section>` } }]],
+        [false, [{ op: "duplicate", nodeId: group, as: "copy" }, { op: "update", nodeId: "@copy", name: id }, { op: "duplicate", nodeId: group }]],
+        [true, [{ op: "arrange", nodeIds: [...new Set([first, second])], columns: 1 }, { op: "update", nodeId: words, attrs: { title: id } }]],
         [false, [insert(box, id), { op: "delete", nodeId: group }]],
         [false, [{ op: "move", nodeId: away, parentId: box }, { op: "move", nodeId: back, parentId: nodes[away]?.parentId ?? "gone" }]],
         [false, [insert("page-1", id, [id + "x"]), insert("page-1", id + "y", [id + "z"]), link(id + "x", id + "y"), link(id + "z", id)]],
@@ -329,7 +344,10 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("each artboard is st
       const mine = { ...item, writes: log.filter(({ by, key }) => by === item.who && key.startsWith("canvas/")) };
       const { answer, common, writes } = mine;
       const vanished = gone !== undefined && names[gone] === item.who;
-      expect(["conflict", "not_saved", "unconfirmed", "partly_saved", "split_needed", "not_found", "invalid_target", undefined], JSON.stringify(answer)).toContain(answer!.code);
+      expect(["conflict", "not_saved", "unconfirmed", "partly_saved", "split_needed", "not_found", "invalid_target", "ambiguous", undefined], JSON.stringify(answer)).toContain(answer!.code);
+      // What the same call has made is there, whatever it was called. Another agent cannot have taken it away.
+      const own = /^n\d+[abc]/.exec(JSON.stringify(item.ops).match(/"(n\d+[abc])"/)?.[1] ?? "")?.[0];
+      if (own && answer!.code === "not_found") expect(answer!.message, story()).not.toMatch(new RegExp(`(layer|find) "?${own}[xyz]?\\b(?!-)`));
       // Another agent can have made a component of one of them in the same round.
       const isCommon = common !== null && !states.some((state) => common.some((id) => inMaster(state, id)));
       if (isCommon) expect(answer!.code, `round ${round}: agents do this all the time\n${story()}`).not.toBe("split_needed");

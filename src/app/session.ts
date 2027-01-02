@@ -1,6 +1,7 @@
 import { createDemoDoc } from "../core/seed.ts";
 import { openBridge } from "../mcp/bridge.ts";
 import { createEngine } from "../mcp/engine.ts";
+import { drawPicture } from "../renderer/picture.ts";
 import { snapshot } from "../renderer/snapshot.ts";
 import type { Editor } from "../state/editor.ts";
 import { agentHost } from "./agentHost.ts";
@@ -46,7 +47,10 @@ export class Session {
     };
     sync.start();
     void editor.discoverConflicts();
-    this.closeBridge = openBridge(createEngine(agentHost(editor, sync, (id, scale) => snapshot(editor.state.doc, id, scale))));
+    this.closeBridge = openBridge(createEngine(agentHost(editor, sync, {
+      screenshot: (id, scale) => snapshot(editor.state.doc, id, scale),
+      picture: (request) => drawPicture(editor.state.doc, request),
+    })));
     document.addEventListener("visibilitychange", this.onHide);
     addEventListener("pagehide", this.onHide);
     // A save that begins at pagehide does not arrive when the page is loaded again. Here it has the time until the next page answers.

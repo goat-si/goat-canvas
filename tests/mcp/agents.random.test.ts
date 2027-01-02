@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyLayerPatches } from "../../src/core/patch.ts";
-import type { CanvasDoc, LayerNode, LayerPatchOp } from "../../src/core/types.ts";
+import type { CanvasDoc, LayerNode, LayerPatchOp, LoosePatchOp } from "../../src/core/types.ts";
 import { MemoryCells } from "../../src/storage/memory.ts";
 import { saveStatusOf } from "../../src/state/editor.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
@@ -20,9 +20,9 @@ afterEach(() => {
 const isIn = ({ nodes }: CanvasDoc, id: string, root: string): boolean => id === root || (nodes[id]?.parentId ? isIn({ nodes } as CanvasDoc, nodes[id].parentId, root) : false);
 
 /** What the operations make of a document. Nothing if they do not fit. */
-function attempt(doc: CanvasDoc, ops: readonly LayerPatchOp[]): CanvasDoc {
+function attempt(doc: CanvasDoc, ops: readonly (LayerPatchOp | LoosePatchOp)[]): CanvasDoc {
   try {
-    const after = applyLayerPatches(doc, ops).doc;
+    const after = applyLayerPatches(doc, ops, { references: true }).doc;
     // While a change of two artboards is on its way, an instance can differ from its component for a moment and does not follow it.
     // What is taken out of the component leaves the instance all the same, because the call works on the finished version.
     const masterOf = (id: string): string | undefined => after.nodes[id]?.instanceOf ?? (after.nodes[id]?.parentId ? masterOf(after.nodes[id].parentId) : undefined);
@@ -81,7 +81,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
   const names = ["one", "two", "three"];
   for (const name of names) pages.push(await openPage(cells, name, unreliable, busyDoc));
   rough = true;
-  const answers: { readonly id: string; readonly ops: readonly LayerPatchOp[]; readonly answer: Answer }[] = [];
+  const answers: { readonly id: string; readonly ops: readonly (LayerPatchOp | LoosePatchOp)[]; readonly answer: Answer }[] = [];
   /** Layers that someone has asked to delete, with everything that was in them on any page. */
   const deleted = new Set<string>();
   const inside = (id: string) => {
@@ -164,7 +164,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
     // Now and then a person moves the very layer that an agent in the same window is just moving.
     const rival = person ? flying.get(page) ?? "" : "";
     const places = layers[layers[rival]?.parentId ?? ""]?.children.length ?? 0;
-    const ops: LayerPatchOp[] = places > 1 && random(2) === 0 ? [{ op: "move", nodeId: rival, parentId: layers[rival]!.parentId!, index: random(places) }] : kinds[random(kinds.length)]!;
+    const plain: LayerPatchOp[] = places > 1 && random(2) === 0 ? [{ op: "move", nodeId: rival, parentId: layers[rival]!.parentId!, index: random(places) }] : kinds[random(kinds.length)]!;
     const seen = textsOf(page);
     const open = typing.get(page);
     if (person && open) {
@@ -174,23 +174,30 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
       const layer = ids.find((item) => canEditText(page.editor.state.doc, item) && random(3) === 0);
       if (layer) typing.set(page, typeInto(page, layer));
     } else if (person) {
-      const [first] = ops;
+      const [first] = plain;
       const taken = first?.op === "delete" ? inside(first.nodeId) : null;
       asPerson(page, () => {
         if (random(6) === 0) page.editor.undo();
-        else if (page.editor.edit(ops, "Person") && taken) for (const layer of taken) deleted.add(layer);
+        else if (page.editor.edit(plain, "Person") && taken) for (const layer of taken) deleted.add(layer);
       }, first?.op === "move" ? first.nodeId : undefined);
       const now = textsOf(page);
       settleWords(seen, (word) => now.has(word));
     } else {
+      // Only agents name layers by their words, several at once, or put new content in the place of a layer.
+      const nameOf = (layer: string) => layers[layer]?.name ?? "nobody";
+      const loose: LoosePatchOp[][] = [
+        [{ op: "update", find: { name: nameOf(pick()) }, styles: { color: `#${100 + i}` } }], [{ op: "update_style", nodeIds: [pick(), pick(), pick()], styles: { color: `#${100 + i}` } }],
+        [{ op: "insert", find: { name: nameOf(group) }, node: marked.node }], [{ op: "replace", nodeId: group, node: { html: `<div><p>agent ${id}</p><use-layer id="${layers[group]?.children[0] ?? "gone"}"/></div>` } }],
+      ];
+      const ops: readonly (LayerPatchOp | LoosePatchOp)[] = random(4) === 0 ? loose[random(loose.length)]! : plain;
       const [first] = ops;
-      const target = first?.op === "delete" ? first.nodeId : null;
+      const target = first?.op === "delete" || first?.op === "replace" ? first.nodeId! : null;
       const gone = target === null ? null : inside(target);
       // What the agent could see when it called, and what it has made of that.
       const before = page.editor.state.doc;
       const known = readBy(page.sync);
       const earlier = new Set(facts);
-      if (first?.op === "move") flying.set(page, first.nodeId);
+      if (first?.op === "move") flying.set(page, first.nodeId!);
       const [since, name] = [log.length, names[pages.indexOf(page)]!];
       calls.push(page.patch(ops).then((answer) => {
         answers.push({ id, ops, answer });
@@ -200,7 +207,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
         if (!done) return;
         const after = attempt(before, ops);
         // An agent that puts a layer somewhere on purpose ends the order that was stored there. An order that came later is not its to end.
-        const moved = new Set(ops.flatMap((op) => (op.op === "move" ? [op.nodeId] : [])));
+        const moved = new Set(ops.flatMap((op) => (op.op === "move" ? [op.nodeId!] : [])));
         const mine = log.slice(since).filter(({ by }) => by === name);
         /** A call that is not stored as a whole ends only what its own writes have taken away, or what they have stored differently. */
         const isTaken = (fact: Fact) => answer.ok || mine.some(({ was, value }) => {
@@ -235,8 +242,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
   const copies = [...cells.cells].flatMap(([key, { value }]) => (key.startsWith("conflict/") && value !== null ? [value] : []));
   const marked = new Set([...cells.cells].flatMap(([key, { value }]) => (/^(canvas\/frame|conflict)\//.test(key) && value !== null ? JSON.parse(value).nodes.map((node: LayerNode) => node.attrs.title) : [])));
   for (const { ops, answer } of answers) {
-    expect(["conflict", "not_saved", "unconfirmed", "partly_saved", "not_found", "invalid_target", undefined], JSON.stringify(answer)).toContain(answer.code);
-    const marks = ops.flatMap((op) => (op.op === "insert" && "attrs" in op.node ? [String(op.node.attrs!.title)] : []));
+    expect(["conflict", "not_saved", "unconfirmed", "partly_saved", "not_found", "invalid_target", "ambiguous", ...(ops[0]?.op === "replace" ? ["split_needed"] : []), undefined], JSON.stringify(answer)).toContain(answer.code);
+    const marks = ops.flatMap((op) => (op.op === "insert" && op.node && "attrs" in op.node ? [String(op.node.attrs!.title)] : []));
     for (const [n, mark] of marks.entries()) {
       expect(shown(mark), `${mark} is there twice: ${JSON.stringify(answer)}`).toBeLessThanOrEqual(1);
       if (answer.ok && !deleted.has(answer.value.created[n])) expect(shown(mark), `${mark} was applied`).toBe(1);

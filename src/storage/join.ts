@@ -2,7 +2,7 @@ import { followsMaster, reconcileComponents } from "../core/components.ts";
 import type { Replaced } from "../core/history.ts";
 import type { FrameRecord } from "../core/records.ts";
 import { settle } from "../core/patch.ts";
-import { nameOfText } from "../core/sanitizer.ts";
+import { nameFromText } from "../core/sanitizer.ts";
 import { ancestorsOf, rootIdOf, sameList, subtreeIds } from "../core/tree.ts";
 import type { CanvasDoc, LayerNode } from "../core/types.ts";
 import { changedFields, createAuthor, editCount, isAgents, isOnlyCarried, lostEdits, read, same, setLast } from "../core/versions.ts";
@@ -24,7 +24,7 @@ const PLACE = ["x", "y", "width", "height"] as const;
 const JOINS = /^(text$|styles\.|attrs\.)/;
 const isLinked = (node: LayerNode) => Boolean(node.instanceOf || node.sourceId);
 /** Whether nobody has named the layer, so that its name follows its text. Then a new name with a new text is no edit of its own. */
-export const isNamedByText = ({ name, text }: LayerNode): boolean => text !== undefined && name === nameOfText(text);
+export const isNamedByText = ({ name, text }: LayerNode): boolean => text !== undefined && name === nameFromText(text);
 
 /**
  * The edits in an artboard since `base`, or null if one of them is of another kind than text, styles, attributes and new layers.

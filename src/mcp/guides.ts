@@ -1,5 +1,6 @@
 export const GUIDE_TOPICS = [
   "canvas-instructions",
+  "short-edits",
   "tokens-and-themes",
   "components-and-overrides",
   "tailwind-and-export",
@@ -23,10 +24,12 @@ const GUIDES: Readonly<Record<GuideTopic, GuideDocument>> = {
 GOAT Canvas stores designs as sanitized HTML/CSS artboards organized into pages, layers, reusable components, and design tokens.
 
 ## Core Loop
-1. **Discover** document state with \`list_frames\`, \`list_tokens\`, \`read_selection\`, or \`find_layers\`.
-2. **Inspect** structure and geometry using \`read_layers\`, \`measure_layers\`, \`read_styles\`, and \`list_fonts\`.
-3. **Edit** via \`patch_layers\`, \`import_html\`, \`patch_tokens\`, or \`patch_pages\`.
-4. **Verify visually** with \`screenshot\` and export production code with \`read_code\`.
+1. **Look around** with \`read_layers\` and \`screenshot\`. Both take a page ID for everything on a page, an artboard ID or a layer ID. \`list_frames\` lists pages.
+2. **Edit** with \`patch_layers\`. It finds layers by name or text, so a known layer needs no read first. Read \`short-edits\` before you copy a screen, use a part again, or change the same thing in many places.
+3. **Check** the layer you changed: \`screenshot({ id, pad: 40 })\`. Look at the whole artboard once at the end: \`screenshot({ id, maxWidth: 720 })\`.
+4. **Export** with \`read_code\`. Its answers are large. Ask for the layer you need.
+
+Other tools: \`import_html\` (HTML+Tailwind), \`patch_tokens\`, \`patch_pages\`, \`measure_layers\`, \`read_styles\`, \`list_fonts\`.
 
 ## Concurrency & Safety
 - Pass the frame \`rev\` you read as \`expectedRev\` on \`patch_layers\`, \`import_html\`, \`create_component\`, \`instantiate_component\`, and \`patch_pages\` (when deleting pages). When an edit touches multiple artboards (including linked component instances), pass \`{ [artboardId]: rev }\`.
@@ -38,10 +41,51 @@ GOAT Canvas stores designs as sanitized HTML/CSS artboards organized into pages,
 
 ## More Guides
 Call \`read_guide\` with:
+- \`short-edits\` — Editing, copying and reusing layers in few characters
 - \`tokens-and-themes\` — Design tokens (4 kinds), \`$token\` bindings, and \`@theme\` CSS export
 - \`components-and-overrides\` — Reusable masters, linked instances, and local overrides
 - \`tailwind-and-export\` — Importing HTML+Tailwind markup and exporting React/HTML/CSS
 - \`layout-and-typography\` — Flexbox/grid sizing, bounds inspection, and font discovery`,
+  },
+  "short-edits": {
+    topic: "short-edits",
+    title: "Short Edits",
+    content: `# Short Edits
+
+All of this is one \`patch_layers\` call and one undo step. If one op is wrong, nothing is applied. Each artboard is saved on its own, and \`artboards\` in the answer names the outcome of each. Use IDs that you have. Names save a read when you know them.
+
+## Edit without reading
+\`{"op":"update","find":"Pay now","text":"Pay later","styles":{"color":"#0b6b45"}}\`
+- \`find\` is a whole name or text, or an object: \`{"name":"Title","in":"Checkout","tag":"h1"}\`. \`in\` takes the name or ID of an artboard or page, or the ID of a layer, and means what is inside it, not the artboard or layer itself.
+- Several matches are refused and listed with IDs. \`"all":true\` changes every match on one page. Instances follow their component and are left out.
+- \`nth\` counts matches inside one artboard or layer (\`in\`) and needs \`expectedRev\`. Names and \`nth\` mean the layers as they were before the call.
+- \`{"op":"update","find":"14 days","old":"14","text":"30"}\` exchanges a part of a text. Only then a part of it is enough to find it.
+- \`found\` in the answer says what was hit. After a timeout, read before you send a copy or a delete again.
+
+## Copy a screen and change it
+\`[{"op":"duplicate","nodeId":"<screen>","as":"b","name":"Checkout, error","styles":{"left":1520,"top":0}},
+ {"op":"update","nodeId":"@b/<ID of the original title>","text":"Payment failed"},
+ {"op":"delete","find":{"name":"Total","in":"@b"}}]\`
+\`as\` names what an op makes. \`@b\` is its ID, and \`@b/<ID>\` the copy of that layer.
+
+## Use a part again
+In the \`html\` of insert and replace, write a reference instead of the markup:
+\`<use-layer id="n4k2..."/>\` or \`<use-layer name="Rail" in="Checkout"/>\`
+With changes inside the copy, by name, text or the ID in the original:
+\`<use-layer name="Row 1" in="Inbox" rename="Row 2"><set name="Title">New order</set><set id="n7x1..." style="color:#0b6b45">09:41</set></use-layer>\`
+- It makes a copy. If the layer is a component, it makes a linked instance, and later changes of the component reach it.
+- To keep a set of icons and parts, put them by name on an artboard of their own, such as "Parts".
+
+## Change one drawing everywhere
+\`{"op":"replace","find":{"like":"<ID of one of them>"},"all":true,"node":{"html":"<svg ...>...</svg>"}}\`
+\`like\` finds the same drawing in any size or color. Outlines mark drawings without a name, such as \`svg@e8b8\`: the same mark is the same drawing. A replaced layer keeps its place, link and state, and its ID if the tag is the same.
+
+## Rewrite a part
+\`read_layers({ id, format: "brief" })\` gives short HTML in which drawings and components are references. Change it and send it back with replace. Leave \`canvas-id\` and the references where they are: they keep links, states and components with their layers. \`notes\` in the answer says what got lost. An artboard itself cannot be replaced, only the layers inside it.
+A box around a layer: \`{"op":"replace","nodeId":"<ID>","node":{"html":"<div style=\\"padding:16px\\"><use-layer id=\\"<the same ID>\\"/></div>"}}\`. Layers of the replaced part that the new HTML names move there with all they have.
+
+## Many artboards
+\`{"op":"arrange","parentId":"<page ID>","columns":4,"gap":80}\` puts all artboards of a page in rows. With \`nodeIds\` it takes some, in this order. \`patch_pages\` makes and renames pages.`,
   },
   "tokens-and-themes": {
     topic: "tokens-and-themes",
@@ -117,7 +161,8 @@ When editing a master component whose instances live on other artboards, propaga
 ## Inspecting Geometry & Computed Styles
 - \`measure_layers({ ids })\` inspects 1–100 nodes in one call, returning artboard-local \`bounds\`, \`canvasBounds\`, \`measured\` (\`true\` from live DOM \`getBoundingClientRect()\`, \`false\` from deterministic layout estimation), \`textContent\`, component/instance metadata, \`rev\`, and \`notFound[]\`.
 - \`read_styles({ ids, properties? })\` returns effective cascaded styles for 1–100 nodes with every \`$token\` expanded to its resolved CSS value plus \`notFound[]\`.
-- \`find_layers({ query?, tag?, styleFilters?, frameId?, limit? })\` filters layers by text, tag, or resolved CSS properties (with color normalization) and returns a \`byFrame\` breakdown alongside matched layers.
+- \`find_layers({ query?, tag?, like?, styleFilters?, frameId?, limit? })\` filters layers by text, tag, drawing, or resolved CSS properties (with color normalization) and returns a \`byFrame\` breakdown alongside matched layers.
+- Answers stay below 4,000 characters unless you ask for more. \`truncated\` and \`hint\` say what is missing and how to get it.
 
 ## Managing Pages with \`patch_pages\`
 - \`patch_pages({ ops, expectedRev?, label? })\` creates, renames, reorders, or deletes pages in one undo step. A page is removed after its artboards, each of which is saved on its own.

@@ -56,7 +56,7 @@ export async function openPage(cells: MemoryCells, name: string, change: (storag
   };
   sync.start();
   await finish(sync.flush());
-  const engine = createEngine(agentHost(editor, sync, async () => ({ dataUrl: "data:image/png;base64,AAAA", width: 2, height: 2 })));
+  const engine = createEngine(agentHost(editor, sync, { screenshot: async () => ({ dataUrl: "data:image/png;base64,AAAA", width: 2, height: 2 }), picture: async () => ({ dataUrl: "data:image/png;base64,AAAA", width: 2, height: 2, scale: 1 }) }));
   /** Operations name layers as the agent that made them would: by the IDs from the answer. */
   const named = (ops: readonly unknown[]): readonly unknown[] => {
     const all = [...new Set([...Object.keys(editor.state.doc.nodes), ...[...cells.cells].flatMap(([key, { value }]) => (key.startsWith("canvas/frame/") && value !== null ? JSON.parse(value).nodes.map(({ id: layer }: { id: string }) => layer) : []))])];

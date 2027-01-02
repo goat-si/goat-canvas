@@ -11,8 +11,11 @@ import { type AgentWrite, type Outcome, Unreadable } from "../storage/agentWrite
 import { Tangled } from "../storage/order.ts";
 import type { DocSync } from "../storage/sync.ts";
 
-/** Answers that can mean that someone else was faster: the layer is gone, cannot hold layers any more, the ID is taken, or there is one more page. */
-const OVERTAKEN = new Set(["not_found", "invalid_target", "id_in_use", "invalid_args"]);
+/**
+ * Answers that can mean that someone else was faster: the layer is gone, cannot hold layers any more, the ID is taken, there is one more
+ * page, a name fits two layers, or the part of the text that was to be replaced is not there any more.
+ */
+const OVERTAKEN = new Set(["not_found", "invalid_target", "id_in_use", "invalid_args", "ambiguous", "invalid_op"]);
 
 const REASONS: Readonly<Record<string, string>> = {
   value_too_large: "The artboard would be too large to save",
@@ -42,18 +45,18 @@ function revisions(now: CanvasDoc, before: CanvasDoc, after: CanvasDoc): Record<
  * The open app as the tools see it. A tool that changes something works on a draft of the newest stored document. The draft is stored
  * artboard by artboard, and the caller hears what has become of each.
  */
-export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["screenshot"]): McpHost {
+export function agentHost(editor: Editor, sync: DocSync, { screenshot, picture }: Pick<McpHost, "screenshot" | "picture">): McpHost {
   const outside = (): never => {
     throw new Error("Changes run inside exclusive()");
   };
   const live: McpHost = {
     live: true, getDoc: () => editor.state.doc, getPageId: () => editor.state.pageId, getSelection: () => editor.state.selection,
-    commit: outside, comment: outside, reply: outside, resolve: outside, screenshot,
+    commit: outside, comment: outside, reply: outside, resolve: outside, screenshot, picture,
   };
 
   /** `made` holds the IDs that the same call has given to new layers before, by operation. `pin` belongs to the call too. */
   const open = (doc: CanvasDoc, made: Map<string, string>, pin: NonNullable<McpHost["pin"]>): Draft => {
-    const counts = new Map<number, number>();
+    const counts = new Map<string, number>();
     const draft: Draft = {
       doc, label: "Agent edit", changed: [], uses: [],
       host: {
@@ -61,10 +64,10 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
         getDoc: () => draft.doc,
         pin,
         newId(prefix, index, of) {
-          const count = counts.get(index) ?? 0;
-          if (of === undefined) counts.set(index, count + 1);
-          // A layer in the document can have a number as its ID.
-          const name = `${index}/${prefix}/${of === undefined ? count : "of " + of}`;
+          const kind = `${index}/${prefix}/${of ?? ""}`;
+          const count = counts.get(kind) ?? 0;
+          counts.set(kind, count + 1);
+          const name = `${kind}/${count}`;
           const id = made.get(name) ?? createId(prefix);
           made.set(name, id);
           return id;

@@ -39,7 +39,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("two windows that op
     editor.sync = sync;
     editor.onDocChange = (source) => void (source !== "remote" && sync.noteChange());
     sync.start();
-    const engine = createEngine(agentHost(editor, sync, async () => ({ dataUrl: "", width: 1, height: 1 })));
+    const engine = createEngine(agentHost(editor, sync, { screenshot: async () => ({ dataUrl: "", width: 1, height: 1 }), picture: async () => ({ dataUrl: "data:image/png;base64,AAAA", width: 2, height: 2, scale: 1 }) }));
     // Also if the other window has stored only a part of the design by now, an agent must not hear that there is nothing in it.
     const { layers } = (await engine.call("find_layers", { query: find })) as { layers: { id: string }[] };
     const id = layers[0]?.id ?? "";

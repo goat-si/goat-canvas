@@ -274,7 +274,7 @@ page list after them. For some changes there is no such order. They are refused 
 | New artboards that link to each other | Insert the artboards, then set the links |
 | Deleting artboards that link to each other | One artboard with each call |
 | New components with instances of each other | Create the components, then insert the instances |
-| A component that gains and loses layers, with an instance in another artboard | Add the layers, then take the others out |
+| A component that gains and loses layers, also by `replace`, with an instance in another artboard | Add the layers, then take the others out |
 
 Everything within one artboard works in one call, and so do several new artboards that do not need each other.
 
@@ -303,8 +303,12 @@ it on purpose at the same moment.
 
 **IDs.** Two agents can choose the same ID at the same moment, each for a layer in another artboard. The document would take them
 for one layer. So an ID that an agent chooses gets a random ending, and the chosen part stays readable in front. `ids` in the answer
-leads from the chosen IDs to the real ones. Later operations of the same call can use the chosen ID. IDs of layers that exist do not
+leads from the chosen IDs to the real ones. Later operations of the same call can use the chosen ID, also in `find`, `nodeIds` and
+`<use-layer>`: `patch.ts` turns it into the real one wherever an operation names a layer. IDs of layers that exist do not
 change, and the stdio server keeps every chosen ID, because nobody else writes to its file.
+
+**Names.** A call that runs again on a newer document looks its names up again. If `find` leads to another layer by then, the answer is
+`conflict`, because nobody has meant that one. With `all` it means whatever fits by then, and `found` in the answer names it.
 
 An older version of Canvas in another window writes with revisions as well, so neither overwrites the other. But its own agent
 still hears "applied" before anything is stored. Open windows have to be loaded again after an update.
@@ -313,6 +317,37 @@ still hears "applied" before anything is stored. Open windows have to be loaded 
 lost writes, and now and then a window vanishes. After each round the storage is compared with the answers, artboard by artboard
 (`RECORD_SEEDS`). `tests/mcp/lists.random.test.ts` does the same for design tokens, pages and large images (`LIST_SEEDS`). `tests/mcp/agents.random.test.ts` lets three agents and two people work on a storage with late, lost and refused
 answers (`AGENT_SEEDS`).
+
+## What the tools cost an agent
+
+Everything a tool takes and answers stays in the conversation of the agent. So the cheap way has to be the one that an agent
+takes without knowing better.
+
+- **Answers have a budget.** A read that names no size stays below 4,000 characters or 7,000 UTF-8 bytes (`src/mcp/budget.ts`). Exports of code, and of tokens as CSS, are whole. A list that is not whole never stands under its usual name: `frames` and `selection` become `lines`, and `pages` becomes `pageLines`, with `truncated` and a `hint`.
+  If the whole answer fits, it is the whole answer. If not, a shorter form comes with `truncated`, `hint` and, for lists,
+  `nextCursor`. Calls that name a size (`format`, `depth`, `limit`, `fields`, `maxChars`, `full`) get what they ask for. A list
+  that is not whole does not stand under the name of the whole one, so that a script fails instead of missing some.
+- **Depth is folded, the end is never cut off.** `src/core/outline.ts` opens whole levels while they fit. A closed layer says how
+  many are inside, so nothing is missing without a word.
+- **Names are resolved inside the batch.** `src/core/patch.ts` turns `find`, `as`, `update`, `replace` and `arrange` into plain
+  operations while the batch runs, and sends each through the same loop. So one wrong operation still refuses the whole batch, edits inside instances become
+  overrides, and a batch that runs again on a newer document looks its layers up again.
+- **A name never picks by chance.** It means the layers as they were before the batch. Several matches are an error, also if one
+  of them is new or already gone. A part of a name does not count. `all` stays on one page unless the page is named, and `nth`
+  needs `expectedRev`, because somebody can put a row on top of a list.
+- **`<use-layer>` never reaches storage.** It becomes ordinary layers or an instance before the batch is settled. Documents hold
+  nothing that an older version does not know. Only `patch_layers` resolves it. In `import_html`, and in code that a person pastes,
+  it is an unknown element like any other, so that HTML from elsewhere cannot copy layers out of a document. One batch copies at
+  most 20,000 layers this way.
+- **`replace` continues what was there.** A layer inside keeps its ID if it reads the same, or if tag, name and place stay. Layers with a link,
+  a state or a comment are never matched by guessing: `brief` writes their ID down. What is lost anyway is named in `notes`. A
+  component never disappears by the way: the call is refused.
+- **Parts are components.** A part is found by the name of a master. There is no second list of names to keep in step.
+- **Pictures have a key** (`src/core/picture.ts`) made from the exported markup, not from `rev`: a new name raises `rev` and looks
+  the same, and a changed token looks different and does not raise it. The app and the file server draw from one plan.
+
+`goat-app.json` repeats the tool definitions. `node scripts/sync-manifest.ts` writes them. Any change of a definition makes GOAT ask
+the owner to allow agents again, so changes are best collected in one release.
 
 ## Bundle
 
