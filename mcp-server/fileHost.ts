@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { CANVAS_FILE_FORMAT, exportCanvasFile, parseCanvasFile } from "../src/core/codegen.ts";
 import { addComment, replyToComment, resolveComment } from "../src/core/comments.ts";
 import { diffDocs } from "../src/core/history.ts";
 import { createDoc } from "../src/core/pages.ts";
@@ -9,7 +11,7 @@ import type { CanvasDoc } from "../src/core/types.ts";
 import type { McpHost } from "../src/mcp/engine.ts";
 import { chromePicture, chromeScreenshot } from "./chromeShot.ts";
 
-/** A canvas document in one JSON file, made of the same records the app stores. */
+/** How files were written up to 0.2.0: the same records that the app stores, each as a text. Such a file keeps its form. */
 interface FileFormat {
   readonly v: 1;
   readonly index: string;
@@ -25,9 +27,19 @@ export function encodeDoc(doc: CanvasDoc): string {
   return `${JSON.stringify(file, null, 1)}\n`;
 }
 
-/** Reads a document file. Every layer passes the sanitizer again. Throws if any part is damaged, so that nothing is overwritten. */
+/** Whether a text is a `.goatcanvas.json` file, as the app exports and imports it. New files are. */
+const isCanvasFile = (file: unknown): boolean => (file as { format?: unknown } | null)?.format === CANVAS_FILE_FORMAT;
+
+/** Reads a document file of either form. Every layer passes the sanitizer again. Throws if any part is damaged, so that nothing is overwritten. */
 export function decodeDoc(text: string): CanvasDoc {
   const file = JSON.parse(text) as FileFormat;
+  if (isCanvasFile(file)) {
+    const { doc, errors, dropped } = parseCanvasFile(text);
+    if (!doc) throw new Error(errors[0] ?? "not a GOAT Canvas document");
+    const isWhole = Object.keys(doc.frames).length === file.frames.length && Object.keys(doc.comments).length === (file.comments ?? []).length && !dropped.some((line) => / without a valid place$/.test(line));
+    if (!isWhole) throw new Error(`a part of the document is damaged: ${dropped[0] ?? "unknown"}`);
+    return doc;
+  }
   const index = file?.v === 1 ? parseIndex(file.index) : null;
   if (!index || !Array.isArray(file.frames) || !Array.isArray(file.comments)) throw new Error("not a GOAT Canvas document");
   let doc: CanvasDoc = { ...createDoc(index.name), pages: index.pages, tokens: index.tokens };
@@ -101,22 +113,41 @@ export async function withLock<T>(path: string, work: (held: () => Promise<void>
   }
 }
 
+/** Writes a file so that it is on the disk, and not only on its way there, when this answers. */
+async function writeDurably(path: string, text: string): Promise<void> {
+  const file = await open(path, "w");
+  try {
+    await file.writeFile(text);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+}
+/** Makes a new name in a folder survive a power cut. Some systems cannot do this for folders, and need not. */
+async function syncFolder(path: string): Promise<void> {
+  const folder = await open(path, "r").catch(() => null);
+  await folder?.sync().catch(() => {});
+  await folder?.close();
+}
+
 const isMissing = (error: unknown) => isCode(error, "ENOENT");
 
 /** Opens the document at `path`, or makes one there. Without a path the document lives as long as the process. */
 export async function openFileHost(path: string | null, demo: boolean): Promise<McpHost> {
   let doc = demo ? createDemoDoc() : createDoc();
   let known = "";
+  let isOldForm = false;
   let held = async () => {};
   const save = async (next: CanvasDoc) => {
     if (path) {
       // Written beside the old file and swapped, so that a crash leaves one whole version.
       const draft = `${path}.${randomUUID().slice(0, 8)}.tmp`;
-      const text = encodeDoc(next);
-      await writeFile(draft, text);
+      const text = isOldForm ? encodeDoc(next) : exportCanvasFile(next);
       try {
+        await writeDurably(draft, text);
         await held();
         await rename(draft, path);
+        await syncFolder(dirname(path));
       } finally {
         await rm(draft, { force: true });
       }
@@ -127,7 +158,10 @@ export async function openFileHost(path: string | null, demo: boolean): Promise<
   const refresh = async (file: string) => {
     try {
       const text = await readFile(file, "utf8");
-      if (text !== known) doc = decodeDoc(text);
+      if (text !== known) {
+        doc = decodeDoc(text);
+        isOldForm = !isCanvasFile(JSON.parse(text));
+      }
       known = text;
     } catch (error) {
       if (isMissing(error)) return false;

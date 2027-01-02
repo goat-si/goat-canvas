@@ -7,7 +7,8 @@ import { serve } from "./stdio.ts";
 
 const HELP = `goat-canvas-mcp: the GOAT Canvas tools over stdio, on a document file
 
-  --doc <file>   Document to open. It is created if it does not exist. Without it, nothing is stored
+  --doc <file>   Document to open, such as design.goatcanvas.json from Export in the app. It is created if it does not exist.
+                 Without it, nothing is stored
   --demo         Start a new document with the demo artboards
   --help         Show this text
 
