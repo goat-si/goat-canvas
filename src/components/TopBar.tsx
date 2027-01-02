@@ -3,12 +3,14 @@ import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { type Locale, setStudioLocale, useLocale, useT } from "../app/locale.ts";
 import { type Theme, writePreference } from "../app/preferences.ts";
 import type { WheelMode } from "../renderer/camera.ts";
-import { saveStatusOf } from "../state/editor.ts";
+import { type PanelSide, saveStatusOf } from "../state/editor.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { chooseTheme } from "./commands.ts";
-import { IconButton } from "./controls.tsx";
+import { IconButton, type TipSide } from "./controls.tsx";
 import { Icon } from "./icons.tsx";
 import { mod, shiftMod } from "./keys.ts";
+import { chooseToolRail, useRailFits } from "./railLayout.ts";
+import { useMedia } from "./useMedia.ts";
 
 const WHEEL: readonly (readonly [WheelMode, string])[] = [
   ["auto", "Detect mouse or trackpad"],
@@ -25,20 +27,7 @@ const LOCALES: readonly (readonly [Locale, string])[] = [
   ["ko", "한국어"],
 ];
 
-function useNarrowTitle(): boolean {
-  const [narrow, setNarrow] = useState(() => typeof matchMedia === "function" && matchMedia("(width < 392px)").matches);
-  useEffect(() => {
-    if (typeof matchMedia !== "function") return;
-    const query = matchMedia("(width < 392px)");
-    const update = () => setNarrow(query.matches);
-    update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
-  return narrow;
-}
-
-function SaveStatus() {
+export function SaveStatus() {
   const t = useT();
   const status = useEditor(saveStatusOf);
   const storage = useEditor((state) => state.storage);
@@ -69,7 +58,7 @@ function SaveStatus() {
 }
 
 /** Inline editable document name. Uncontrolled during editing so IME composition is never interrupted. */
-function DocName() {
+export function DocName() {
   const { editor } = useApp();
   const t = useT();
   const name = useEditor((state) => state.doc.name);
@@ -207,7 +196,8 @@ function MenuDocName({ onCommitDone }: { readonly onCommitDone?: () => void }) {
   );
 }
 
-function ZoomControl() {
+/** In the rail only the number and its menu, which opens to the side. */
+export function ZoomControl({ rail = false }: { rail?: boolean }) {
   const { view } = useApp();
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -252,9 +242,9 @@ function ZoomControl() {
   };
   return (
     <div className="zoom" ref={root}>
-      <IconButton icon="minus" label={t("Zoom out")} keys={mod("−")} tip="down" className="wide-only" onClick={() => view.zoomBy(0.8)} />
+      {!rail && <IconButton icon="minus" label={t("Zoom out")} keys={mod("−")} tip="down" className="wide-only" onClick={() => view.zoomBy(0.8)} />}
       <button ref={trigger} type="button" className="zoom-value" aria-haspopup="menu" aria-expanded={open} aria-label={t("Zoom options")} onClick={() => setOpen(!open)}><span ref={label} data-testid="zoom" /></button>
-      <IconButton icon="plus" label={t("Zoom in")} keys={mod("+")} tip="down" className="wide-only" onClick={() => view.zoomBy(1.25)} />
+      {!rail && <IconButton icon="plus" label={t("Zoom in")} keys={mod("+")} tip="down" className="wide-only" onClick={() => view.zoomBy(1.25)} />}
       {open && (
         <div className="menu" role="menu" aria-label={t("Zoom")} onKeyDown={onMenuKey}>
           <button type="button" role="menuitem" onClick={run(() => view.fitPage(true))}>{t("Fit all artboards")}<kbd>⇧1</kbd></button>
@@ -266,14 +256,17 @@ function ZoomControl() {
   );
 }
 
-function CanvasMenu() {
+export function CanvasMenu({ rail = false }: { rail?: boolean }) {
   const { editor, view } = useApp();
   const locale = useLocale();
   const t = useT();
   const dotGrid = useEditor((state) => state.dotGrid);
   const wheelMode = useEditor((state) => state.wheelMode);
   const theme = useEditor((state) => state.theme);
-  const narrowTitle = useNarrowTitle();
+  const railFits = useRailFits();
+  const narrow = useMedia("(width < 392px)");
+  // Where the name is not on screen, the menu holds it.
+  const withName = useEditor((state) => !state.leftOpen) && rail || narrow;
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -327,7 +320,7 @@ function CanvasMenu() {
         ref={trigger}
         icon="more"
         label={t("More")}
-        tip="down"
+        tip={rail ? "right" : "down"}
         aria-haspopup="menu"
         aria-expanded={open}
         data-testid="canvas-menu"
@@ -335,7 +328,7 @@ function CanvasMenu() {
       />
       {open && (
         <div className="menu" role="menu" aria-label={t("Canvas options")} onKeyDown={onMenuKey}>
-          {narrowTitle && (
+          {withName && (
             <>
               <MenuDocName onCommitDone={close} />
               <hr />
@@ -347,6 +340,11 @@ function CanvasMenu() {
           <button type="button" role="menuitemcheckbox" aria-checked={dotGrid} onClick={run(() => editor.set({ dotGrid: !dotGrid }))}>
             {t("Dot grid")}{dotGrid && <Icon name="check" />}<kbd>{mod("'")}</kbd>
           </button>
+          {railFits && (
+            <button type="button" role="menuitemcheckbox" aria-checked={rail} data-testid="menu-tool-rail" onClick={run(() => chooseToolRail(!rail))}>
+              {t("Vertical tool rail")}{rail && <Icon name="check" />}
+            </button>
+          )}
           <button type="button" role="menuitem" data-testid="menu-shortcuts" onClick={run(() => editor.set({ modal: "shortcuts" }))}>
             {t("Keyboard shortcuts")}<kbd>?</kbd>
           </button>
@@ -380,17 +378,32 @@ function CanvasMenu() {
   );
 }
 
-export function TopBar() {
+export function PanelToggle({ side, tip }: { side: PanelSide; tip: TipSide }) {
   const { editor } = useApp();
-  const t = useT();
-  const leftOpen = useEditor((state) => state.leftOpen);
-  const rightOpen = useEditor((state) => state.rightOpen);
+  const open = useEditor((state) => (side === "left" ? state.leftOpen : state.rightOpen));
+  const label = side === "left" ? (open ? "Hide layers" : "Show layers") : open ? "Hide properties" : "Show properties";
+  return <IconButton icon={side === "left" ? "layers" : "sliders"} label={label} aria-pressed={open} tip={tip} onClick={() => editor.togglePanel(side)} />;
+}
+
+export function HistoryButtons({ tip }: { tip: TipSide }) {
+  const { editor } = useApp();
   const canUndo = useEditor((state) => state.history.past.length > 0);
   const canRedo = useEditor((state) => state.history.future.length > 0);
   return (
+    <>
+      <IconButton icon="undo" label="Undo" keys={mod("Z")} tip={tip} disabled={!canUndo} onClick={() => editor.undo()} />
+      <IconButton icon="redo" label="Redo" keys={shiftMod("Z")} tip={tip} disabled={!canRedo} onClick={() => editor.redo()} />
+    </>
+  );
+}
+
+export function TopBar() {
+  const { editor } = useApp();
+  const t = useT();
+  return (
     <header className="top-bar">
       <div className="top-start">
-        <IconButton icon="layers" label={t(leftOpen ? "Hide layers" : "Show layers")} aria-pressed={leftOpen} tip="down" onClick={() => editor.togglePanel("left")} />
+        <PanelToggle side="left" tip="down" />
         <DocName />
         <SaveStatus />
       </div>
@@ -401,11 +414,10 @@ export function TopBar() {
         <button type="button" className="button present-button wide-only" aria-label={t("Present")} aria-haspopup="dialog" title={`${t("Present")} (${mod("↵")})`} onClick={() => editor.set({ modal: "present" })}>
           <Icon name="play" /><span>{t("Present")}</span>
         </button>
-        <IconButton icon="undo" label={t("Undo")} keys={mod("Z")} tip="down" disabled={!canUndo} onClick={() => editor.undo()} />
-        <IconButton icon="redo" label={t("Redo")} keys={shiftMod("Z")} tip="down" disabled={!canRedo} onClick={() => editor.redo()} />
+        <HistoryButtons tip="down" />
         <ZoomControl />
         <CanvasMenu />
-        <IconButton icon="sliders" label={t(rightOpen ? "Hide properties" : "Show properties")} aria-pressed={rightOpen} tip="down" onClick={() => editor.togglePanel("right")} />
+        <PanelToggle side="right" tip="down" />
       </div>
     </header>
   );

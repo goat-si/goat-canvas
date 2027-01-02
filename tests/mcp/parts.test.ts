@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { openFileHost } from "../../mcp-server/fileHost.ts";
 import { parseCanvasFile } from "../../src/core/codegen.ts";
+import { canMove } from "../../src/core/geometry.ts";
 import type { PictureRequest } from "../../src/core/picture.ts";
 import { createEngine, type McpHost } from "../../src/mcp/engine.ts";
 
@@ -46,6 +47,7 @@ describe("components", () => {
     expect(node(word).overrides).toEqual(["linkToArtboardId", "transition"]);
     await call("reset_instance_overrides", { nodeId: copy, fields: ["linkToArtboardId"] });
     expect(node(word).overrides).toBeUndefined();
+    expect(await call("reset_instance_overrides", { nodeId: copy })).toMatchObject({ changed: [], notes: [`"Chip" (${copy}) has no change of its own`] });
   });
 });
 
@@ -69,6 +71,15 @@ describe("arrange_layers", () => {
     await call("arrange_layers", { nodeIds: [a, b, c], mode: "distribute-h" });
     expect([a, b, c].map((id) => host.getDoc().nodes[id]!.styles.left)).toEqual(["10px", "155px", "300px"]);
     expect(await fail("arrange_layers", { nodeIds: [a, text], mode: "align-left" })).toMatchObject({ code: "invalid_target", details: { nodeIds: [text] } });
+  });
+
+  it("says so if a layer stands where a transform puts it, instead of passing over it", async () => {
+    const { host, call } = await demo();
+    const { created: [stage] } = await call("patch_layers", { ops: [{ op: "insert", parentId: "page-1", node: { html: '<div style="width:400px;height:300px"><i style="position:absolute;top:50px;transform:translateX(40px)">x</i><i style="position:absolute;left:10px;top:0px;width:20px;height:20px">y</i></div>' } }] });
+    const doc = host.getDoc();
+    const [moved, plain] = doc.nodes[stage]!.children as [string, string];
+    const measured = { [moved]: { x: 50, y: 50, width: 20, height: 20 }, [plain]: { x: 10, y: 0, width: 20, height: 20 } };
+    expect([moved, plain].flatMap((id) => (["x", "y"] as const).map((axis) => canMove(doc, id, axis, { measured })))).toEqual([false, true, true, true]);
   });
 
   it("does not move layers by a guess where nothing is drawn", async () => {

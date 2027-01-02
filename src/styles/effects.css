@@ -1,8 +1,7 @@
 .gradient-track {
   padding: 5px 12px 14px;
   border-radius: var(--radius);
-  background: var(--well);
-  box-shadow: var(--shadow-well), inset 0 0 0 0.5px var(--line);
+  background: var(--field);
 }
 .gradient-track .gradient-bar { position: relative; height: 18px; border-radius: 4px; }
 .gradient-handle {
@@ -37,7 +36,6 @@
 .inspector .effect .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .inspector .effect .grid-4 .field-short { left: 6px; }
 .inspector .effect .grid-4 input { padding-inline: 17px 5px; }
-.inspector .effect { border-bottom-width: 0.5px; }
 @media (pointer: coarse) {
   .gradient-track { padding: 6px 22px 22px; }
   .gradient-track .gradient-bar { height: 22px; }

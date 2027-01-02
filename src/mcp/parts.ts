@@ -1,7 +1,7 @@
 import { type ArrangeMode, dominantAxis, tidyShifts } from "../core/arrange.ts";
 import { exportCanvasFile } from "../core/codegen.ts";
 import { pathOf } from "../core/find.ts";
-import { type AlignMode, alignLayerPatches, areaAround, hasOwnPlace, isUpright, layerRect, moveLayerPatches, type Rect } from "../core/geometry.ts";
+import { type AlignMode, alignLayerPatches, areaAround, canMove, hasOwnPlace, isUpright, layerRect, moveLayerPatches, type Rect } from "../core/geometry.ts";
 import { exportPrototypeHtml } from "../core/prototypeExport.ts";
 import { rootIdOf, subtreeIds, topMost } from "../core/tree.ts";
 import type { CanvasDoc, LayerPatchOp } from "../core/types.ts";
@@ -47,9 +47,10 @@ export function arrangeOps(doc: CanvasDoc, ids: readonly string[], mode: Arrange
     if (layout.measured) for (const [id, rect] of layout.rects) if (id !== frameId) measured[id] = { ...rect, x: rect.x + frame.x, y: rect.y + frame.y };
   }
   const rects = new Map(chosen.map((id) => [id, isUpright(doc, id) ? layerRect(doc, id, { measured }) : null]));
-  const lost = chosen.filter((id) => !rects.get(id) || (chosen.length === 1 && !doc.frames[id] && mode !== "tidy" && !areaAround(doc, id, { measured })));
+  const axes = mode === "tidy" ? (["x", "y"] as const) : /left|center|right|-h$/.test(mode) ? (["x"] as const) : (["y"] as const);
+  const lost = chosen.filter((id) => !rects.get(id) || !axes.every((axis) => canMove(doc, id, axis, { measured })) || (chosen.length === 1 && !doc.frames[id] && mode !== "tidy" && !areaAround(doc, id, { measured })));
   if (lost.length > 0) {
-    throw new ToolError("invalid_target", "The place of some layers is not known: they are hidden, stand in a turned or scaled box, or have no left, top, width and height in px while nothing is drawn. Nothing was applied", { nodeIds: lost.slice(0, 20) });
+    throw new ToolError("invalid_target", "The place of some layers is not known. They are hidden, or a transform puts them or the box around them in their place, or nothing is drawn here and they or the boxes around them have no place and size in px. Nothing was applied", { nodeIds: lost.slice(0, 20) });
   }
   if (mode !== "tidy") return alignLayerPatches(doc, chosen, MODES[mode]!, { measured });
   const items = chosen.map((id) => ({ id, rect: rects.get(id)! }));

@@ -726,6 +726,7 @@ function resetOverrides(context: Context, op: LoosePatchOp, nodeId: string): voi
   const ids = node.instanceOf ? subtreeIds(nodes, node.id) : [node.id];
   const own = ids.flatMap((id) => nodes[id]!.overrides ?? []);
   if (op.fields && !own.some(isMeant)) fail(context, "invalid_op", `"${node.name}" has no change of its own in ${op.fields.slice(0, 5).join(", ")}`, { changed: [...new Set(own)].slice(0, 20) });
+  if (own.length === 0) context.notes.push(`"${node.name}" (${node.id}) has no change of its own`);
   for (const id of ids) {
     const layer = nodes[id]!;
     if (layer.overrides?.some(isMeant)) nodes[id] = withOverrides(layer, layer.overrides.filter((field) => !isMeant(field)));

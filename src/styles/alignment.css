@@ -3,8 +3,7 @@
 .alignment-fields .field-label { flex-basis: 40px; font-size: 12px; }
 .alignment-picker {
   display: grid; grid-template-columns: repeat(3, 32px); padding: 2px;
-  border-radius: var(--radius); background: var(--well);
-  box-shadow: var(--shadow-well), 0 0 0 var(--hairline-width) var(--line);
+  border-radius: var(--radius); background: var(--field);
 }
 .alignment-picker button {
   display: grid; place-items: center; height: 32px; padding: 0; border: 0; border-radius: 6px;
@@ -12,7 +11,7 @@
 }
 .alignment-picker button::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
 .alignment-picker button:enabled:hover { color: var(--ink); background: var(--hover); }
-.alignment-picker button[aria-checked="true"] { color: var(--solid); background: var(--raised); box-shadow: var(--shadow-key), 0 0 0 var(--hairline-width) var(--line-strong); }
+.alignment-picker button[aria-checked="true"] { color: var(--solid); background: var(--raised); box-shadow: var(--shadow-key); }
 .alignment-picker button[aria-checked="true"]::before { width: 10px; height: 10px; border-radius: 3px; }
 .alignment-picker button:focus-visible { outline-offset: -2px; }
 .alignment-picker button:disabled { opacity: 0.55; }
