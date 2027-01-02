@@ -34,6 +34,8 @@ export interface Picture {
 /** Larger pictures are made smaller on the way to a model, which blurs them. */
 export const LONGEST_SIDE = 2000;
 const SHEET_WIDTH = 1440;
+/** About what one screen of 1440 x 900 costs a model. A sheet is for an overview, so it must not cost more than that by itself. */
+const SHEET_PIXELS = 1_300_000;
 const GAP = 16;
 export const LABEL = 20;
 export const SHEET_BACKGROUND = "#e5e7eb";
@@ -61,7 +63,10 @@ export interface Plan {
 
 const whole = (value: number) => Math.max(1, Math.round(value));
 
-/** One box fills the picture. Several stand in rows on a sheet that is about as wide as it is high, all at one scale. */
+/**
+ * One box fills the picture. Several stand in rows on a sheet, all at one scale. Without `maxWidth` the sheet has at most
+ * `SHEET_PIXELS`.
+ */
 export function planPicture(boxes: readonly Box[], { scale, maxWidth }: Pick<PictureRequest, "scale" | "maxWidth">): Plan {
   if (boxes.length === 1) {
     const { width, height } = boxes[0]!;
@@ -71,11 +76,11 @@ export function planPicture(boxes: readonly Box[], { scale, maxWidth }: Pick<Pic
   }
   const limit = Math.min(maxWidth ?? SHEET_WIDTH, LONGEST_SIDE);
   const widest = Math.max(...boxes.map((box) => box.width));
-  const layouts = boxes.map((_, i) => i + 1).map((columns): Plan => {
+  const layout = (columns: number, most: number): Plan => {
     const room = (limit - GAP * (columns + 1)) / columns;
     const rows = Array.from({ length: Math.ceil(boxes.length / columns) }, (_, i) => boxes.slice(i * columns, (i + 1) * columns));
     const tall = rows.reduce((sum, row) => sum + Math.max(...row.map((box) => box.height)), 0);
-    const fitted = Math.max(0.01, Math.min(scale, room / widest, (LONGEST_SIDE - rows.length * (GAP + LABEL + 1) - GAP) / tall));
+    const fitted = Math.max(0.01, Math.min(most, room / widest, (LONGEST_SIDE - rows.length * (GAP + LABEL + 1) - GAP) / tall));
     let y = GAP;
     const tiles = rows.flatMap((row) => {
       const at = y + LABEL;
@@ -83,6 +88,12 @@ export function planPicture(boxes: readonly Box[], { scale, maxWidth }: Pick<Pic
       return row.map((box, i) => ({ x: GAP + i * (whole(widest * fitted) + GAP), y: at, width: whole(box.width * fitted), height: whole(box.height * fitted) }));
     });
     return { width: GAP + columns * (whole(widest * fitted) + GAP), height: y, scale: fitted, tiles };
+  };
+  const layouts = boxes.map((_, i) => {
+    let plan = layout(i + 1, scale);
+    // Labels and gaps do not shrink, so the right scale is found in a few steps.
+    for (let step = 0; maxWidth === undefined && step < 8 && plan.width * plan.height > SHEET_PIXELS && plan.scale > 0.02; step += 1) plan = layout(i + 1, plan.scale * Math.sqrt(SHEET_PIXELS / (plan.width * plan.height)) * 0.995);
+    return plan;
   });
   // The largest pictures win. Among equals the sheet with the fewest pixels does, because pixels are what it costs.
   return layouts.reduce((best, plan) => (plan.scale > best.scale * 1.001 || (plan.scale > best.scale * 0.999 && plan.width * plan.height < best.width * best.height) ? plan : best));
