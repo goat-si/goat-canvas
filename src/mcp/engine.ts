@@ -20,7 +20,7 @@ import type { LoosePatchOp } from "../core/types.ts";
 import { measureFrameLayout } from "../renderer/snapshot.ts";
 import { asManyAsFit, DEFAULT_CHARS, firstThatFits, sizeOf } from "./budget.ts";
 import { getGuide, GUIDE_TOPICS } from "./guides.ts";
-import { foundLayers, listFrames, readBrief, readOutline } from "./reading.ts";
+import { foundLayers, listFrames, listPages, readBrief, readOutline, readSelection } from "./reading.ts";
 import { NAMESPACE, type Schema, TOOLS } from "./schemas.ts";
 
 export type ScreenshotScale = 1 | 2 | 3;
@@ -41,7 +41,7 @@ export interface McpHost {
   resolve(id: string, resolved: boolean): void | Promise<void>;
   screenshot(id: string, scale: 1 | 2): Promise<{ dataUrl: string; width: number; height: number }>;
   /** Runs one call on the newest document. A host whose document others can change too needs it. */
-  exclusive?<T>(writes: boolean, work: () => Promise<T>): Promise<T>;
+  exclusive?<T>(writes: boolean, work: (on?: McpHost) => Promise<T>): Promise<T>;
 }
 
 export class ToolError extends Error {
@@ -302,10 +302,6 @@ function describeFrame(doc: CanvasDoc, id: string) {
   return { id, name: node.name, pageId, x, y, width, height, rev, layers: subtreeIds(doc.nodes, id).length - 1, hidden: Boolean(node.hidden), locked: Boolean(node.locked) };
 }
 
-function describePages(doc: CanvasDoc, openPageId: string) {
-  return doc.pages.map(({ id, name, frameIds }) => ({ id, name, frames: frameIds.length, open: id === openPageId }));
-}
-
 function tree(doc: CanvasDoc, id: string, depth: number): Record<string, unknown> {
   const node = doc.nodes[id]!;
   return {
@@ -398,7 +394,7 @@ function receipts(before: CanvasDoc, ops: readonly LoosePatchOp[], { doc, found 
     ...(found.length > 0 ? { found: found.slice(0, MANY).map(({ op, ids, similar }) => shown(op, ids, similar)), ...(found.length > MANY ? { foundTotal: found.length } : {}) } : {}),
     // One copy is a plain map. Several can have the same originals.
     ...(wanted.length === 1 ? { copiedIds: wanted[0]!.ids } : wanted.length > 1 ? { copiedIds: wanted } : {}),
-    ...(notes.length > 0 ? { notes: notes.slice(0, MANY) } : {}),
+    ...(notes.length > 0 ? { notes: notes.slice(0, MANY), ...(notes.length > MANY ? { notesTotal: notes.length } : {}) } : {}),
   };
 }
 
@@ -529,7 +525,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
         allowed: ["all", ...doc.pages.map((page) => page.id)],
       });
     }
-    const head = { ...freshnessMeta(doc, pageId === "all" ? host.getPageId() : pageId), pages: describePages(doc, host.getPageId()) };
+    const head = { ...freshnessMeta(doc, pageId === "all" ? host.getPageId() : pageId), ...listPages(doc, host.getPageId(), full === true) };
     return listFrames(doc, head, pages.flatMap((page) => page.frameIds), pages.length > 1, (id) => describeFrame(doc, id), cursor, full === true);
   },
   read_layers(host, { id, format, depth, styles, drawings, cursor, maxChars }) {
@@ -598,12 +594,14 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     return foundLayers(doc, found, needle, limit);
   },
   patch_layers(host, { ops, expectedRev, label }) {
+    const made = new Set<unknown>();
     (ops as readonly LoosePatchOp[]).forEach((op, opIndex) => {
       // Somebody can put a row on top of a list. Counting is only safe in a list that is as the caller has read it.
       const { nth, in: where } = typeof op.find === "object" && op.find ? op.find : {};
-      if (nth !== undefined && (expectedRev === undefined || expectedRev === null) && !where?.startsWith("@")) {
+      if (nth !== undefined && (expectedRev === undefined || expectedRev === null) && !(where?.startsWith("@") && made.has(where.slice(1).split("/", 1)[0]))) {
         throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}]: find.nth needs expectedRev, so that it counts the layers you have read`, { path: "patch_layers.expectedRev", opIndex });
       }
+      made.add(op.as);
     });
     return patch(host, ops, expectedRev, label ? String(label).slice(0, 120) : "Agent edit", true);
   },
@@ -627,17 +625,9 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
   instantiate_component(host, { nodeId, parentId, index, expectedRev }) {
     return patch(host, [{ op: "instantiate_component", nodeId, parentId, index }], expectedRev, "Create instance");
   },
-  read_selection(host) {
+  read_selection(host, { full }) {
     const doc = host.getDoc();
-    return {
-      ...freshnessMeta(doc, host.getPageId()),
-      live: host.live,
-      selection: host.getSelection().filter((id) => doc.nodes[id]).map((id) => {
-        const node = doc.nodes[id]!;
-        const frameId = rootOf(doc, id);
-        return { id, kind: id === frameId ? "frame" : "layer", name: node.name, tag: node.tag, ...(node.text ? { text: node.text } : {}), frameId, frameName: doc.nodes[frameId]!.name, rev: doc.frames[frameId]!.rev };
-      }),
-    };
+    return readSelection(doc, { ...freshnessMeta(doc, host.getPageId()), live: host.live }, host.getSelection().filter((id) => doc.nodes[id]), full === true);
   },
   async screenshot(host, { id, ids, scale = 1, maxWidth, region, pad, unless }) {
     const doc = host.getDoc();
@@ -1067,7 +1057,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       changed: liveChanged,
       frames: liveFrames,
       rev: Object.fromEntries(liveFrames.map((id) => [id, current.frames[id]!.rev])),
-      pages: describePages(current, host.getPageId()),
+      ...listPages(current, host.getPageId()),
     };
   },
   async comments(host, { action = "list", commentId, id, body, author = "Agent", pageId, includeResolved = false }) {

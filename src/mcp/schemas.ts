@@ -176,7 +176,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     description: "Read the currently selected frame/layer IDs (also attached as composer chips).",
     readOnly: true,
     annotations: READ_ONLY,
-    inputSchema: object({}),
+    inputSchema: object({ full: { type: "boolean", description: "All of them with all fields, whatever the size" } }),
   },
   {
     name: "screenshot",
@@ -187,7 +187,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       id: text("Layer, artboard, or a page for a sheet of its artboards"),
       ids: { type: "array", minItems: 1, maxItems: 32, items: { type: "string", minLength: 1, maxLength: 128 }, description: "Instead of id: several on one sheet" },
       scale: { type: "number", minimum: 0.1, maximum: 3, default: 1 },
-      maxWidth: { type: "integer", minimum: 64, maximum: 2000, description: "Only makes it smaller. 720 is enough for a layout" },
+      maxWidth: { type: "integer", minimum: 64, maximum: 2000, description: "Largest width. 720 is enough for a layout" },
       region: {
         type: "object", required: ["x", "y", "width", "height"], additionalProperties: false, description: "Only this part, in pixels from the top left of id",
         properties: { x: { type: "number" }, y: { type: "number" }, width: { type: "number", minimum: 1 }, height: { type: "number", minimum: 1 } },

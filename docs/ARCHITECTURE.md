@@ -196,7 +196,7 @@ One engine (`src/mcp/engine.ts`) serves four doors: `window.goat.tools.handle`, 
 Everything a tool takes and answers stays in the conversation of the agent. So the cheap way has to be the one that an agent
 takes without knowing better.
 
-- **Answers have a budget.** A read that names no size stays below 4,000 characters or 7,000 UTF-8 bytes (`src/mcp/budget.ts`).
+- **Answers have a budget.** A read that names no size stays below 4,000 characters or 7,000 UTF-8 bytes (`src/mcp/budget.ts`). Exports of code, and of tokens as CSS, are whole. A list that is not whole never stands under its usual name: `frames` and `selection` become `lines`, and `pages` becomes `pageLines`, with `truncated` and a `hint`.
   If the whole answer fits, it is the whole answer. If not, a shorter form comes with `truncated`, `hint` and, for lists,
   `nextCursor`. Calls that name a size (`format`, `depth`, `limit`, `fields`, `maxChars`, `full`) get what they ask for. A list
   that is not whole does not stand under the name of the whole one, so that a script fails instead of missing some.

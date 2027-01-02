@@ -1,6 +1,7 @@
 import { exportBriefHtml } from "../core/codegen.ts";
 import { pathOf } from "../core/find.ts";
 import { outline } from "../core/outline.ts";
+import { rootIdOf } from "../core/tree.ts";
 import type { CanvasDoc, LayerNode } from "../core/types.ts";
 import { asManyAsFit, DEFAULT_CHARS, firstThatFits, sizeOf } from "./budget.ts";
 import { ToolError } from "./engine.ts";
@@ -44,11 +45,42 @@ export function readBrief(doc: CanvasDoc, head: Answer, id: string, maxChars: nu
 
 const number = (value: number) => Math.round(value * 100) / 100;
 
+/** What the pages of a document may take of an answer that is about something else. */
+const PAGES_CHARS = 1500;
+export function listPages(doc: CanvasDoc, openPageId: string, full = false): Answer {
+  const pages = doc.pages.map(({ id, name, frameIds }) => ({ id, name, frames: frameIds.length, open: id === openPageId }));
+  // The open page first, so that it is there whatever the number of pages.
+  const order = [...pages.filter((page) => page.open), ...pages.filter((page) => !page.open)];
+  // A list that is not whole never stands under `pages`, as with the artboards.
+  return full || sizeOf(pages) <= PAGES_CHARS ? { pages } : asManyAsFit(order, (shown) => ({
+    pageLines: shown.map((page) => `${page.id} (${page.frames})${page.open ? " open" : ""} ${clip(page.name, 40)}`).join("\n"), pagesTotal: pages.length,
+    truncated: true, hint: "pageLines is ID, number of artboards and name. list_frames with full: true gives pages as a list",
+  }), PAGES_CHARS);
+}
+
+export function readSelection(doc: CanvasDoc, head: Answer, ids: readonly string[], full: boolean): Answer {
+  const rows = ids.map((id) => {
+    const node = doc.nodes[id]!;
+    const frameId = rootIdOf(doc, id)!;
+    return { id, kind: id === frameId ? "frame" : "layer", name: node.name, tag: node.tag, ...(node.text ? { text: node.text } : {}), frameId, frameName: doc.nodes[frameId]!.name, rev: doc.frames[frameId]!.rev };
+  });
+  const whole = () => ({ ...head, selection: rows });
+  if (full) return whole();
+  const total = rows.length;
+  return firstThatFits([whole,
+    () => ({ ...head, selection: rows.map(({ text, ...row }) => ({ ...row, name: clip(row.name, 60), frameName: clip(row.frameName, 40), ...(text ? { text: clip(text, 80) } : {}) })), total, truncated: true, hint: "Names and texts are cut. full: true gives everything" }),
+    () => asManyAsFit(rows, (shown) => ({
+      ...head, lines: shown.map((row) => `${row.id} ${row.tag} in ${row.frameId} ${clip(row.name, 40)}`).join("\n"), total, truncated: true, hint: `${shown.length < total ? "Not all of them. " : ""}full: true gives them as selection`,
+    })),
+  ]);
+}
+
 export function listFrames(doc: CanvasDoc, head: Answer, ids: readonly string[], manyPages: boolean, describe: (id: string) => Answer, cursor: string | undefined, full: boolean): Answer {
   const start = cursor === undefined ? 0 : ids.indexOf(cursor);
   if (start < 0) throw new ToolError("not_found", "The cursor is out of date. List the artboards again without it", { cursor });
   const rest = ids.slice(start);
   if (full) return { ...head, frames: rest.map(describe) };
+  const hints = (own: string) => [own, head.hint].filter(Boolean).join(". ");
   const short = (id: string): Answer => {
     const { x, y, width, height, rev } = doc.frames[id]!;
     return { id, name: clip(doc.nodes[id]!.name, 60), ...(manyPages ? { pageId: doc.frames[id]!.pageId } : {}), x: number(x), y: number(y), width, height, rev };
@@ -58,12 +90,12 @@ export function listFrames(doc: CanvasDoc, head: Answer, ids: readonly string[],
   // A list that is not whole never stands under `frames`, so that code which goes through it fails instead of missing some.
   const whole = cursor !== undefined ? [] : [
     () => ({ ...head, frames: rest.map(describe) }),
-    () => ({ ...head, frames: rest.map(short), total, truncated: true, hint: "Short rows, without the number of layers, hidden and locked. full: true gives everything" }),
+    () => ({ ...head, frames: rest.map(short), total, truncated: true, hint: hints("Short rows, without the number of layers, hidden and locked. full: true gives everything") }),
   ];
   return firstThatFits([...whole,
     () => asManyAsFit(rest, (shown) => ({
       ...head, lines: shown.map(line).join("\n"), total,
-      ...(shown.length < rest.length ? { truncated: true, nextCursor: rest[shown.length], hint: "More artboards follow: pass nextCursor as cursor, or full: true for all of them as frames" } : { hint: "full: true gives them as frames" }),
+      ...(shown.length < rest.length ? { truncated: true, nextCursor: rest[shown.length], hint: hints("More artboards follow: pass nextCursor as cursor, or full: true for all of them as frames") } : { hint: hints("full: true gives them as frames") }),
     })),
   ]);
 }
