@@ -130,7 +130,8 @@ export class DocSync {
   /** The artboards from which someone else has taken a layer that the person had moved here, before that move was stored. */
   private readonly takenFrom = new Map<string, string>();
 
-  /** What went into a copy when the page last began to go away. A browser says that twice, and the person can still stay. */
+  /** When the page last began to go away, and what went into a copy then. A browser says that twice, and the person can still stay. */
+  private leftAt = Number.NEGATIVE_INFINITY;
   private readonly leftWith = new Map<string, { readonly value: string; readonly at: number }>();
   /** Whether a save has dropped the second stored version of a layer. What came from it is still on screen. */
   private dropped = false;
@@ -218,7 +219,10 @@ export class DocSync {
   /** Saves now. Used when the page is out of sight or goes away. */
   flush(isLeaving = false): Promise<void> {
     this.running = null;
-    if (isLeaving) this.keepHeld();
+    if (isLeaving) {
+      this.leftAt = Date.now();
+      this.keepHeld();
+    }
     return this.sweep(isLeaving);
   }
 
@@ -463,7 +467,7 @@ export class DocSync {
       if (step) run.change!.publish(step, run.change!.changed.filter((id) => this.host.getDoc().nodes[id]));
     };
     publish([...run.outcomes].filter(([, outcome]) => outcome === "stored").map(([key]) => key));
-    const unknown = [...run.outcomes].filter(([key, outcome]) => outcome === "unknown" && !key.startsWith(COMMENT_PREFIX));
+    const unknown = [...run.outcomes].filter(([, outcome]) => outcome === "unknown");
     this.unknown = [...this.unknown, ...unknown.map(([key]) => ({ key, sent: run.sent.get(key)!, at: Date.now(), publish: () => publish([key]) }))].slice(-20);
     for (const [key] of unknown) {
       const sent = run.sent.get(key);
@@ -984,6 +988,8 @@ export class DocSync {
     if (!this.disturbs(next)) return false;
     this.held.add(key);
     if (!this.news.has(key)) this.news.set(key, { key, rev: (this.slots.get(key)?.rev ?? 0) + 1, op: "set", source: "held" });
+    // The last save of a page that goes away can be what finds the newer version.
+    if (Date.now() - this.leftAt < LEAVING_MS) this.keepHeld();
     return true;
   }
 

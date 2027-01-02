@@ -309,6 +309,19 @@ export function rebaseHistory(history: History, replaced: Replaced, doc: CanvasD
 
 export type StepResult = { readonly history: History; readonly label: string; readonly result: ReplayResult } | null;
 
+/**
+ * The step with its lists as they are `before` and `after` it now. Others can have put layers into them since it was made, and the way back
+ * has to lead to exactly the order that was there.
+ */
+function withLists(entry: HistoryEntry, before: CanvasDoc, after: CanvasDoc): HistoryEntry {
+  const nodes = new Map(entry.nodes);
+  for (const [id, [a, b]] of entry.nodes) {
+    const [was, now] = [before.nodes[id], after.nodes[id]];
+    if (a && b && was && now && !sameList(a.children, b.children)) nodes.set(id, [{ ...a, children: was.children }, { ...b, children: now.children }]);
+  }
+  return { ...entry, nodes };
+}
+
 /** One step back or forward. A step that can no longer be replayed is dropped, so the next one can. */
 export function step(doc: CanvasDoc, history: History, direction: "back" | "forward"): StepResult {
   const source = direction === "back" ? history.past : history.future;
@@ -316,7 +329,7 @@ export function step(doc: CanvasDoc, history: History, direction: "back" | "forw
   if (!entry) return null;
   const result = replay(doc, entry, direction);
   const rest = source.slice(0, -1);
-  const moved = result.doc ? [entry] : [];
+  const moved = result.doc ? [withLists(entry, ...(direction === "back" ? ([result.doc, doc] as const) : ([doc, result.doc] as const)))] : [];
   return {
     label: entry.label,
     result,

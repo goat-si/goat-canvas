@@ -344,6 +344,29 @@ describe("a person's unsaved edits and a newer stored version", () => {
     expect([copiesIn(cells), one.editor.state.conflicts, one.editor.state.status]).toEqual([[], [], { state: "saved" }]);
   });
 
+  it.each([["before the layer was saved", true], ["right before it, after both had saved", false]])("come back with redo exactly where they were, although someone else has put in a layer %s", async (_when, isFirst) => {
+    const cells = new MemoryCells();
+    const [one, two] = [await openPage(cells, "one"), await openPage(cells, "two")];
+    const save = async (...pages: Page[]) => {
+      for (const { sync } of pages) await finish(sync.flush());
+      await vi.advanceTimersByTimeAsync(2000);
+    };
+    two.editor.edit([box("mine", "row")], "Mine");
+    if (!isFirst) await save(two);
+    one.editor.edit([isFirst ? box("peer", "row") : box("peer", "row", 2)], "Peer");
+    await save(one, two);
+    const list = () => layersIn(cells).get("row").children;
+    expect(list()).toEqual(["a", "b", "peer", "mine"]);
+    for (let i = 0; i < 2; i += 1) {
+      two.editor.undo();
+      await save(two);
+      expect(list()).toEqual(["a", "b", "peer"]);
+      two.editor.redo();
+      await save(two);
+      expect(list()).toEqual(["a", "b", "peer", "mine"]);
+    }
+  });
+
   it("do not take away with undo what someone else has set to the same value", async () => {
     const { two, doc } = await meet([text("title", "Same"), style("title", { color: "#ff0000" })], [text("title", "Same"), style("title", { color: "#0000ff" })], [], undefined, true);
     expect(doc.nodes.title).toMatchObject({ text: "Same", styles: { color: "#0000ff" } });

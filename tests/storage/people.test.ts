@@ -313,6 +313,30 @@ describe("finished words in a layer whose name follows its text", () => {
 
 describe("a page that goes away while someone types in a layer", () => {
   it.each<[string, LayerPatchOp]>([
+    ["deleted", { op: "delete", nodeId: "a" }], ["moved to another artboard", { op: "move", nodeId: "a", parentId: "side" }], ["in a group that is hidden", { op: "toggle", nodeId: "row", hidden: true }],
+    ["in an artboard that is deleted", { op: "delete", nodeId: "hero" }],
+  ])("leaves one copy with the words, if the layer is %s elsewhere and only the last save finds that out", async (_how, op) => {
+    for (const delay of [0, 500]) {
+      const { cells, mine, other } = await two(undefined, (storage) => ({ ...storage, onChange: (callback) => storage.onChange((event) => void setTimeout(() => callback(event), delay)) }));
+      const open = typeInto(mine, "a");
+      open.write("Final words");
+      other.editor.edit([op], "Theirs");
+      const saving = other.sync.flush();
+      // The notice is on its way when the page begins to go away.
+      for (let i = 0; i < 100 && ![...cells.cells].some(([key, { rev }]) => key.startsWith("canvas/frame/") && rev > 1); i += 1) await Promise.resolve();
+      for (let i = 0; i < 2; i += 1) {
+        open.leave();
+        void mine.sync.flush(true);
+      }
+      await vi.advanceTimersByTimeAsync(200);
+      mine.sync.stop();
+      await saving;
+      const words = [...cells.cells].filter(([key, { value }]) => /^(canvas\/frame|conflict)\//.test(key) && value?.includes("Final words"));
+      expect(words, `notice after ${delay} ms`).toHaveLength(1);
+    }
+  });
+
+  it.each<[string, LayerPatchOp]>([
     ["deleted", { op: "delete", nodeId: "title" }], ["hidden", { op: "toggle", nodeId: "title", hidden: true }], ["in an artboard that is deleted", { op: "delete", nodeId: "hero" }],
   ])("leaves one copy with the words and with everything else that had to wait, if the layer is %s elsewhere", async (_how, op) => {
     for (const isHiddenFirst of [false, true]) {

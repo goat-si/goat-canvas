@@ -161,6 +161,28 @@ describe("reading after an answer that was not sure", () => {
     expect(read.value.warning).toBeUndefined();
   });
 
+  it.each([["arrives later", 600], ["takes 17 seconds", 17_000]])("does not take a comment for missing whose write %s", async (_how, ms) => {
+    const cells = new MemoryCells();
+    const page = await openPage(cells, "a", othersOnly);
+    const send = page.storage.set;
+    vi.spyOn(page.storage, "set").mockImplementationOnce(async (...args) => {
+      if (ms > 15_000) {
+        await wait(ms);
+        return send(...args);
+      }
+      setTimeout(() => void send(...args), ms);
+      throw new Error("storage_timeout");
+    });
+    const add = () => finish(page.call("comments", { action: "add", id: "title", body: "Review" }));
+    expect(await add()).toMatchObject({ code: "unconfirmed" });
+    await tick(1000);
+    const read = (await finish(page.call("comments"))).value;
+    expect(read.comments.length === 1 || Boolean(read.warning), "it is there, or the answer says that it can still come").toBe(true);
+    await tick(20_000);
+    expect((await finish(page.call("comments"))).value.comments).toHaveLength(1);
+    expect([...cells.cells.keys()].filter((key) => key.startsWith("canvas/comment/"))).toHaveLength(1);
+  });
+
   it("says that it cannot tell as long as the storage gives no answer", async () => {
     const cells = new MemoryCells();
     const page = await openPage(cells, "a", othersOnly);
