@@ -27,8 +27,8 @@ describe("jsxToHtml", () => {
 
   it("never guesses a value that only the program knows, and says where it is", () => {
     for (const [source, words] of [
-      ["<p>{name}</p>", "{name} depends"], ["<p>\n  {items.map((i) => <b>{i}</b>)}\n</p>", "{items.map((i) => <b>{i} depends"], ["<p>{open && <b/>}</p>", "{open && <b/> depends"], ["<p>{1 + 1}</p>", "{1 + 1} depends"], ["<div {...rest} />", "passes on values"],
-      ["<div className={cx('a')} />", "{cx('a') depends"], ["<div style={{ width: w }} />", "{w depends"], ["<p>{`a ${b}`}</p>", "${...}"], ["<Card />", "<Card> is a component"], ["<a.b />", "<a.b> is a component"], ["<div>", "not closed"], ["<div></p>", "ends with </p>"], ["const a = 1;", "no element"],
+      ["<p>{name}</p>", "{name} depends"], ["<p>\n  {items.map((i) => <b>{i}</b>)}\n</p>", "{items.map((i) => <b>{i} depends"], ["<p>{open && <b/>}</p>", "{open && <b/>} depends"], ["<p>{1 + 1}</p>", "{1 + 1} depends"], ["<div {...rest} />", "passes on values"],
+      ["<div className={cx('a')} />", "{cx('a')} depends"], ["<div style={{ width: w }} />", "{w} depends"], ["<p>{`a ${b}`}</p>", "${...}"], ["<Card />", "<Card> is a component"], ["<a.b />", "<a.b> is a component"], ["<div>", "not closed"], ["<div></p>", "ends with </p>"], ["const a = 1;", "no element"],
       ["<p>{<b/>}</p>", "an element in {...}"], ["<p title={{ a: 1 }} />", "takes a text"], ["<p>{globalThis}</p>", "{globalThis} depends"], ["<p>{\"a\".length}</p>", "depends"], ["<p>{1.5.toFixed()}</p>", "depends"],
     ] as const) expect([source, problem(source).message]).toEqual([source, expect.stringContaining(words)]);
     expect(problem("<div>\n  <p>\n    {name}\n  </p>\n</div>").line).toBe(3);
