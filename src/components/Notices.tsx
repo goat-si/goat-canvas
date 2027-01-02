@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../app/locale.ts";
-import { frameOf } from "../core/tree.ts";
 import { copyText } from "../interaction/clipboard.ts";
-import { innermost } from "../panels/changedLayers.ts";
+import { useOutsideChange, usePanelTells } from "../panels/outsideChange.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { IconButton } from "./controls.tsx";
 
@@ -28,42 +27,27 @@ export function Toasts() {
   );
 }
 
-/** Dismissible 4-second notice for agent or remote edits, visible on canvas chrome even when Layers is closed. */
+/** Tells for four seconds what an agent or another window has changed, if the layers panel is not there to tell it. */
 export function AgentNotice() {
-  const { editor, view } = useApp();
   const t = useT();
-  const outside = useEditor((state) => state.outside);
-  const doc = useEditor((state) => state.doc);
-  const [hidden, setHidden] = useState<typeof outside>(null);
+  const change = useOutsideChange();
+  const panelTells = usePanelTells();
+  const key = change?.key ?? null;
+  const [hidden, setHidden] = useState<typeof key>(null);
   const [paused, setPaused] = useState(false);
 
   useEffect(() => {
     setHidden(null);
     setPaused(false);
-  }, [outside]);
+  }, [key]);
 
   useEffect(() => {
-    if (!outside || hidden === outside || paused) return;
-    const timer = setTimeout(() => setHidden(outside), AGENT_TOAST_MS);
+    if (!key || hidden === key || paused) return;
+    const timer = setTimeout(() => setHidden(key), AGENT_TOAST_MS);
     return () => clearTimeout(timer);
-  }, [outside, hidden, paused]);
+  }, [key, hidden, paused]);
 
-  const changed = outside ? innermost(doc, outside.ids) : [];
-  if (!outside || hidden === outside || changed.length === 0) return null;
-
-  const focusChanged = () => {
-    const pageId = frameOf(doc, changed[0]!)?.pageId;
-    if (pageId) editor.openPage(pageId);
-    editor.select(changed.filter((id) => frameOf(doc, id)?.pageId === pageId).slice(0, 50));
-    requestAnimationFrame(() => view.fitSelection());
-    editor.set({ outside: null });
-  };
-
-  const summary = t("{who} changed {layers}", {
-    who: t(outside.source === "agent" ? "An agent" : "Another window"),
-    layers: t(changed.length === 1 ? "{count} layer" : "{count} layers", { count: changed.length }),
-  });
-
+  if (!change || hidden === key || panelTells) return null;
   return (
     <div
       className="agent-toast"
@@ -73,12 +57,11 @@ export function AgentNotice() {
       onPointerEnter={() => setPaused(true)}
       onPointerLeave={() => setPaused(false)}
     >
-      <button type="button" className="agent-toast-focus" aria-label={t("Focus changed layers")} onClick={focusChanged}>
-        <span className="agent-toast-dot" aria-hidden="true" />
-        <span>{summary}</span>
+      <button type="button" className="agent-toast-focus" aria-label={t("Focus changed layers")} onClick={change.show}>
+        <span>{change.summary}</span>
         <strong>{t("Show")}</strong>
       </button>
-      <IconButton icon="close" label={t("Dismiss change notice")} className="is-small" onClick={() => editor.set({ outside: null })} />
+      <IconButton icon="close" label={t("Dismiss change notice")} className="is-small" onClick={change.dismiss} />
     </div>
   );
 }
