@@ -36,7 +36,7 @@ export function Shortcuts() {
       <dl className="shortcut-list" tabIndex={0} aria-label={t("Keyboard shortcuts")}>
         {SHORTCUT_ROWS.map(([keys, english, korean]) => (
           <div className="shortcut-row" key={english}>
-            <dt>{locale === "ko" ? korean : english}<span lang={locale === "ko" ? "en" : "ko"}>{locale === "ko" ? english : korean}</span></dt>
+            <dt>{locale === "ko" ? korean : english}</dt>
             <dd><kbd>{keys}</kbd></dd>
           </div>
         ))}

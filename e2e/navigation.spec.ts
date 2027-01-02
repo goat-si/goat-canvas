@@ -70,8 +70,15 @@ test("hints only visible in-document targets, suppresses editing and ignores IME
   await expect(dialog).toHaveCount(0);
   await page.keyboard.press("?");
   const guide = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-  await expect(guide.getByText("컴포넌트 만들기", { exact: true })).toBeVisible();
-  await expect(guide.getByText("컴포넌트 만들기", { exact: true })).toHaveCSS("font-weight", "600");
+  await expect(guide.getByText("Create component", { exact: true })).toBeVisible();
+  await expect(guide.locator("dl")).not.toContainText(/[가-힣]/);
+  await guide.getByRole("button", { name: "Close shortcuts" }).click();
+  await page.getByTestId("canvas-menu").click();
+  await page.getByTestId("locale-ko").click();
+  await page.keyboard.press("?");
+  const korean = page.getByRole("dialog", { name: "키보드 단축키" });
+  await expect(korean.getByText("컴포넌트 만들기", { exact: true })).toHaveCSS("font-weight", "600");
+  await expect(korean.locator("dl")).not.toContainText("Create component");
 });
 
 test("follows the next hotspot immediately after an animated transition without a resize", async ({ page }) => {

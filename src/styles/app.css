@@ -17,6 +17,10 @@
   --solid: var(--ink);
   --solid-hover: light-dark(#363e49, #fff);
   --on-solid: light-dark(#fff, #0b0b0d);
+  /* Fields, groups of buttons and keys are told apart by their fill. Their border is clear, and a forced or stronger contrast shows it. */
+  --field: light-dark(color-mix(in srgb, var(--well) 96%, #15171b), color-mix(in srgb, var(--well) 76%, #0b0b0d));
+  --field-hover: light-dark(color-mix(in srgb, var(--well) 91%, #15171b), var(--well));
+  --field-line: transparent;
   --select-soft: color-mix(in srgb, var(--select) 16%, transparent);
   --on-select: var(--on-solid);
   --agent: light-dark(#9a4708, #fcd34d);
@@ -32,6 +36,7 @@
   --font: -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+@media (prefers-contrast: more) { :root { --field-line: var(--ink-3); } }
 @media (resolution >= 1.5x) {
   :root { --hairline-width: 0.5px; --line: light-dark(rgb(21 23 27 / 0.11), rgb(255 255 255 / 0.11)); }
 }
@@ -63,6 +68,21 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 }
 
 .top-bar { grid-area: top; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 6px; background: var(--shell); box-shadow: inset 0 calc(-1 * var(--hairline-width)) var(--line-strong); z-index: 30; }
+/* A wide window can do without the bar over the canvas. Everything in it then stands in a 40px rail at the left edge. */
+.workspace[data-layout="rail"] { grid-template: minmax(0, 1fr) / auto auto minmax(0, 1fr) auto; grid-template-areas: "rail left stage right"; }
+.tool-rail { grid-area: rail; display: flex; flex-direction: column; align-items: center; gap: 8px; width: 40px; padding: 5px 0; background: var(--shell); box-shadow: inset calc(-1 * var(--hairline-width)) 0 var(--line); z-index: 30; }
+.tool-rail [role="toolbar"], .rail-end { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.rail-end { margin-top: auto; }
+.tool-rail .icon-button[aria-pressed="true"] { background: var(--press); color: var(--ink); }
+.tool-rail [role="toolbar"] .icon-button[aria-pressed="true"] { background: var(--solid); color: var(--on-solid); }
+.tool-rail .save-status { margin: 0 0 4px; }
+.tool-rail .zoom { margin: 0; }
+.tool-rail .zoom-value { min-width: 0; width: 38px; padding: 0; font-size: 12px; }
+.tool-rail .menu { position: fixed; top: auto; right: auto; bottom: 8px; left: 46px; max-height: calc(100dvh - 16px); }
+.panel-title { display: flex; flex: none; align-items: center; height: 40px; padding: 0 8px 0 6px; }
+.panel-title .doc-name { max-width: calc(100% - 20px); }
+.panel-title .doc-name-input { flex: 1; width: auto; max-width: none; }
+
 .top-start, .top-end { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .top-start { flex: 1 1 0; }
 .top-end { flex: 1 0 auto; justify-content: flex-end; }
@@ -116,6 +136,7 @@ kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; 
 .tip:not(:has(kbd)) { padding-right: 8px; }
 .tip.is-down { top: calc(100% + 7px); }
 .tip.is-up { bottom: calc(100% + 9px); }
+.tip.is-right { left: calc(100% + 9px); top: 50%; translate: 0 -50%; }
 .tip kbd { background: color-mix(in srgb, var(--on-solid) 16%, transparent); box-shadow: none; color: inherit; }
 .top-start > .icon-button .tip { left: 0; translate: none; }
 .top-end .tip { left: auto; right: 0; translate: none; }
@@ -190,6 +211,11 @@ kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; 
 @media (pointer: coarse) {
   :root, :root[data-embedded="true"] { --top: 52px; }
   .icon-button, .icon-button.is-small { width: 44px; height: 44px; }
+  .tool-rail { width: 48px; gap: 2px; padding: 4px 0; }
+  .tool-rail [role="toolbar"], .rail-end { gap: 0; }
+  .tool-rail .zoom-value { width: 44px; }
+  .tool-rail .menu { left: 54px; }
+  .panel-title { height: 48px; }
   .button, .menu button, .text-button, .command-field { min-height: 44px; }
   .zoom-value { height: 44px; min-width: 44px; }
   .doc-name, .doc-name-input, .menu-doc-name input { height: 44px; font-size: 16px; }
