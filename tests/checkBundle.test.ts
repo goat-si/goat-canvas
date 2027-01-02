@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { checkBundle, validateBundleHtml } from "../scripts/check-bundle.mjs";
 
 const execFileAsync = promisify(execFile);
 
-async function runCheckBundle(args: string[] = []) {
+async function runCheckBundleCli(args: string[] = []) {
   try {
     const { stdout, stderr } = await execFileAsync(process.execPath, ["scripts/check-bundle.mjs", ...args]);
     return { ok: true as const, stdout, stderr };
@@ -23,6 +24,7 @@ async function withTempBundle(
     extraFile?: string;
     manifestPatch?: (manifest: Record<string, any>) => void;
     pkgPatch?: (pkg: Record<string, any>) => void;
+    viaCli?: boolean;
   } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), "goat-canvas-check-bundle-"));
@@ -30,7 +32,7 @@ async function withTempBundle(
     const distDir = join(dir, "dist");
     const manifestPath = join(dir, "goat-app.json");
     const pkgPath = join(dir, "package.json");
-    await execFileAsync("mkdir", ["-p", distDir]);
+    await mkdir(distDir, { recursive: true });
     await writeFile(join(distDir, "index.html"), html, "utf8");
     if (opts.extraFile) {
       await writeFile(join(distDir, opts.extraFile), "extra", "utf8");
@@ -43,19 +45,35 @@ async function withTempBundle(
     opts.pkgPatch?.(pkg);
     await writeFile(pkgPath, JSON.stringify(pkg, null, 2), "utf8");
 
-    return await runCheckBundle(["--dist-dir", distDir, "--manifest", manifestPath, "--package", pkgPath]);
+    if (opts.viaCli) {
+      return await runCheckBundleCli(["--dist-dir", distDir, "--manifest", manifestPath, "--package", pkgPath]);
+    }
+    try {
+      checkBundle({ distDir, manifestPath, packageJsonPath: pkgPath });
+      return { ok: true as const, stdout: "", stderr: "" };
+    } catch (error) {
+      return { ok: false as const, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 }
 
 describe("scripts/check-bundle.mjs", () => {
-  it("passes on the built repository bundle and ignores external-looking literals inside inline <script>", async () => {
-    const repoResult = await runCheckBundle();
+  it("passes via CLI on the built repository bundle and rejects external assets via CLI", async () => {
+    const repoResult = await runCheckBundleCli();
     expect(repoResult.ok, repoResult.stderr).toBe(true);
     expect(repoResult.stdout).toContain("Bundle OK:");
     expect(repoResult.stdout).toContain("manifest OK:");
 
+    const cliReject = await withTempBundle(
+      '<!doctype html><html><head><script src="https://cdn.example/app.js"></script></head></html>',
+      { viaCli: true },
+    );
+    expect(cliReject.ok).toBe(false);
+  }, 30_000);
+
+  it("ignores external-looking literals inside inline <script> and CSS comments/strings", async () => {
     const htmlWithInlineJsLiterals = `<!doctype html>
 <html>
   <head>
@@ -79,7 +97,7 @@ describe("scripts/check-bundle.mjs", () => {
     expect(okResult.ok, okResult.stderr).toBe(true);
   });
 
-  it("rejects external HTML src/href/srcset/base/meta-refresh and CSS @import/url()/image-set()", async () => {
+  it("rejects external HTML src/href/srcset/base/meta-refresh, SVG URL presentation attrs, and CSS @import/url()/image-set()", () => {
     const badSamples = [
       '<!doctype html><html><head><script src="https://cdn.example/app.js"></script></head></html>',
       '<!doctype html><html><head><script src="./chunk.js"></script></head></html>',
@@ -114,12 +132,11 @@ describe("scripts/check-bundle.mjs", () => {
     ];
 
     for (const html of badSamples) {
-      const res = await withTempBundle(html);
-      expect(res.ok, `expected rejection for: ${html}`).toBe(false);
+      expect(validateBundleHtml(html).length, `expected rejection for: ${html}`).toBeGreaterThan(0);
     }
   });
 
-  it("rejects extra files in dist/, oversized bundles, version mismatches, and manifest tool drift", async () => {
+  it("rejects extra files in dist/, oversized bundles, version mismatches, and manifest schema/tool drift", async () => {
     const extraFile = await withTempBundle("<!doctype html><html></html>", { extraFile: "chunk.js" });
     expect(extraFile.ok).toBe(false);
 
