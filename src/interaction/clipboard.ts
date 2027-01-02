@@ -1,6 +1,9 @@
 import { exportInlineHtml, exportReactTailwind } from "../core/codegen.ts";
+import { RASTER_DATA_URL } from "../core/css.ts";
+import { type HtmlChild, parseHtml } from "../core/html.ts";
+import { importHtml } from "../core/importHtml.ts";
 import { tailwindTheme } from "../core/theme.ts";
-import { textOf, topMost } from "../core/tree.ts";
+import { rootIdOf, textOf, topMost } from "../core/tree.ts";
 import type { LayerNodeInput, LayerPatchOp, LayerTreeInput } from "../core/types.ts";
 import {
   copySnapshotToClipboard, dataUrlToBlob, exportFrameSvg, type ExportScale, snapshot, type SnapshotOptions, type SvgExportOptions,
@@ -120,9 +123,103 @@ export function writeSelection(editor: Editor, data: DataTransfer | null): boole
 interface Pasted {
   readonly frames: boolean;
   readonly items: readonly LayerNodeInput[];
+  readonly dropped?: readonly string[];
 }
 
-function readPasted(data: DataTransfer | null): Pasted {
+const MAX_IMAGE_FILE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
+
+function isRasterImageFile(file: File): boolean {
+  if (ALLOWED_IMAGE_TYPES.has(file.type.toLowerCase())) return true;
+  return /\.(?:png|jpe?g|gif|webp|avif)$/i.test(file.name);
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => (typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Invalid image data")));
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read image"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function measureImageSize(dataUrl: string): Promise<{ readonly width: number; readonly height: number } | null> {
+  if (typeof Image === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img.naturalWidth > 0 && img.naturalHeight > 0 ? { width: img.naturalWidth, height: img.naturalHeight } : null);
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
+function pasteTarget(editor: Editor, explicitAnchor?: string | null): { readonly parentId: string; readonly at: number; readonly frameWidth?: number } | null {
+  const { doc, selection, pageId } = editor.state;
+  const anchor = explicitAnchor ?? selection[0] ?? doc.pages.find((item) => item.id === pageId)?.frameIds[0];
+  if (!anchor || !doc.nodes[anchor]) return null;
+  const node = doc.nodes[anchor]!;
+  const into = canHold(doc, anchor) && (Boolean(doc.frames[anchor]) || node.children.length === 0);
+  const parentId = into ? anchor : node.parentId!;
+  const at = into ? node.children.length : doc.nodes[parentId]!.children.indexOf(anchor) + 1;
+  const frameId = rootIdOf(doc, parentId);
+  return { parentId, at, frameWidth: frameId ? doc.frames[frameId]?.width : undefined };
+}
+
+/** Inserts raster image files (from clipboard paste or drag-drop) as `<img>` layers into the active artboard/container. */
+export function pasteImageFiles(editor: Editor, files: Iterable<File>, explicitAnchor?: string | null): boolean {
+  const all = [...files];
+  if (all.length === 0) return false;
+  const images = all.filter((file) => isRasterImageFile(file) && file.size > 0 && file.size <= MAX_IMAGE_FILE_BYTES);
+  if (images.length === 0) {
+    if (all.some((file) => file.type.startsWith("image/") || /\.(?:png|jpe?g|gif|webp|avif|svg|bmp|tiff?)$/i.test(file.name))) {
+      editor.toast("Image could not be pasted", { detail: "Only PNG, JPEG, GIF, WebP and AVIF images up to 10 MB are supported.", tone: "error" });
+      return true;
+    }
+    return false;
+  }
+  const target = pasteTarget(editor, explicitAnchor);
+  if (!target) {
+    editor.toast("Paste needs an artboard", { detail: "Press F and draw one, then paste again." });
+    return true;
+  }
+  void Promise.all(images.map(async (file): Promise<LayerTreeInput | null> => {
+    const dataUrl = await readFileAsDataUrl(file);
+    if (!RASTER_DATA_URL.test(dataUrl)) return null;
+    const natural = await measureImageSize(dataUrl);
+    const maxW = Math.max(160, Math.min(640, (target.frameWidth ?? 640) - 32));
+    let width = natural?.width ?? 320;
+    let height = natural?.height ?? 240;
+    if (width > maxW) {
+      const scale = maxW / width;
+      width = Math.round(width * scale);
+      height = Math.round(height * scale);
+    }
+    const baseName = file.name.replace(/\.[^.]+$/, "").trim() || "Image";
+    return {
+      tag: "img",
+      name: baseName,
+      attrs: { src: dataUrl, alt: baseName },
+      styles: { width: `${Math.max(16, width)}px`, height: `${Math.max(16, height)}px`, "max-width": "100%", "object-fit": "contain" },
+    };
+  })).then((nodes) => {
+    const valid = nodes.filter((node): node is LayerTreeInput => node !== null);
+    if (valid.length === 0) {
+      editor.toast("Image could not be pasted", { detail: "Only PNG, JPEG, GIF, WebP and AVIF images up to 10 MB are supported.", tone: "error" });
+      return;
+    }
+    const fresh = pasteTarget(editor, explicitAnchor);
+    if (!fresh) {
+      editor.toast("Paste needs an artboard", { detail: "Press F and draw one, then paste again." });
+      return;
+    }
+    editor.edit(valid.map((node, i): LayerPatchOp => ({ op: "insert", parentId: fresh.parentId, index: fresh.at + i, node })), "Paste image", ({ created }) => created);
+  }).catch(() => {
+    editor.toast("Image could not be pasted", { tone: "error" });
+  });
+  return true;
+}
+
+function readPasted(editor: Editor, data: DataTransfer | null, frameWidth?: number): Pasted {
   const layers = data?.getData(LAYERS_TYPE) || (data && data.types.length > 0 ? "" : kept);
   if (layers) {
     try {
@@ -133,17 +230,56 @@ function readPasted(data: DataTransfer | null): Pasted {
     }
   }
   const plain = data?.getData("text/plain") ?? "";
-  if (/^\s*<[a-z][\s\S]*>\s*$/i.test(plain)) return { frames: false, items: [{ html: plain }] };
-  const html = data?.getData("text/html") ?? "";
-  if (html) return { frames: false, items: [{ html: html.replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, "") }] };
+  const rawHtml = /^\s*<[a-z][\s\S]*>\s*$/i.test(plain)
+    ? plain
+    : (data?.getData("text/html") ?? "").replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, "");
+  if (rawHtml.trim()) {
+    const imported = importHtml(rawHtml, { tokens: editor.state.doc.tokens, width: frameWidth });
+    if (imported.nodes.length > 0) return { frames: false, items: imported.nodes, dropped: imported.dropped };
+  }
   return { frames: false, items: plain.trim() ? [{ tag: "p", text: plain.trim() }] : [] };
+}
+
+const IMAGE_WRAPPER_TAGS = new Set(["html", "head", "body", "meta", "title", "style", "div", "span", "a", "figure", "picture", "p"]);
+
+/** True when clipboard HTML wraps only an image (e.g. browser "Copy image") with no text or rich structure. */
+function isImageOnlyHtml(rawHtml: string): boolean {
+  const fragment = rawHtml.replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, "");
+  let hasImg = false;
+  let other = false;
+  const visit = (children: readonly HtmlChild[]): void => {
+    for (const child of children) {
+      if (other) return;
+      if (typeof child === "string") {
+        if (child.trim() !== "") other = true;
+        continue;
+      }
+      if (child.tag === "img") {
+        hasImg = true;
+        continue;
+      }
+      if (child.tag === "meta" || child.tag === "style" || child.tag === "title") continue;
+      if (!IMAGE_WRAPPER_TAGS.has(child.tag)) {
+        other = true;
+        return;
+      }
+      visit(child.children);
+    }
+  };
+  visit(parseHtml(fragment));
+  return hasImg && !other;
 }
 
 /** Puts copied layers after the selection, inside a selected box, or on the page if they are artboards. */
 export function pasteInto(editor: Editor, data: DataTransfer | null): boolean {
-  const { frames, items } = readPasted(data);
+  const hasLayers = Boolean(data?.getData(LAYERS_TYPE));
+  const rawHtml = data?.getData("text/html") ?? "";
+  const preferImageFiles = !hasLayers && (!rawHtml.trim() || isImageOnlyHtml(rawHtml));
+  if (preferImageFiles && data?.files && data.files.length > 0 && pasteImageFiles(editor, data.files)) return true;
+  const target = pasteTarget(editor);
+  const { frames, items, dropped } = readPasted(editor, data, target?.frameWidth);
   if (items.length === 0) return false;
-  const { doc, selection, pageId } = editor.state;
+  const { doc, pageId } = editor.state;
   if (frames) {
     const boards = items as readonly LayerTreeInput[];
     const page = doc.pages.find((item) => item.id === pageId)!;
@@ -152,15 +288,11 @@ export function pasteInto(editor: Editor, data: DataTransfer | null): boolean {
     editor.edit(boards.map((node): LayerPatchOp => ({ op: "insert", parentId: pageId, node: { ...node, styles: { ...node.styles, left: right + (Number(node.styles?.left) || 0) - first } } })), "Paste artboard", ({ created }) => created);
     return true;
   }
-  const anchor = selection[0] ?? doc.pages.find((item) => item.id === pageId)?.frameIds[0];
-  if (!anchor) {
+  if (!target) {
     editor.toast("Paste needs an artboard", { detail: "Press F and draw one, then paste again." });
     return true;
   }
-  const node = doc.nodes[anchor]!;
-  const into = canHold(doc, anchor) && (doc.frames[anchor] || node.children.length === 0);
-  const parentId = into ? anchor : node.parentId!;
-  const at = into ? node.children.length : doc.nodes[parentId]!.children.indexOf(anchor) + 1;
-  editor.edit(items.map((input, i): LayerPatchOp => ({ op: "insert", parentId, index: at + i, node: input })), "Paste", ({ created }) => created);
+  editor.edit(items.map((input, i): LayerPatchOp => ({ op: "insert", parentId: target.parentId, index: target.at + i, node: input })), "Paste", ({ created }) => created);
+  if (dropped?.length) editor.reportDropped(dropped);
   return true;
 }

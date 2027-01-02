@@ -1,13 +1,19 @@
+import type { Page } from "@playwright/test";
 import { expect, open, test, tool } from "./support.ts";
+
+async function switchLocale(page: Page, code: "ko" | "en") {
+  await page.getByTestId("canvas-menu").click();
+  await page.getByTestId(`locale-${code}`).click();
+}
 
 test("studio language persists while the gallery can keep its own explicit language", async ({ page }) => {
   await open(page);
-  await page.getByTestId("locale-switch").click();
-  await expect(page.getByTestId("locale-switch")).toHaveAttribute("aria-label", "영어로 변경");
+  await switchLocale(page, "ko");
+  await expect(page.locator("html")).toHaveAttribute("lang", "ko");
   await expect(page.getByRole("banner").getByRole("button", { name: "레이어 숨기기" })).toBeVisible();
   await page.reload();
   await expect(page.getByTestId("viewport")).toBeVisible();
-  await expect(page.getByTestId("locale-switch")).toHaveAttribute("aria-label", "영어로 변경");
+  await expect(page.locator("html")).toHaveAttribute("lang", "ko");
 
   await page.keyboard.press("ControlOrMeta+k");
   await page.getByRole("combobox", { name: /검색/ }).fill("템플릿");
@@ -16,8 +22,8 @@ test("studio language persists while the gallery can keep its own explicit langu
   await page.getByRole("button", { name: "English" }).click();
   await expect(page.locator('.template-grid[lang="en"]')).toBeVisible();
   await page.getByRole("button", { name: "닫기" }).click();
-  await page.getByTestId("locale-switch").click();
-  await expect(page.getByTestId("locale-switch")).toHaveAttribute("aria-label", "Change language to Korean");
+  await switchLocale(page, "en");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await page.keyboard.press("ControlOrMeta+k");
   await page.getByRole("combobox", { name: /Search/ }).fill("template");
   await page.keyboard.press("Enter");
@@ -41,11 +47,11 @@ test("invalid locale and denied preference storage fall back and remain interact
     } });
   });
   await open(page);
-  await expect(page.getByTestId("locale-switch")).toHaveAttribute("aria-label", "Change language to Korean");
-  await page.getByTestId("locale-switch").click();
-  await expect(page.getByTestId("locale-switch")).toHaveAttribute("aria-label", "영어로 변경");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await switchLocale(page, "ko");
+  await expect(page.locator("html")).toHaveAttribute("lang", "ko");
   await page.reload();
   await expect(page.getByTestId("viewport")).toBeVisible();
-  await expect(page.getByTestId("locale-switch")).toHaveAttribute("aria-label", "Change language to Korean");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await tool(page, "read_selection");
 });

@@ -57,7 +57,8 @@ test("Cmd/Ctrl+Alt+K creates a component outside fields and does not leak throug
 test("keeps Present and the shortcut sheet usable at the narrow topbar width", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 820 });
   await open(page);
-  const present = page.getByRole("button", { name: "Present" });
+  await page.getByTestId("canvas-menu").click();
+  const present = page.getByTestId("menu-present");
   await expect(present).toBeVisible();
   await present.click();
   const preview = page.getByRole("dialog", { name: "Present preview" });

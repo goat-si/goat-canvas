@@ -89,6 +89,8 @@ export class PointerEngine {
     if (this.gesture || this.insideEditedText(event)) return;
     const { view } = this;
     view.text.finish();
+    view.clearFitted?.();
+    view.editor.collapseSheetToPeek();
     view.viewport.focus({ preventScroll: true });
     const pointer = read(event);
     this.setAlt(pointer.alt);
@@ -288,14 +290,14 @@ export class PointerEngine {
       }
       return;
     }
-    if (event.key !== " " || this.view.text.active) return;
+    if ((event.key !== " " && event.code !== "Space") || this.view.text.active) return;
     const target = event.target instanceof HTMLElement ? event.target : null;
     if (target && target !== this.view.viewport && target !== document.body) return;
     event.preventDefault();
     this.setSpace(true);
   };
   private readonly onKeyUp = (event: KeyboardEvent): void => {
-    if (event.key === " ") this.setSpace(false);
+    if (event.key === " " || event.code === "Space") this.setSpace(false);
     else if (event.key === "Alt") this.setAlt(false);
   };
 }

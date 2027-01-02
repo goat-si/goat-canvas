@@ -1,5 +1,5 @@
 import { isImeKey } from "../interaction/ime.ts";
-import { type ButtonHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ButtonHTMLAttributes, type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
 import { useT } from "../app/locale.ts";
 import { type Color, formatColor, parseColor } from "../core/color.ts";
 import { resolveTokenValue } from "../core/tokens.ts";
@@ -9,11 +9,11 @@ import { addToNumber } from "./number.ts";
 import { useScrub } from "./useScrub.ts";
 
 /** `tip` shows the label and its keys as a hint next to the button. It needs a parent that does not clip. */
-export function IconButton({ icon, label, keys, tip, className = "", ...rest }: { icon: IconName; label: string; keys?: string; tip?: "up" | "down" } & ButtonHTMLAttributes<HTMLButtonElement>) {
+export function IconButton({ icon, label, keys, tip, className = "", ref, ...rest }: { icon: IconName; label: string; keys?: string; tip?: "up" | "down"; ref?: Ref<HTMLButtonElement> } & ButtonHTMLAttributes<HTMLButtonElement>) {
   const t = useT();
   const translated = t(label);
   return (
-    <button type="button" className={`icon-button ${className}`} aria-label={translated} title={tip ? undefined : keys ? `${translated} (${keys})` : translated} {...rest}>
+    <button ref={ref} type="button" className={`icon-button ${className}`} aria-label={translated} title={tip ? undefined : keys ? `${translated} (${keys})` : translated} {...rest}>
       <Icon name={icon} />
       {tip && <span className={`tip is-${tip}`} aria-hidden="true">{translated}{keys && <kbd>{keys}</kbd>}</span>}
     </button>

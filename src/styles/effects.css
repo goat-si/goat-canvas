@@ -38,7 +38,7 @@
 .inspector .effect .grid-4 .field-short { left: 6px; }
 .inspector .effect .grid-4 input { padding-inline: 17px 5px; }
 .inspector .effect { border-bottom-width: 0.5px; }
-@media (pointer: coarse), (max-width: 420px) {
+@media (pointer: coarse) {
   .gradient-track { padding: 6px 22px 22px; }
   .gradient-track .gradient-bar { height: 22px; }
   .gradient-handle { width: 44px; height: 44px; }

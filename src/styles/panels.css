@@ -1,5 +1,5 @@
 .panel { display: flex; flex-direction: column; min-height: 0; background: var(--panel); z-index: 20; }
-.panel.is-left { grid-area: left; width: 248px; border-radius: 14px 0 0 14px; box-shadow: inset 1px 0 var(--well-rim), inset 0 1px var(--well-rim-top); overflow: hidden; }
+.panel.is-left { grid-area: left; width: 248px; border-right: var(--hairline-width) solid var(--line); overflow: hidden; }
 .panel.is-right { grid-area: right; width: 284px; border-left: var(--hairline-width) solid var(--line); }
 .panel h2 { font-size: 12px; font-weight: 600; color: var(--ink); }
 .panel-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
@@ -203,14 +203,23 @@
 
 .sheet-grip { display: none; }
 @media (max-width: 859px) {
-  .panel.is-left, .panel.is-right { position: absolute; top: var(--top); bottom: 0; width: min(300px, calc(100% - 44px)); box-shadow: var(--shadow-pop); }
+  .panel.is-left, .panel.is-right { position: absolute; top: var(--top); bottom: 0; width: min(300px, calc(100% - 44px)); border: 0; box-shadow: var(--shadow-pop); }
   .panel.is-left { left: 0; }
   .panel.is-right { right: 0; }
 }
-/* In a dock or on a phone a panel is a sheet under the canvas, so that a change and its result are seen together. */
-@media (max-width: 520px) {
+@media (min-width: 721px) and (max-width: 859px) {
+  .workspace { --drawer-w: min(300px, calc(100% - 44px)); --drawer-l: 0px; --drawer-r: 0px; }
+  .workspace:has(.panel.is-left) { --drawer-l: var(--drawer-w); }
+  .workspace:has(.panel.is-right) { --drawer-r: var(--drawer-w); }
+}
+/* In a dock (<=720px) or on a phone a panel is a 3-stage bottom sheet under the canvas. */
+@media (max-width: 720px) {
   .workspace { grid-template: var(--top) minmax(0, 1fr) auto / minmax(0, 1fr); grid-template-areas: "top" "stage" "sheet"; }
-  .panel.is-left, .panel.is-right { position: relative; top: auto; grid-area: sheet; width: auto; height: min(var(--sheet, 50vh), 100vh - var(--top) - 160px); border: 0; border-top: var(--hairline-width) solid var(--line-strong); border-radius: 12px 12px 0 0; box-shadow: 0 -6px 20px light-dark(rgb(18 20 24 / 0.08), rgb(0 0 0 / 0.35)); }
+  .workspace[data-sheet-stage="peek"] { --sheet-height: 132px; }
+  .workspace[data-sheet-stage="half"] { --sheet-height: 45dvh; }
+  .workspace[data-sheet-stage="expanded"] { --sheet-height: 75dvh; }
+  .panel.is-left, .panel.is-right { position: relative; top: auto; grid-area: sheet; width: auto; height: min(var(--sheet, var(--sheet-height, 45dvh)), calc(100dvh - var(--top) - 96px)); border: 0; border-top: var(--hairline-width) solid var(--line-strong); border-radius: 12px 12px 0 0; box-shadow: 0 -6px 20px light-dark(rgb(18 20 24 / 0.08), rgb(0 0 0 / 0.35)); transition: height 180ms var(--overlay-ease); }
+  .workspace[data-sheet-dragging="true"] .panel { transition: none; }
   .sheet-grip { display: grid; place-items: center; flex: none; height: 18px; border-radius: 12px 12px 0 0; cursor: ns-resize; touch-action: none; }
   .sheet-grip::after { content: ""; width: 36px; height: 4px; border-radius: 2px; background: var(--line-strong); }
   .sheet-grip:hover::after { background: var(--ink-3); }
@@ -218,8 +227,13 @@
   .tabs { margin-top: 0; }
   .pages { max-height: 40%; }
   .pages > header { min-height: 30px; }
+  .workspace[data-sheet-stage="peek"] .pages,
+  .workspace[data-sheet-stage="peek"] .layers > .search,
+  .workspace[data-sheet-stage="peek"] .row-actions,
+  .workspace[data-sheet-stage="peek"] .sync { display: none; }
+  .workspace[data-sheet-stage="peek"] .layers > header { min-height: 28px; padding-top: 0; }
 }
-@media (pointer: coarse), (max-width: 420px) {
+@media (pointer: coarse) {
   .row, .row-name, .twist { height: 44px; }
   .twist { width: 44px; }
   .guides { left: 22px; }

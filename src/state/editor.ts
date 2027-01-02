@@ -3,7 +3,7 @@ import type { PaletteId } from "../styles/goat2Palettes.ts";
 import { readTheme, type Theme } from "../app/preferences.ts";
 import { addComment, type CommentAnchor, deleteComment, replyToComment, resolveComment } from "../core/comments.ts";
 import { diffDocs, EMPTY_HISTORY, type History, record, replay, step } from "../core/history.ts";
-import { addPage, createDoc, deletePage, renamePage } from "../core/pages.ts";
+import { addPage, createDoc, deletePage, renameDoc, renamePage } from "../core/pages.ts";
 import { applyLayerPatches, PatchError, settle } from "../core/patch.ts";
 import { dismissConflictCopy, listConflictCopies, restoreConflictCopy } from "../storage/conflicts.ts";
 import { withTimeout } from "../storage/conflictCopies.ts";
@@ -19,10 +19,11 @@ export type Tool = "select" | "hand" | "frame" | "box" | "text" | "comment";
 export type RightTab = "design" | "code" | "comments";
 export type Modal = "palette" | "import" | "templates" | "present" | "shortcuts";
 export type PanelSide = "left" | "right";
+export type SheetStage = "peek" | "half" | "expanded";
 /** Under this width the panels take turns, because two of them would leave no canvas. */
 export const NARROW = 860;
 /** Up to this width a panel is a sheet under the canvas. The style sheets use the same number. */
-export const SHEET = 520;
+export const SHEET = 720;
 
 /** The newest change that did not come from this window. */
 export interface OutsideChange {
@@ -81,6 +82,7 @@ export interface EditorState {
   readonly rightTab: RightTab;
   readonly leftOpen: boolean;
   readonly rightOpen: boolean;
+  readonly sheetStage: SheetStage;
   readonly dotGrid: boolean;
   readonly wheelMode: WheelMode;
   readonly theme: Theme;
@@ -114,7 +116,7 @@ export class Editor {
     const wide = typeof innerWidth === "number" ? innerWidth : 1440;
     this.state = {
       phase: { name: "loading" }, doc, pageId: doc.pages[0]!.id, selection: [], editingId: null, typed: false, tool: "select", history: EMPTY_HISTORY, status: { state: "saved" }, storage: null,
-      drafts: [], conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= NARROW, wheelMode: "auto", dotGrid: false,
+      drafts: [], conflicts: [], toasts: [], openComment: null, rightTab: "design", leftOpen: wide >= 1100, rightOpen: wide >= NARROW, sheetStage: "half", wheelMode: "auto", dotGrid: false,
       palette: "stock", theme: typeof document === "undefined" ? "system" : readTheme(), dialog: null, modal: null, outside: null,
     };
   }
@@ -252,8 +254,22 @@ export class Editor {
     const { leftOpen, rightOpen } = this.state;
     const alone = innerWidth < NARROW;
     this.cleared = null;
-    if (side === "left") this.set({ leftOpen: !leftOpen, ...(alone ? { rightOpen: false } : {}) });
-    else this.set({ rightOpen: !rightOpen, ...(alone ? { leftOpen: false } : {}) });
+    if (side === "left") {
+      const opening = !leftOpen;
+      this.set({ leftOpen: opening, ...(alone ? { rightOpen: false } : {}), ...(opening ? { sheetStage: "half" } : {}) });
+    } else {
+      const opening = !rightOpen;
+      this.set({ rightOpen: opening, ...(alone ? { leftOpen: false } : {}), ...(opening ? { sheetStage: "half" } : {}) });
+    }
+  }
+  setSheetStage(sheetStage: SheetStage): void {
+    this.set({ sheetStage });
+  }
+  collapseSheetToPeek(): void {
+    const { leftOpen, rightOpen, sheetStage } = this.state;
+    if (innerWidth <= SHEET && (leftOpen || rightOpen) && sheetStage !== "peek") {
+      this.set({ sheetStage: "peek" });
+    }
   }
   /** Clears the view for the canvas, and brings the same panels back. */
   togglePanels(): void {
@@ -282,7 +298,12 @@ export class Editor {
   }
   openRight(rightTab: RightTab): void {
     this.cleared = null;
-    this.set({ rightTab, rightOpen: true, ...(innerWidth < NARROW ? { leftOpen: false } : {}) });
+    const opening = !this.state.rightOpen;
+    this.set({ rightTab, rightOpen: true, ...(innerWidth < NARROW ? { leftOpen: false } : {}), ...(opening ? { sheetStage: "half" } : {}) });
+  }
+
+  renameDoc(name: string): void {
+    this.changePages(renameDoc(this.state.doc, name), "Rename document");
   }
 
   openPage(pageId: string): void {

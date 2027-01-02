@@ -216,7 +216,7 @@ test("routes guarded component tools and the separate Present and Chat shortcuts
 test("sends the selected layer to the chat as a chip", async ({ page }) => {
   const app = await embed(page, BRIDGE);
   await app.locator("[data-layer-id]", { hasText: /^Choose Team$/ }).click();
-  await app.getByRole("button", { name: "Send to GOAT Chat" }).first().click();
+  await app.getByRole("button", { name: "Add to chat" }).first().click();
   await expect(app.getByTestId("toast")).toContainText('"Choose plan" added to your message');
   const [chip] = await page.evaluate(() => (window as any).host.chips);
   expect(chip).toMatchObject({ appId: "goat-canvas", kind: "layer", label: "Choose plan", meta: { frameId: "demo-pricing", frameName: "Pricing card", tag: "button", text: "Choose Team", rev: 1 } });
@@ -230,7 +230,7 @@ test("says that nothing is saved without a bridge, and offers copies by hand", a
   await app.getByRole("button", { name: "Save PNG" }).click();
   await expect(app.getByRole("dialog").getByRole("img")).toBeVisible();
   await app.getByRole("dialog").getByRole("button", { name: "Close" }).click();
-  await app.getByRole("button", { name: "Send to GOAT Chat" }).first().click();
+  await app.getByRole("button", { name: "Add to chat" }).first().click();
   await expect(app.getByTestId("toast").or(app.getByRole("dialog"))).toContainText(/copied for chat|Select the text/);
 });
 test("offers the current theme as selectable CSS when the host denies clipboard and downloads", async ({ page }) => {
@@ -282,3 +282,33 @@ for (const [how, leave] of Object.entries(LEAVING)) {
     await expect.poll(stored).toContain("Typed inside GOAT");
   });
 }
+
+test.describe("embedded coarse-pointer touch topbar", () => {
+  test.use({ viewport: { width: 390, height: 820 }, hasTouch: true, isMobile: true });
+  test("keeps 52px topbar height with zero clipped buttons on embedded touch devices", async ({ page }) => {
+    const app = await embed(page, BRIDGE);
+    await expect(app.getByTestId("save-status")).toHaveText("Saved");
+    const metrics = await app.locator(".top-bar").evaluate((bar) => {
+      const barRect = bar.getBoundingClientRect();
+      const buttons = [...bar.querySelectorAll("button")].filter((el) => {
+        if (el.closest(".menu")) return false;
+        const s = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return s.display !== "none" && r.width > 0 && r.height > 0;
+      });
+      const minTop = Math.min(...buttons.map((b) => b.getBoundingClientRect().top));
+      const maxBottom = Math.max(...buttons.map((b) => b.getBoundingClientRect().bottom));
+      return {
+        embedded: document.documentElement.dataset.embedded,
+        barHeight: Math.round(barRect.height),
+        minTop: Math.round(minTop),
+        maxBottom: Math.round(maxBottom),
+        barBottom: Math.round(barRect.bottom),
+      };
+    });
+    expect(metrics.embedded).toBe("true");
+    expect(metrics.barHeight).toBe(52);
+    expect(metrics.minTop).toBeGreaterThanOrEqual(0);
+    expect(metrics.maxBottom).toBeLessThanOrEqual(metrics.barBottom + 1);
+  });
+});

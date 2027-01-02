@@ -251,7 +251,7 @@ test.describe("Production GOAT Bridge E2E Journey", () => {
     expect(selRes.value.live).toBe(true);
     expect(selRes.value.selection[0]).toMatchObject({ id: cta.id, kind: "layer", text: "Start Pro Plan" });
 
-    await app.getByRole("button", { name: "Send to GOAT Chat" }).first().click();
+    await app.getByRole("button", { name: "Add to chat" }).first().click();
     await expect(app.getByTestId("toast")).toContainText("added to your message");
     const chips = await page.evaluate(() => (window as any).host.chips);
     expect(chips).toHaveLength(1);

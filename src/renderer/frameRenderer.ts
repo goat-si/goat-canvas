@@ -16,6 +16,7 @@ type Preview = {
 const rootRule = Object.entries(ROOT_STYLES).map(([name, value]) => `${name}:${value}`).join(";");
 export const SHADOW_CSS = `${BASELINE_CSS}
 .artboard{all:initial;display:block;box-sizing:border-box;position:relative;width:100%;height:100%;overflow:hidden;${rootRule}}
+.artboard:lang(ko),[lang="ko" i],[lang^="ko-" i]{word-break:keep-all}
 [data-goat-hidden]{display:none!important}
 [data-goat-editing]{outline:none;white-space:pre-wrap!important;text-transform:none!important;cursor:text;min-width:1ch;user-select:text;-webkit-user-select:text}
 `;

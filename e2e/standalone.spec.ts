@@ -49,8 +49,8 @@ test("switches between light, dark and system, and remembers the choice", async 
   await open(page);
   const canvas = page.locator(".stage");
   const light = await canvas.evaluate((element) => getComputedStyle(element).backgroundColor);
-  await page.getByTestId("theme").click();
-  await page.getByTestId("theme").click();
+  await page.getByTestId("canvas-menu").click();
+  await page.getByTestId("theme-dark").click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   const dark = await canvas.evaluate((element) => getComputedStyle(element).backgroundColor);
   expect(dark).not.toBe(light);
@@ -101,9 +101,14 @@ test("adds preset artboards and draws a free one", async ({ page }) => {
   await page.getByRole("button", { name: "Zoom options" }).press("Enter");
   await expect(page.getByRole("menuitem", { name: "Fit all artboards" })).toBeFocused();
   await page.keyboard.press("ArrowUp");
-  await expect(page.getByRole("menuitemradio", { name: "Always scroll" })).toBeFocused();
+  await expect(page.getByRole("menuitem", { name: "200%" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "Zoom options" })).toBeFocused();
+  await page.getByTestId("canvas-menu").press("Enter");
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByRole("menuitemradio", { name: "Always scroll" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("canvas-menu")).toBeFocused();
   await page.getByRole("button", { name: "Tablet 834 × 1194" }).click();
   const { frames } = await tool(page, "list_frames");
   expect(frames.at(-1)).toMatchObject({ name: "Tablet", width: 834, height: 1194 });

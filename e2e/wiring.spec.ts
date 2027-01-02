@@ -42,7 +42,7 @@ test("imports the previewed Tailwind layers and resets a removed corner without 
   await open(page);
   await page.keyboard.press("ControlOrMeta+Quote");
   await expect(page.getByTestId("viewport")).toHaveCSS("background-image", /radial-gradient/);
-  await page.getByRole("button", { name: "Zoom options" }).click();
+  await page.getByTestId("canvas-menu").click();
   await page.getByRole("menuitemcheckbox", { name: /Dot grid/ }).click();
   await expect(page.getByTestId("viewport")).toHaveCSS("background-image", "none");
   await page.getByRole("button", { name: "Show minimap" }).click();
