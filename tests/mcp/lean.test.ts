@@ -83,6 +83,32 @@ describe("short answers", () => {
     expect(frames[0]).toMatchObject({ pageId: "page-1", layers: 277, hidden: false, locked: false });
   });
 
+  it("keeps the selection and the list of pages short, and gives all of them if asked", async () => {
+    let selection: string[] = [];
+    const { call, host, screens: [id] } = await inbox({ getSelection: () => selection });
+    selection = [id!];
+    const one = await call("read_selection");
+    expect(one.selection).toEqual([expect.objectContaining({ id, kind: "frame", name: "Inbox" })]);
+    expect(one).not.toHaveProperty("truncated");
+    selection = Object.values(host.getDoc().nodes).filter((node) => node.parentId === id || host.getDoc().nodes[node.parentId ?? ""]?.parentId === id).map((node) => node.id);
+    expect(selection.length).toBeGreaterThan(25);
+    selection = [...selection, ...Object.keys(host.getDoc().nodes).filter((item) => !selection.includes(item)).slice(0, 300)];
+    const many = await call("read_selection");
+    expect(weight(many)).toBeLessThanOrEqual(4000);
+    expect(many).toMatchObject({ total: selection.length, truncated: true, hint: expect.stringContaining("full") });
+    expect(many).not.toHaveProperty("selection");
+    expect(many.lines.split("\n").map((line: string) => line.split(" ")[0])).toEqual(selection.slice(0, many.lines.split("\n").length));
+    expect((await call("read_selection", { full: true })).selection.map((row: { id: string }) => row.id)).toEqual(selection);
+
+    expect((await call("list_frames")).pages).toHaveLength(1);
+    await call("patch_pages", { ops: Array.from({ length: 90 }, (_, i) => ({ op: "create", name: `A page with a name of some length ${i}` })) });
+    const listed = await call("list_frames");
+    expect(weight(listed)).toBeLessThanOrEqual(4000);
+    expect(listed).not.toHaveProperty("pages");
+    expect(listed).toMatchObject({ pagesTotal: 91, pageLines: expect.stringMatching(/^page-1 \(6\) open /) });
+    expect((await call("list_frames", { full: true })).pages).toHaveLength(91);
+  });
+
   it("finds the same drawing under other names and sizes", async () => {
     const { call, screens: [id] } = await inbox();
     const bell = (await call("find_layers", { query: "Icon people", frameId: id, limit: 1 })).layers[0];

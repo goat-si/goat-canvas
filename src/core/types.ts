@@ -101,6 +101,8 @@ export type LayerNodeInput = LayerTreeInput | { readonly html: string } | UseInp
 
 /** Names a layer by what people see instead of by its ID. Every given field has to fit. */
 export interface LayerQuery {
+  /** Exactly this layer. For references in HTML. Operations have `nodeId` for it. */
+  readonly id?: string;
   readonly name?: string;
   readonly text?: string;
   readonly tag?: string;

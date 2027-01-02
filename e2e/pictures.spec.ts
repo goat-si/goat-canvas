@@ -70,7 +70,7 @@ test("an agent can ask for a part, a smaller picture, a sheet, or nothing if not
   expect(await tool(page, "screenshot", { id: "page-1", unless: sheet.key })).toMatchObject({ ids: ["demo-pricing"], unchangedIds: ["demo-hero", "demo-mobile"] });
 });
 
-test("the file server cuts and shrinks as the app does", async ({ page }) => {
+test("the file server cuts a part out of the same picture, and shrinks it", async ({ page }) => {
   // The browser of the tests needs rights that some Linux machines give only to an installed one.
   await findChrome().catch(() => {
     process.env.CHROME_PATH = chromium.executablePath();

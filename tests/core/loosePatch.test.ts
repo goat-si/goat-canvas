@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { exportBriefHtml, exportInlineHtml } from "../../src/core/codegen.ts";
+import { addComment } from "../../src/core/comments.ts";
 import { applyLayerPatches, framesTouchedBy, PatchError } from "../../src/core/patch.ts";
 import { parseFrame, serializeFrame } from "../../src/core/records.ts";
 import { insideMaster, instanceRoot } from "../../src/core/components.ts";
@@ -301,7 +302,7 @@ describe("what must not get lost or mixed up", () => {
     // Only the ID that brief writes, or the same content, leads to a layer with a state or a link.
     const guessed = apply(doc, [{ op: "replace", nodeId: "row", node: { html: bar("B") } }]);
     expect(guessed.doc.nodes.b).toBeUndefined();
-    expect(guessed.notes).toEqual(['replace removed "B" (b) and with it its link']);
+    expect(guessed.notes).toEqual(['replace removed "B" (b) and with it that it was hidden, its link']);
     const brief = exportBriefHtml(doc, "row");
     expect(brief).toContain('<!--hidden, opens side--><button canvas-id="b"');
     expect(apply(doc, [{ op: "replace", nodeId: "row", node: { html: brief.replace("Second", "Help") } }]).doc.nodes.b).toMatchObject({ text: "Help", hidden: true, linkToArtboardId: "side" });
@@ -465,6 +466,126 @@ describe("what a second review found", () => {
   });
 });
 
+describe("what a third review found", () => {
+  const commented = (doc: CanvasDoc, nodeId: string) => addComment(doc, { pageId: "page-1", nodeId }, "Someone", "Look", 1).doc;
+
+  it("does not count an artboard or layer as something inside itself", () => {
+    const twins = apply(sampleDoc(), [{ op: "insert", parentId: "page-1", node: { id: "inbox", tag: "div", name: "Inbox", children: [{ id: "label", tag: "p", name: "Inbox", text: "Inbox" }, { id: "box", tag: "div", name: "Box", children: [{ id: "inner", tag: "div", name: "Inner" }] }] } }]).doc;
+    for (const where of ["inbox", "Inbox"]) {
+      const { doc, found } = apply(twins, [{ op: "delete", find: { name: "Inbox", in: where } }]);
+      expect([found, Boolean(doc.nodes.inbox), Boolean(doc.nodes.label)]).toEqual([[{ op: 0, ids: ["label"] }], true, false]);
+    }
+    expect(apply(twins, [{ op: "update", find: { tag: "div", in: "inbox", nth: 1 }, styles: { gap: 1 } }]).found![0]!.ids).toEqual(["box"]);
+    expect(apply(twins, [{ op: "update", find: { tag: "div", in: "box", nth: 1 }, styles: { gap: 1 } }]).found![0]!.ids).toEqual(["inner"]);
+    // In a page there are artboards too.
+    expect(apply(twins, [{ op: "update", find: { name: "Side", in: "page-1" }, styles: { color: "#ff0000" } }]).found![0]!.ids).toEqual(["side"]);
+    const { doc, created: [copy] } = apply(twins, [{ op: "duplicate", nodeId: "inbox", as: "b", name: "Copy" }, { op: "delete", find: { name: "Inbox", in: "@b" } }]);
+    expect([doc.nodes[copy!]!.name, doc.nodes[copy!]!.children.length, doc.nodes.inbox!.children.length]).toEqual(["Copy", 1, 2]);
+    expect(refusal(twins, [{ op: "insert", parentId: "side", node: { use: "box", set: [{ find: "Box", hidden: true }] } }]).code).toBe("not_found");
+    expect(apply(twins, [{ op: "insert", parentId: "side", node: { use: "box", set: [{ find: "box", styles: { gap: 2 } }, { find: "inner", styles: { gap: 3 } }] } }]).doc.nodes.box!.styles).toEqual({});
+  });
+
+  it("asks when a word is the ID of one layer and the name or text of another", () => {
+    const doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { id: "save", tag: "button", name: "Send", text: "Send" } }, { op: "insert", parentId: "side", node: { id: "other", tag: "button", name: "save" } }]).doc;
+    expect(refusal(doc, [{ op: "delete", find: "save" }])).toMatchObject({ code: "ambiguous", details: { matches: [{ id: "save" }, { id: "other" }] } });
+    expect(apply(doc, [{ op: "delete", find: { name: "save" } }]).doc.nodes.save).toBeDefined();
+    expect(apply(sampleDoc(), [{ op: "delete", find: "row" }]).doc.nodes.row).toBeUndefined();
+    // An ID that is written as one stays one.
+    const { doc: next, created: [box] } = apply(doc, [{ op: "insert", parentId: "hero", node: { html: '<div><use-layer id="save"/></div>' } }]);
+    expect(next.nodes[next.nodes[box!]!.children[0]!]!.text).toBe("Send");
+    expect(refusal(doc, [{ op: "insert", parentId: "hero", node: { html: '<div><use-layer id="nowhere"/></div>' } }])).toMatchObject({ code: "not_found", message: expect.stringContaining("no layer nowhere") });
+  });
+
+  it("keeps state, comments and the changes of instances when layers get a box around them", () => {
+    const base = apply(sampleDoc(), [
+      { op: "toggle", nodeId: "a", hidden: true, locked: true }, { op: "set_link", nodeId: "a", linkToArtboardId: "side" }, { op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side", as: "i" }, { op: "update_text", nodeId: "@i/a", text: "Mine" },
+    ]).doc;
+    const doc = commented(base, "a");
+    const brief = exportBriefHtml(doc, "row");
+    const button = /<!--[^>]*--><button canvas-id="a".*?<\/button>/.exec(brief)![0];
+    for (const inside of [brief.replace(button, `<div data-name="Wrap"><section>${button}</section></div>`), '<div><div data-name="Wrap"><use-layer id="a"/></div><use-layer id="b"/></div>']) {
+      const { doc: next, notes } = apply(doc, [{ op: "replace", nodeId: "row", node: { html: inside } }]);
+      expect(notes).toBeUndefined();
+      expect(next.nodes.a).toMatchObject({ hidden: true, locked: true, linkToArtboardId: "side", text: "First" });
+      expect(next.nodes[next.nodes.row!.children[0]!]!.name).toBe("Wrap");
+      expect(next.nodes.b!.parentId).toBe("row");
+      const instance = next.nodes[next.nodes.side!.children[0]!]!;
+      expect(subtreeIds(next.nodes, instance.id).map((id) => next.nodes[id]!.text).filter(Boolean)).toEqual(["Mine", "Second"]);
+    }
+  });
+
+  it("puts a box around the very layer it replaces", () => {
+    const doc = commented(apply(sampleDoc(), [{ op: "toggle", nodeId: "title", hidden: true }, { op: "set_link", nodeId: "row", linkToArtboardId: "side" }]).doc, "title");
+    for (const [nodeId, code] of [["title", '<div data-name="Wrap"><use-layer id="title"/></div>'], ["row", '<div data-name="Wrap"><p>New</p><use-layer id="row"/></div>'], ["title", `<div data-name="Wrap">${exportBriefHtml(doc, "title").replace("<h1", '<h1 canvas-id="title"')}</div>`]] as const) {
+      const at = doc.nodes.hero!.children.indexOf(nodeId);
+      const { doc: next, notes, created: [box] } = apply(doc, [{ op: "replace", nodeId, node: { html: code } }]);
+      expect(notes, code).toBeUndefined();
+      expect(next.nodes.hero!.children[at]).toBe(box);
+      expect(next.nodes[box!]).toMatchObject({ name: "Wrap" });
+      expect([next.nodes[box!]!.hidden, next.nodes[box!]!.linkToArtboardId]).toEqual([undefined, undefined]);
+      expect({ ...next.nodes[nodeId], parentId: "hero", moves: undefined, edits: undefined }).toEqual({ ...doc.nodes[nodeId], moves: undefined, edits: undefined });
+    }
+  });
+
+  it("copies a part of a layer that stays whole instead of taking it out", () => {
+    const doc = apply(sampleDoc(), [{ op: "insert", parentId: "hero", node: { id: "out", tag: "div", name: "Out", children: [{ id: "card", tag: "div", name: "Card", children: [{ id: "word", tag: "p", text: "Word" }] }] } }, { op: "create_component", nodeId: "card" }]).doc;
+    for (const code of ['<div><use-layer id="word"/><use-layer id="card"/></div>', '<div><use-layer id="card"/><use-layer id="word"/></div>']) {
+      const { doc: next } = apply(doc, [{ op: "replace", nodeId: "out", node: { html: code } }]);
+      expect(next.nodes.card).toMatchObject({ component: true, children: ["word"], parentId: "out" });
+      expect(next.nodes.out!.children.map((id) => next.nodes[id]!.text ?? next.nodes[id]!.name).sort()).toEqual(["Card", "Word"]);
+    }
+    const twice = apply(doc, [{ op: "replace", nodeId: "out", node: { html: '<div><section><use-layer id="card"/></section><use-layer id="card"/></div>' } }]).doc;
+    expect(subtreeIds(twice.nodes, "out").map((id) => [twice.nodes[id]!.component, twice.nodes[id]!.instanceOf].filter(Boolean)).flat().sort()).toEqual(["card", true]);
+  });
+
+  it("carries the state over to another tag, and says what is lost for good", () => {
+    const doc = commented(apply(sampleDoc(), [{ op: "toggle", nodeId: "a", hidden: true, locked: true }, { op: "toggle", nodeId: "b", locked: true }, { op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side", as: "i" }, { op: "update_text", nodeId: "@i/b", text: "Mine" }]).doc, "a");
+    const brief = exportBriefHtml(doc, "row");
+    const tagged = apply(doc, [{ op: "replace", nodeId: "row", node: { html: brief.replace(/<button canvas-id="a"(.*?)<\/button>/, '<a canvas-id="a"$1</a>') } }]);
+    expect(tagged.doc.nodes[tagged.doc.nodes.row!.children[0]!]).toMatchObject({ tag: "a", hidden: true, locked: true });
+    expect(tagged.notes).toEqual(['replace removed "A" (a) and with it the place of a comment']);
+    expect(apply(doc, [{ op: "replace", nodeId: "row", node: { html: "<div><p>New</p></div>" } }]).notes).toEqual([
+      'replace removed "A" (a) and with it that it was hidden, its lock, the place of a comment', 'replace removed "B" (b) and with it its lock, changes in 1 instance',
+    ]);
+    // A comment is as much of a reason not to guess as a link.
+    const plain = commented(sampleDoc(), "a");
+    expect(apply(plain, [{ op: "replace", nodeId: "row", node: { html: '<div><button data-name="A">Else</button></div>' } }]).doc.nodes.a).toBeUndefined();
+  });
+
+  it("limits how many layers one batch reaches, and takes one turn per change of side", () => {
+    const many = (id: string) => ({ id, tag: "div", children: Array.from({ length: 400 }, (_, i) => ({ id: `${id}${i}`, tag: "p", text: "Same" })) });
+    const doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: many("x") }]).doc;
+    const all = (): LoosePatchOp => ({ op: "update", find: { text: "Same" }, all: true, styles: { color: "#ff0000" } });
+    expect(apply(doc, [all(), all()]).changed).toHaveLength(400);
+    expect(refusal(doc, [all(), all(), all()])).toMatchObject({ code: "invalid_op", index: 2, message: expect.stringContaining("more than 1000 layers") });
+  });
+
+  it("exchanges a part of a text in a component and its instances, in any order", () => {
+    const base = apply(sampleDoc(), [{ op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side" }, { op: "instantiate_component", nodeId: "row", parentId: "side" }]).doc;
+    const copies = base.nodes.side!.children.map((id) => base.nodes[id]!.children[0]!);
+    for (const nodeIds of [["a", ...copies], [...copies, "a"]]) {
+      const { doc } = apply(base, [{ op: "update_text", nodeIds, old: "First", text: "1st" }]);
+      expect(["a", ...copies].map((id) => doc.nodes[id]!.text)).toEqual(["1st", "1st", "1st"]);
+    }
+  });
+
+  it("links a copy to another copy of the same batch, and takes a text with @ for a text", () => {
+    const { doc, created: [b, c] } = apply(sampleDoc(), [{ op: "duplicate", nodeId: "side", as: "b" }, { op: "duplicate", nodeId: "row", parentId: "hero", linkToArtboardId: "@b" }, { op: "insert", parentId: "side", node: { id: "who", tag: "p", text: "@jun" } }, { op: "update", find: "@jun", styles: { color: "#ff0000" } }, { op: "update", find: { text: "@jun", in: "Side" }, styles: { gap: 1 } }]);
+    expect(doc.nodes[c!]!.linkToArtboardId).toBe(b);
+    expect(doc.nodes.who!.styles).toEqual({ color: "#ff0000", gap: "1px" });
+    expect(refusal(sampleDoc(), [{ op: "delete", nodeId: "@jun" }]).message).toContain('as: "jun"');
+  });
+
+  it("refuses a malformed search or reference with a word about it", () => {
+    for (const find of [null, 5, [], { name: 5 }, { text: "First", in: 5 }, { like: {} }, { name: "A", nth: "1" }]) {
+      expect(refusal(sampleDoc(), [{ op: "delete", find: find as never }]).code, JSON.stringify(find)).toBe("invalid_op");
+    }
+    for (const node of [{ use: null }, { use: 5 }, { use: { name: 5 } }, { use: { text: "First", in: 5 } }, { use: "row", set: 5 }, { use: "row", set: [null] }, { use: "row", set: [{ find: null }] }, { use: "row", set: [{ find: "a", text: 5 }] }, { use: "row", styles: "color:red" }, { use: "row", name: {} }]) {
+      expect(refusal(sampleDoc(), [{ op: "insert", parentId: "side", node: node as never }]).code, JSON.stringify(node)).toBe("invalid_op");
+    }
+  });
+});
+
 /** What `brief` says must lead back to the same layers, whatever they hold: links, states, comments, components. */
 it.each(Array.from({ length: 120 }, (_, seed) => seed))("brief HTML sent back changes only what was changed in it (seed %i)", (seed) => {
   let state = seed * 104729 + 7;
@@ -546,4 +667,42 @@ it.each(Array.from({ length: 150 }, (_, seed) => seed))("a batch with names does
     fitting.push(byName);
   }
   expect(look(apply(doc, fitting).doc)).toEqual(look(single));
+});
+
+/** Whatever boxes new content puts around layers of the old one, each goes on once, with all that is in it. */
+it.each(Array.from({ length: 80 }, (_, seed) => seed))("layers that new content names stay whole (seed %i)", (seed) => {
+  let state = seed * 7919 + 13;
+  const random = (below: number) => (state = (state * 48271) % 2147483647) % below;
+  let next = 0;
+  const tree = (depth: number): LayerTreeInput => {
+    const id = `k${next++}`;
+    return depth > 2 || random(3) === 0 ? { id, tag: "p", text: `Text ${id}` } : { id, tag: "div", name: `Box ${random(3)}`, children: Array.from({ length: 1 + random(3) }, () => tree(depth + 1)) };
+  };
+  const isMaster = seed % 2 === 0;
+  let doc = apply(sampleDoc(), [{ op: "insert", parentId: "hero", node: { id: "box", tag: "div", name: "Box", children: Array.from({ length: 3 }, () => tree(0)) } }]).doc;
+  const inside = subtreeIds(doc.nodes, "box").slice(1);
+  for (const nodeId of inside) if (random(4) === 0) doc = apply(doc, [random(2) ? { op: "toggle", nodeId, hidden: true, locked: random(2) === 0 } : { op: "set_link", nodeId, linkToArtboardId: "side" }]).doc;
+  if (isMaster) {
+    doc = apply(doc, [{ op: "create_component", nodeId: "box" }, { op: "instantiate_component", nodeId: "box", parentId: "side", as: "i" }]).doc;
+    for (const copy of Object.values(doc.nodes)) if (copy.sourceId && copy.text && random(3) === 0) doc = apply(doc, [{ op: "update_text", nodeId: copy.id, text: `Mine ${copy.sourceId}` }]).doc;
+  }
+  const words = (of: CanvasDoc, id: string) => JSON.stringify(subtreeIds(of.nodes, id).map((item) => { const { name, text, hidden, locked, linkToArtboardId } = of.nodes[item]!; return [name, text, hidden, locked, linkToArtboardId]; }));
+  const copyOf = (of: CanvasDoc, id: string) => Object.values(of.nodes).find((node) => node.sourceId === id);
+
+  const wanted = inside.filter(() => random(3) === 0);
+  const code = (ids: string[], depth: number): string => {
+    if (ids.length === 0) return "<p>New</p>";
+    const cut = random(ids.length + 1);
+    const box = (list: string[]) => `<${["div", "section"][random(2)]!}>${code(list, depth + 1)}</${"x"}>`;
+    return depth > 3 ? ids.map((id) => `<use-layer id="${id}"></use-layer>`).join("") : [ids.slice(0, cut), ids.slice(cut)].map((list) => (random(2) || list.length === 0 ? list.map((id) => `<use-layer id="${id}"></use-layer>`).join("") : box(list).replace(/^<(\w+)>(.*)<\/x>$/s, "<$1>$2</$1>"))).join("");
+  };
+  const wrapper = isMaster || random(2) ? "div" : "section";
+  const html = `<${wrapper}>${code([...wanted].sort(() => random(3) - 1), 0) || "<p>New</p>"}</${wrapper}>`;
+  const { doc: after } = apply(doc, [{ op: "replace", nodeId: "box", node: { html } }]);
+  const isPart = (id: string) => wanted.some((other) => other !== id && subtreeIds(doc.nodes, other).includes(id));
+  for (const id of wanted) {
+    expect(words(after, id), `${id} in ${html}`).toBe(words(doc, id));
+    if (!isMaster || isPart(id)) continue;
+    expect(words(after, copyOf(after, id)!.id), `the copy of ${id} in ${html}`).toBe(words(doc, copyOf(doc, id)!.id));
+  }
 });
