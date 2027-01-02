@@ -16,7 +16,9 @@ import { ancestorsOf, rootIdOf, subtreeIds } from "../core/tree.ts";
 import type { CanvasComment, CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
 import { holdsContent, layersIn, matchLayers } from "../core/find.ts";
 import { type Box, type Picture, pictureKeys, type PictureRequest } from "../core/picture.ts";
+import { brokenLocks } from "../core/locks.ts";
 import type { LoosePatchOp } from "../core/types.ts";
+import type { WorkingMark, WorkingMarks } from "../state/working.ts";
 import { measureFrameLayout } from "../renderer/snapshot.ts";
 import { asManyAsFit, DEFAULT_CHARS, firstThatFits, sizeOf } from "./budget.ts";
 import { getGuide, GUIDE_TOPICS } from "./guides.ts";
@@ -31,6 +33,8 @@ export interface McpHost {
   /** True when a person has the canvas open, so that there is a selection. */
   readonly live: boolean;
   getDoc(): CanvasDoc;
+  /** Shows a person where agents are at work. null where nobody looks on. */
+  readonly working: Pick<WorkingMarks, "mark" | "clear"> | null;
   /** Draws parts, smaller pictures and sheets. */
   picture(request: PictureRequest): Promise<Picture>;
   getPageId(): string;
@@ -403,7 +407,23 @@ function receipts(before: CanvasDoc, ops: readonly LoosePatchOp[], { doc, found 
   };
 }
 
-async function patch(host: McpHost, ops: readonly (LayerPatchOp | LoosePatchOp)[], expectedRev: unknown, label: string, references = false) {
+/** A lock keeps agents out. Whoever means it unlocks the layer in the same call, or says so. */
+function checkLocks(before: CanvasDoc, after: CanvasDoc, unlocked: ReadonlySet<string>, where: string): void {
+  const broken = brokenLocks(before, after, unlocked);
+  if (broken.length === 0) return;
+  const names = broken.slice(0, 5).map((id) => `"${before.nodes[id]!.name.slice(0, 40)}"`).join(", ");
+  throw new ToolError("layer_locked", `${names}${broken.length > 5 ? ` and ${broken.length - 5} more` : ""} ${broken.length === 1 ? "is" : "are"} locked. Nothing was applied`, {
+    path: where, locked: broken.slice(0, 10), total: broken.length, hint: "A person may have locked it on purpose. If you are meant to change it, unlock it first with {op: \"toggle\", locked: false}, or pass overrideLocked: true",
+  });
+}
+
+interface PatchRules {
+  /** HTML may refer to layers of the document. */
+  readonly references?: boolean;
+  readonly overrideLocked?: boolean;
+}
+
+async function patch(host: McpHost, ops: readonly (LayerPatchOp | LoosePatchOp)[], expectedRev: unknown, label: string, { references = false, overrideLocked = false }: PatchRules = {}) {
   validateOps(ops as unknown as readonly Record<string, unknown>[]);
   const before = host.getDoc();
   const direct = framesTouchedBy(before, ops);
@@ -417,6 +437,10 @@ async function patch(host: McpHost, ops: readonly (LayerPatchOp | LoosePatchOp)[
     // also change an existing artboard that wasn't named anywhere in the request.
     const indirect = [...frames, ...Object.keys(before.frames).filter((id) => !doc.frames[id])].filter((id) => before.frames[id] && !direct.includes(id));
     if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev);
+    if (!overrideLocked) {
+      const unlocked = (ops as readonly LoosePatchOp[]).flatMap((op, index) => (op.locked === false ? [op.nodeId, ...(op.nodeIds ?? []), ...(result.found?.find((item) => item.op === index)?.ids ?? [])] : []));
+      checkLocks(before, doc, new Set(unlocked.filter((id) => id !== undefined)), "patch_layers.ops");
+    }
     await host.commit(result, label);
     return {
       applied: ops.length, created, createdIds: created, ...(changed.length > MANY ? { changedTotal: changed.length } : { changed }), dropped: dropped.slice(0, MANY), ...(dropped.length > MANY ? { droppedTotal: dropped.length } : {}), frames, ...receipts(before, ops as readonly LoosePatchOp[], result),
@@ -505,6 +529,8 @@ const BUILTIN_FONT_STACKS: Readonly<Record<string, string>> = {
 function parseFontFamilies(value: string): string[] {
   return splitTopLevel(value, ",").map((item) => item.trim().replace(/^["']|["']$/g, "").trim()).filter(Boolean);
 }
+
+const describeMarks = (marks: readonly WorkingMark[]) => marks.map(({ id, label, until }) => ({ id, ...(label ? { label } : {}), msLeft: Math.max(0, until - Date.now()) }));
 
 /** How many artboards one sheet can show so that they can still be told apart. */
 const MAX_SHEET = 32;
@@ -598,7 +624,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       });
     return foundLayers(doc, found, needle, limit);
   },
-  patch_layers(host, { ops, expectedRev, label }) {
+  patch_layers(host, { ops, expectedRev, label, overrideLocked }) {
     (ops as readonly LoosePatchOp[]).forEach((op, opIndex) => {
       // Somebody can put a row on top of a list. Counting is only safe in a list that is as the caller has read it.
       const { nth, in: where } = typeof op.find === "object" && op.find ? op.find : {};
@@ -606,7 +632,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
         throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}]: find.nth needs expectedRev, so that it counts the layers you have read`, { path: "patch_layers.expectedRev", opIndex });
       }
     });
-    return patch(host, ops, expectedRev, label ? String(label).slice(0, 120) : "Agent edit", true);
+    return patch(host, ops, expectedRev, label ? String(label).slice(0, 120) : "Agent edit", { references: true, overrideLocked });
   },
   import_html(host, { parentId, html, index, viewportWidth, expectedRev, label }) {
     validateImportHtmlSource(String(html), "import_html.html");
@@ -645,6 +671,14 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
   },
   read_asset(host, { id, format }) {
     return readAsset(host.getDoc(), id, format);
+  },
+  mark_working(host, { nodeIds, label, ttlMs }) {
+    const doc = host.getDoc();
+    for (const id of nodeIds) rootOf(doc, id);
+    return { active: describeMarks(host.working?.mark(nodeIds, label, ttlMs) ?? []) };
+  },
+  clear_working(host, { nodeIds }) {
+    return { active: describeMarks(host.working?.clear(nodeIds) ?? []) };
   },
   read_selection(host) {
     const doc = host.getDoc();
@@ -969,7 +1003,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       () => ({ ...answer, loadedFamilies: answer.loadedFamilies.slice(0, 40), documentFamilies: families.slice(0, 20), truncated: true, hint: "Pass familyNames to check the ones you mean" }),
     ]);
   },
-  async patch_pages(host, { ops, expectedRev, label }) {
+  async patch_pages(host, { ops, expectedRev, label, overrideLocked }) {
     validatePageOps(ops);
     const before = host.getDoc();
     let current = before;
@@ -1069,6 +1103,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       checkRev(before, [...allTouchedBefore], expectedRev);
     }
 
+    if (!overrideLocked) checkLocks(before, current, new Set(), "patch_pages.ops");
     const liveFrames = [...framesSet].filter((id) => current.frames[id]);
     const liveChanged = [...changedSet].filter((id) => current.nodes[id]);
     if (current !== before) {
@@ -1133,7 +1168,9 @@ export function createEngine(host: McpHost): McpEngine {
       check(tool.inputSchema, input, bare);
       const work = async () => handlers[bare]!(host, input as Args);
       const writes = !tool.readOnly && (bare !== "comments" || ((input as Args).action ?? "list") !== "list");
-      return host.exclusive ? host.exclusive(writes, work) : work();
+      const value = await (host.exclusive ? host.exclusive(writes, work) : work());
+      if (writes) host.working?.mark((value as { frames?: readonly string[] }).frames ?? []);
+      return value;
     },
   };
 }

@@ -23,6 +23,7 @@ function setup() {
     reply: (id, author, body) => editor.reply(id, author, body, "agent"),
     resolve: (id, resolved) => editor.resolve(id, resolved, "agent"),
     screenshot: async () => ({ dataUrl: "data:image/png;base64,AAAA", width: 2, height: 2 }),
+    working: null,
     picture: async () => ({ dataUrl: "data:image/png;base64,AAAA", width: 2, height: 2, scale: 1 }),
   };
   return { editor, pulses, engine: createEngine(host) };
