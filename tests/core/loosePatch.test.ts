@@ -623,6 +623,8 @@ describe("what the same reviewer found in the fixes", () => {
     }
     const both = apply(base, [{ op: "set_link", nodeId: "in", linkToArtboardId: "hero" }]).doc;
     const taken = apply(both, [{ op: "replace", nodeId: "box", node: { html: '<use-layer id="in"/>' } }]);
+    // Nothing gives way if the layer goes on inside, or the box does.
+    for (const html of ['<div canvas-id="in"><use-layer id="in"/></div>', '<section canvas-id="in"><use-layer id="in"/></section>', '<section canvas-id="in"><use-layer id="box"/></section>']) expect([html, apply(both, [{ op: "replace", nodeId: "box", node: { html } }]).notes]).toEqual([html, undefined]);
     for (const html of ['<div canvas-id="in">First</div>', '<section canvas-id="in">First</section>']) expect(apply(both, [{ op: "replace", nodeId: "box", node: { html } }]).notes?.join()).toContain('the link of "In" (in) took the place');
     expect([taken.doc.nodes.in!.linkToArtboardId, taken.notes]).toEqual(["hero", ['the link of "In" (in) took the place of the one of "Box" (box)']]);
   });

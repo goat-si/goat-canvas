@@ -692,9 +692,9 @@ function replaceLayer(context: Context, op: LoosePatchOp): void {
     if (one?.linkToArtboardId && node.linkToArtboardId && one.linkToArtboardId !== node.linkToArtboardId) context.notes.push(`the link of "${one.name}" (${one.id}) took the place of the one of "${node.name}" (${node.id})`);
   };
   if (!layer.use && layer.id === undefined && layer.tag === node.tag && !isWrapped && !isInner) {
-    tellLink(inner);
     replace(context, node.id, layer);
     follow(context, layer, node.id);
+    if (inner && replacing.followed.has(inner.id)) tellLink(inner);
     finish();
     return;
   }
@@ -715,8 +715,9 @@ function replaceLayer(context: Context, op: LoosePatchOp): void {
   // The place keeps its state and its link, whatever stands in it, unless the layer is still there. In an instance they are changes of its own.
   const own = draft.nodes[kept ?? ""];
   if (!replacing.taken.has(node.id)) context.edits.push({ root: id, set: [], own: { ...stateOf(node), ...(own ? stateOf(own) : {}) } });
-  tellLink(own ?? inner);
   follow(context, layer, id);
+  // Both links stay if the box goes on inside, or the layer itself does.
+  if (!replacing.taken.has(node.id)) tellLink(own ?? (inner && replacing.followed.has(inner.id) ? inner : undefined));
   context.leftover.push(node.id);
   finish();
   context.replaced = id;
