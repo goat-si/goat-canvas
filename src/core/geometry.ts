@@ -238,6 +238,28 @@ export function alignLayerPatches(doc: CanvasDoc, nodeIds: readonly string[], mo
   });
 }
 
+/** Patches that move artboards and absolute layers by these distances in px. Layers whose place cannot be told are left out. */
+export function moveLayerPatches(doc: CanvasDoc, moves: readonly { readonly id: string; readonly x: number; readonly y: number }[], options: GeometryOptions = {}): LayerPatchOp[] {
+  return moves.flatMap(({ id, x, y }): LayerPatchOp[] => {
+    const rect = layerRect(doc, id, options);
+    if (!rect || !isFree(doc, id)) return [];
+    const styles = Object.assign({}, ...([["x", x], ["y", y]] as const).map(([axis, by]) => (Math.abs(by) < EXACT ? {} : shift(doc, id, axis, by, rect, options) ?? {}))) as StyleInput;
+    return Object.keys(styles).length > 0 ? [{ op: "update_style", nodeId: id, styles }] : [];
+  });
+}
+/** Whether a layer can be moved on this axis by changing its styles. A layer that stands where a transform puts it cannot, without a place in px. */
+export function canMove(doc: CanvasDoc, id: string, axis: Axis, options: GeometryOptions = {}): boolean {
+  const rect = layerRect(doc, id, options);
+  return rect !== null && isFree(doc, id) && shift(doc, id, axis, 1, rect, options) !== null;
+}
+/** The box that a layer on its own lines up with, or null when its place cannot be told. */
+export function areaAround(doc: CanvasDoc, id: string, options: GeometryOptions = {}): Rect | null {
+  const holder = Object.hasOwn(doc.nodes, id) ? holderOf(doc, id) : null;
+  return holder && layerRect(doc, holder.id, options);
+}
+/** Artboards and absolute layers have a place of their own. Everything else follows the layout of its parent. */
+export const hasOwnPlace = (doc: CanvasDoc, id: string): boolean => Object.hasOwn(doc.nodes, id) && isFree(doc, id);
+
 function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const half = Math.floor(sorted.length / 2);
@@ -256,7 +278,7 @@ function crossAlign(rects: readonly Rect[], axis: Axis): string {
 /** Whether a transform only moves its layer, so that a measured place already holds all of it. */
 const onlyShifts = (styles: StyleMap) => MOVED.every((name) => isNone(styles[name]) || name === "translate" || (name === "scale" && /^1( 1)*$/.test(styles[name]!)) || (name === "rotate" && /^0(deg)?$/.test(styles[name]!)) || (name === "transform" && /^(translate(X|Y|Z|3d)?\([^()]*\) ?)+$/i.test(styles[name]!)));
 /** Inside a turned or scaled box, distances on the canvas are not the distances of its layers. */
-const isUpright = (doc: CanvasDoc, id: string) => ancestorsOf(doc, id).every((node) => onlyShifts(node.styles));
+export const isUpright = (doc: CanvasDoc, id: string) => ancestorsOf(doc, id).every((node) => onlyShifts(node.styles));
 
 const inPx = (rect: Rect, axis: Axis): StyleInput => ({ [SIZE[axis]]: `${round(rect[SIZE[axis]])}px` });
 

@@ -124,7 +124,8 @@ Any container layer or artboard without nested components can become a reusable 
 1. **Promote**: \`create_component({ nodeId, expectedRev })\` marks a frame or container as a master (\`component: true\`).
 2. **Instantiate**: \`instantiate_component({ nodeId, parentId, index?, expectedRev })\` creates a linked instance (\`instanceOf: masterId\`) whose descendants map back via \`sourceId\`. Pass a page ID as \`parentId\` to instantiate a frame component as a new artboard.
 3. **Override locally**: Edit an instance or descendant with \`patch_layers\` (\`update_text\`, \`update_style\`, \`update_attrs\`, \`rename\`, \`toggle\`, \`set_link\`). Changed fields are recorded in \`overrides[]\` and stay preserved when the master updates.
-4. **Detach**: Use \`patch_layers\` with \`{ op: "detach_instance", nodeId }\` before structurally inserting, moving, duplicating, or deleting child layers inside an instance.
+4. **Find and reset**: \`list_components()\` lists all masters with their instances and texts. \`reset_instance_overrides({ nodeId, fields? })\` gives an instance back to its master, or only fields such as \`["text"]\`.
+5. **Detach**: Use \`patch_layers\` with \`{ op: "detach_instance", nodeId }\` before structurally inserting, moving, duplicating, or deleting child layers inside an instance.
 
 ## Revision Guards on Propagation
 When editing a master component whose instances live on other artboards, propagation updates every linked artboard in the same transaction. Supply \`expectedRev\` as \`{ [masterFrameId]: rev, [instanceFrameId]: rev }\`. On a conflict, read the \`details.currentRev\` map and retry.`,

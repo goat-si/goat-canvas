@@ -20,6 +20,7 @@ import type { LoosePatchOp } from "../core/types.ts";
 import { measureFrameLayout } from "../renderer/snapshot.ts";
 import { asManyAsFit, DEFAULT_CHARS, firstThatFits, sizeOf } from "./budget.ts";
 import { getGuide, GUIDE_TOPICS } from "./guides.ts";
+import { arrangeOps, listComponents, readAsset } from "./parts.ts";
 import { foundLayers, listFrames, listPages, readBrief, readOutline, readSelection } from "./reading.ts";
 import { NAMESPACE, type Schema, TOOLS } from "./schemas.ts";
 
@@ -162,7 +163,7 @@ const NEEDS: Readonly<Record<string, readonly (readonly [field: string, type: "t
   insert: [["parentId", "text"], ["node", "object"]], replace: [["node", "object"]], update_style: [["styles", "object"]], update_text: [["text", "string"]],
   update_attrs: [["attrs", "object"]], rename: [["name", "string"]], instantiate_component: [["parentId", "text"]], move: [["parentId", "text"]],
 };
-const OPS = new Set(["insert", "update", "replace", "arrange", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete", "create_component", "instantiate_component", "detach_instance", "set_link"]);
+const OPS = new Set(["insert", "update", "replace", "arrange", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete", "create_component", "instantiate_component", "detach_instance", "set_link", "reset_overrides"]);
 
 function validateOps(ops: readonly Record<string, unknown>[]): void {
   const nonEmpty = (value: unknown) => typeof value === "string" && value.trim().length > 0;
@@ -375,6 +376,8 @@ function checkTokenHash(doc: CanvasDoc, expected: unknown): void {
 const SHORT_COPY = 30;
 /** Of more operations with `find` than this, an answer shows the first ones. */
 const MANY = 20;
+
+const MAKES: ReadonlySet<unknown> = new Set(["insert", "replace", "duplicate", "instantiate_component"]);
 
 /** What the next edit needs to know about the layers that `find` and `duplicate` have led to. */
 function receipts(before: CanvasDoc, ops: readonly LoosePatchOp[], { doc, found = [], copies = [], notes = [] }: PatchResult) {
@@ -594,6 +597,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     return foundLayers(doc, found, needle, limit);
   },
   patch_layers(host, { ops, expectedRev, label }) {
+    // The caller knows what is in a layer that the batch itself makes.
     const made = new Set<unknown>();
     (ops as readonly LoosePatchOp[]).forEach((op, opIndex) => {
       // Somebody can put a row on top of a list. Counting is only safe in a list that is as the caller has read it.
@@ -601,7 +605,8 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       if (nth !== undefined && (expectedRev === undefined || expectedRev === null) && !(where?.startsWith("@") && made.has(where.slice(1).split("/", 1)[0]))) {
         throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}]: find.nth needs expectedRev, so that it counts the layers you have read`, { path: "patch_layers.expectedRev", opIndex });
       }
-      made.add(op.as);
+      if (MAKES.has(op.op)) made.add(op.as);
+      else made.delete(op.as);
     });
     return patch(host, ops, expectedRev, label ? String(label).slice(0, 120) : "Agent edit", true);
   },
@@ -625,11 +630,29 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
   instantiate_component(host, { nodeId, parentId, index, expectedRev }) {
     return patch(host, [{ op: "instantiate_component", nodeId, parentId, index }], expectedRev, "Create instance");
   },
+  list_components(host) {
+    const doc = host.getDoc();
+    return { ...freshnessMeta(doc, host.getPageId()), ...listComponents(doc) };
+  },
+  reset_instance_overrides(host, { nodeId, fields, expectedRev }) {
+    return patch(host, [{ op: "reset_overrides", nodeId, ...(fields ? { fields } : {}) }], expectedRev, "Reset instance");
+  },
+  arrange_layers(host, { nodeIds, mode, gap, expectedRev }) {
+    const doc = host.getDoc();
+    for (const id of nodeIds) rootOf(doc, id);
+    const ops = arrangeOps(doc, [...new Set(nodeIds as string[])], mode, gap);
+    if (ops.length > 0) return patch(host, ops, expectedRev, "Arrange layers");
+    checkRev(doc, framesTouchedBy(doc, [{ op: "update", nodeIds }]), expectedRev);
+    return { applied: 0, changed: [], summary: "Everything is already in place" };
+  },
+  read_asset(host, { id, format }) {
+    return readAsset(host.getDoc(), id, format);
+  },
   read_selection(host, { full }) {
     const doc = host.getDoc();
     return readSelection(doc, { ...freshnessMeta(doc, host.getPageId()), live: host.live }, host.getSelection().filter((id) => doc.nodes[id]), full === true);
   },
-  async screenshot(host, { id, ids, scale = 1, maxWidth, region, pad, unless }) {
+  async screenshot(host, { id, ids, scale = 1, maxWidth, region, pad, background, unless }) {
     const doc = host.getDoc();
     if ((id === undefined) === (ids === undefined)) throw new ToolError("invalid_args", "Give either id or ids", { path: "screenshot.id" });
     const page = doc.pages.find((item) => item.id === id);
@@ -637,14 +660,14 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     if (wanted.length === 0) throw new ToolError("screenshot_failed", `The page ${id} has no artboard to show`);
     for (const item of wanted) rootOf(doc, item);
     if (region && wanted.length > 1) throw new ToolError("invalid_args", "region goes with one artboard or layer", { path: "screenshot.region" });
-    const request: PictureRequest = { ids: wanted, scale, ...(maxWidth !== undefined ? { maxWidth } : {}), ...(region ? { region: region as Box } : {}), ...(pad ? { pad } : {}) };
+    const request: PictureRequest = { ids: wanted, scale, ...(maxWidth !== undefined ? { maxWidth } : {}), ...(region ? { region: region as Box } : {}), ...(pad ? { pad } : {}), ...(background === "transparent" ? { transparent: true } : {}) };
     const keys = pictureKeys(doc, request);
     const known = new Set(typeof unless === "string" ? unless.split(".") : []);
     const isSheet = ids !== undefined || page !== undefined;
     const head = { ...(isSheet ? {} : { id }), key: keys.join(".") };
     const fresh = wanted.filter((_, i) => !known.has(keys[i]!));
     if (fresh.length === 0) return { ...head, unchanged: true };
-    const isWhole = !isSheet && maxWidth === undefined && !region && !pad && Number.isInteger(scale);
+    const isWhole = !isSheet && maxWidth === undefined && !region && !pad && !request.transparent && Number.isInteger(scale);
     try {
       if (isWhole) return { ...head, scale, mimeType: "image/png", ...(await host.screenshot(wanted[0]!, scale as 1 | 2)) };
       const { dataUrl, width, height, scale: drawn } = await host.picture({ ...request, ids: fresh });
