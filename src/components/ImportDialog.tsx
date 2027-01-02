@@ -2,7 +2,8 @@ import { isImeKey } from "../interaction/ime.ts";
 import { useDeferredValue, useMemo, useState } from "react";
 import { useT } from "../app/locale.ts";
 import { importHtml, type ImportOptions } from "../core/importHtml.ts";
-import type { LayerNodeInput } from "../core/types.ts";
+import { guessJsx, JsxError, jsxToHtml } from "../core/jsx.ts";
+import type { LayerNodeInput, LayerTreeInput } from "../core/types.ts";
 import { frameOf, isLocked } from "../core/tree.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { IconButton, Segments } from "./controls.tsx";
@@ -18,11 +19,38 @@ function layerCount(node: LayerNodeInput): number {
   return "html" in node || "use" in node ? 0 : 1 + (node.children ?? []).reduce((total, child) => total + layerCount(child), 0);
 }
 
-export function previewImport(source: string, options: ImportOptions = {}) {
-  if (!/<[a-z]/i.test(source)) return { root: null, layers: 0, dropped: [], note: source.trim() ? "Paste HTML with at least one element." : null };
-  const { root, dropped } = importHtml(source, options);
-  const note = /\breturn\s*\(|=>\s*[({]/.test(source) ? "For React, paste the rendered HTML." : null;
-  return { root, layers: root ? layerCount(root) : 0, dropped, note };
+interface ImportReport {
+  readonly root: LayerTreeInput | null;
+  readonly layers: number;
+  readonly dropped: readonly string[];
+  /** Why nothing can be imported, with the values that the words have room for. */
+  readonly note: string | null;
+  readonly values?: Readonly<Record<string, string | number>>;
+}
+
+const PROBLEMS = {
+  value: "Line {line}: only the running program knows {part}. Write the value itself, or paste the rendered HTML.",
+  component: "Line {line}: {part} is a component of the program. Paste the HTML that it renders.",
+  several: "Line {line}: here begins a second piece of JSX. Paste only the one you want.",
+  code: "Line {line}: this JSX cannot be read.",
+} as const;
+
+export function previewImport(source: string, options: ImportOptions = {}): ImportReport {
+  const nothing = { root: null, layers: 0, dropped: [] };
+  let html = source;
+  const guess = guessJsx(source);
+  if (guess !== "none") {
+    try {
+      html = jsxToHtml(source);
+    } catch (error) {
+      if (!(error instanceof JsxError)) throw error;
+      // Some HTML has a word of JSX in it and is none. Then it is read as what it is.
+      if (guess === "certain" || error.kind !== "code") return { ...nothing, note: PROBLEMS[error.kind], values: { line: error.line, part: error.part } };
+    }
+  }
+  if (!/<[a-z]/i.test(html)) return { ...nothing, note: source.trim() ? "Paste HTML with at least one element." : null };
+  const { root, dropped } = importHtml(html, options);
+  return { root, layers: root ? layerCount(root) : 0, dropped, note: null };
 }
 
 export function ImportDialog() {
@@ -65,14 +93,14 @@ export function ImportDialog() {
   return (
     <Modal label={t("Import HTML")} className="import" onClose={close}>
       <header><h2>{t("Import HTML")}</h2><IconButton icon="close" label={t("Close")} onClick={close} /></header>
-      <p>{t("Paste HTML or choose a file. Inline CSS and supported Tailwind utilities become editable layers. Scripts, style sheets and external images are removed.")}</p>
-      <textarea data-autofocus="" className="import-code" rows={11} spellCheck={false} aria-label={t("HTML code")} aria-describedby="import-report" placeholder={'<div class="p-6 rounded-xl">\n  <h1>Hello</h1>\n</div>'} value={source} onChange={(event) => setSource(event.target.value)} onKeyDown={(event) => {
+      <p>{t("Paste HTML or JSX, or choose a file. Inline CSS and supported Tailwind utilities become editable layers. Scripts, style sheets and external images are removed.")}</p>
+      <textarea data-autofocus="" className="import-code" rows={11} spellCheck={false} aria-label={t("HTML code")} aria-describedby="import-report import-note" placeholder={'<div class="p-6 rounded-xl">\n  <h1>Hello</h1>\n</div>'} value={source} onChange={(event) => setSource(event.target.value)} onKeyDown={(event) => {
         if (isImeKey(event.nativeEvent) || event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
         event.preventDefault();
         submit();
       }} />
       <div className="import-row">
-        <label className="button file-button"><Icon name="file" />{t("Choose file")}<input type="file" accept=".html,.htm,.svg,text/html,image/svg+xml" onChange={(event) => {
+        <label className="button file-button"><Icon name="file" />{t("Choose file")}<input type="file" accept=".html,.htm,.svg,.jsx,.tsx,text/html,image/svg+xml" onChange={(event) => {
           void load(event.target.files?.[0]);
           event.target.value = "";
         }} /></label>
@@ -80,7 +108,7 @@ export function ImportDialog() {
           {failed ?? (report.layers > 0 ? `${t(report.layers === 1 ? "{count} layer" : "{count} layers", { count: report.layers })}${report.dropped.length > 0 ? `, ${t(report.dropped.length === 1 ? "{count} item will be removed" : "{count} items will be removed", { count: report.dropped.length })}` : ""}` : report.note === null && source.trim() ? t("Nothing in it can be drawn") : "")}
         </p>
       </div>
-      {report.note && <p className="import-note">{t(report.note)}</p>}
+      <div id="import-note" role="status">{report.note && <p className="import-note">{t(report.note, report.values)}</p>}</div>
       {report.dropped.length > 0 && <ul className="import-removed">{report.dropped.slice(0, 4).map((line, i) => <li key={i}>{line}</li>)}{report.dropped.length > 4 && <li>{t("and {count} more", { count: report.dropped.length - 4 })}</li>}</ul>}
       <div className="import-options">
         <Segments label="Put it" value={place ? target : "new"} options={[{ value: "new", label: "New artboard" }, ...(place ? [{ value: "here", label: t('In "{name}"', { name: doc.nodes[place.parentId]!.name }) }] : [])]} onChange={(value) => setTarget(value as typeof target)} />

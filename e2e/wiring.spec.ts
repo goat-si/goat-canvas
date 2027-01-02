@@ -77,6 +77,23 @@ test("imports the previewed Tailwind layers and resets a removed corner without 
   expect(selection.y + selection.height).toBeLessThan((await page.getByTestId("selection-bar").boundingBox())!.y);
 });
 
+test("imports JSX whose values are written out, and names the line where one is not", async ({ page }) => {
+  await open(page);
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByRole("combobox", { name: "Search blocks, artboards and actions" }).fill("Import HTML");
+  await page.getByRole("option", { name: /Import HTML/ }).click();
+  const code = page.getByLabel("HTML code");
+  await code.fill("<div>\n  <p className=\"p-4\">{title}</p>\n</div>");
+  await expect(page.locator(".import-note")).toHaveText("Line 2: only the running program knows {title}. Write the value itself, or paste the rendered HTML.");
+  await expect(page.getByRole("button", { name: "Import", exact: true })).toBeDisabled();
+  await code.fill("<div>\n  <p className=\"p-4\" style={{ color: \"#165abc\" }}>From JSX</p>\n</div>");
+  await expect(page.locator(".import-note")).toHaveCount(0);
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  const { id } = await find(page, "From JSX", "p");
+  await expect(layer(page, id)).toHaveCSS("padding-top", "16px");
+  await expect(layer(page, id)).toHaveCSS("color", "rgb(22, 90, 188)");
+});
+
 test.describe("narrow touch dock", () => {
   test.use({ viewport: { width: 390, height: 820 }, hasTouch: true, deviceScaleFactor: 2 });
   test("keeps save feedback accessible and honors both motion preferences", async ({ page }) => {

@@ -125,6 +125,7 @@ preferences stay in this browser. In a sandbox without local storage they last f
 
 Open the command palette with ⌘K or Ctrl+K and choose **Import HTML**. The preview lists unsupported classes and
 removed markup. Inline CSS and supported Tailwind utilities become editable layers at the chosen artboard width.
+JSX works too if its values are written out. It is never run: where only the program knows a value, the dialog names the line.
 
 Use the lower-right minimap to pan. Toggle the dot grid from the zoom menu or with ⌘' or Ctrl+'. With a layer or
 artboard selected, the Design panel offers 1×, 2× and 3× PNG and vector SVG exports. The Code tab shows

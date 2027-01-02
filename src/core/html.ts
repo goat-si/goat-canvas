@@ -36,9 +36,21 @@ const ENTITIES = new Map(Object.entries({
   colon: ":", tab: "\t", newline: "\n", lpar: "(", rpar: ")", sol: "/", bsol: "\\",
 }));
 
+/** More names, which count only with their semicolon, so that `?a=1&sect=2` in an address stays as it is. The first line stands for the signs from 161 on. */
+const MORE_ENTITIES = new Map([
+  ...`iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml`
+    .split(" ").map((name, i) => [name, String.fromCharCode(161 + i)] as const),
+  ...`Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho - Sigma Tau Upsilon Phi Chi Psi Omega`.split(" ").flatMap((name, i) => [[name, String.fromCharCode(913 + i)], [name.toLowerCase(), String.fromCharCode(945 + i)]] as const),
+  ...Object.entries({
+    sigmaf: "\u03c2", rArr: "\u21d2", lArr: "\u21d0", hArr: "\u21d4", Dagger: "\u2021", Prime: "\u2033", hearts: "\u2665", spades: "\u2660", clubs: "\u2663", diams: "\u2666", radic: "\u221a", sum: "\u2211", part: "\u2202", empty: "\u2205", equiv: "\u2261", sim: "\u223c", loz: "\u25ca",
+    infin: "\u221e", ne: "\u2260", le: "\u2264", ge: "\u2265", asymp: "\u2248", minus: "\u2212", harr: "\u2194", sbquo: "\u201a", bdquo: "\u201e", lsaquo: "\u2039", rsaquo: "\u203a",
+    dagger: "\u2020", permil: "\u2030", prime: "\u2032", ensp: "\u2002", emsp: "\u2003", thinsp: "\u2009", zwj: "\u200d", zwnj: "\u200c", OElig: "\u0152", oelig: "\u0153", Scaron: "\u0160", scaron: "\u0161",
+  }),
+]);
+
 export function decodeEntities(text: string): string {
   return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z][a-z0-9]*));?/gi, (whole, hex, dec, name) => {
-    if (name) return ENTITIES.get(name) ?? ENTITIES.get(String(name).toLowerCase()) ?? whole;
+    if (name) return ENTITIES.get(name) ?? (String(whole).endsWith(";") ? MORE_ENTITIES.get(name) : undefined) ?? ENTITIES.get(String(name).toLowerCase()) ?? whole;
     const code = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10);
     return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
   });
