@@ -37,6 +37,10 @@ const SVG_ATTRS = new Set(
 const INPUT_TYPES = new Set("text email password number search tel url checkbox radio range date time color".split(" "));
 const BOOLEAN_ATTRS = new Set(["checked", "disabled", "readonly"]);
 
+/** Written by `exportBriefHtml` and read only where references are: which layer an element was, and a text whose blanks count. */
+export const KEEP_ID = "canvas-id";
+export const KEEP_TEXT = "canvas-text";
+
 export const MAX_DEPTH = 48;
 export const MAX_NODES = 4000;
 export const MAX_TEXT = 20_000;
@@ -54,6 +58,8 @@ export interface CleanNode {
   readonly locked?: boolean;
   /** The caller gave this name. Otherwise it follows from the content. */
   readonly named?: boolean;
+  /** The layer that `brief` HTML was made of. `replace` goes on with it. */
+  readonly keep?: string;
   /** Stands for a layer of the document. `patch.ts` puts it here, with these styles and name on top. */
   readonly use?: UseInput;
 }
@@ -83,7 +89,7 @@ export function sanitizeAttrs(tag: string, input: AttrInput | undefined, dropped
   const svg = isSvgTag(tag);
   for (const [rawName, raw] of Object.entries(input)) {
     const name = svg ? svgCase(rawName.replace(/^xlink:/i, "")) : rawName.toLowerCase();
-    if (name === "style" || name === "xmlns" || name === "data-name" || name === "data-text") continue;
+    if (name === "style" || name === "xmlns" || name === "data-name" || name === KEEP_ID || name === KEEP_TEXT) continue;
     const drop = (reason: string) => dropped.push(`attribute ${show(name)} on ${where}: ${reason}`);
     if (/^on/i.test(name)) {
       drop("event handler");
@@ -156,7 +162,7 @@ export function cleanName(name: string): string {
   return name.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 }
 
-function defaultName(tag: string, text: string | undefined, styles: Readonly<Record<string, string>>): string {
+export function defaultName(tag: string, text: string | undefined, styles: Readonly<Record<string, string>>): string {
   if (text?.trim()) return nameFromText(text);
   if (NAMES[tag]) return NAMES[tag];
   if (styles.display?.includes("flex")) return styles["flex-direction"]?.startsWith("column") ? "Stack" : "Row";
@@ -248,6 +254,7 @@ function cleanTree(input: LayerTreeInput | UseInput, dropped: string[], budget: 
     tag,
     name: name || defaultName(tag, text, styles),
     ...(name ? { named: true } : {}),
+    ...(budget.uses && isId(input.attrs?.[KEEP_ID]) ? { keep: input.attrs[KEEP_ID] } : {}),
     ...(text !== undefined ? { text } : {}),
     styles,
     attrs,
@@ -275,7 +282,7 @@ function htmlToTree(element: HtmlElement, uses: boolean): LayerTreeInput | UseIn
   const name = element.attrs["data-name"] ?? element.attrs["aria-label"];
   const base: LayerTreeInput = { tag: element.tag, attrs: element.attrs, ...(name ? { name } : {}) };
   // A text with line breaks of its own cannot stand between tags, where they are only indentation.
-  if (element.attrs["data-text"] !== undefined && parts.length === 0) return { ...base, text: element.attrs["data-text"] };
+  if (uses && element.attrs[KEEP_TEXT] !== undefined && parts.length === 0) return { ...base, text: element.attrs[KEEP_TEXT] };
   const squeeze = (text: string) => (keepSpace ? text : text.replace(/[ \t\n\r\f]+/g, " "));
   if (parts.every((part) => typeof part === "string")) {
     const text = squeeze(parts.join(""));

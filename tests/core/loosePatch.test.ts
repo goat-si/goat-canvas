@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { exportBriefHtml, exportInlineHtml } from "../../src/core/codegen.ts";
 import { applyLayerPatches, framesTouchedBy, PatchError } from "../../src/core/patch.ts";
 import { parseFrame, serializeFrame } from "../../src/core/records.ts";
-import type { CanvasDoc, LoosePatchOp } from "../../src/core/types.ts";
+import { insideMaster, instanceRoot } from "../../src/core/components.ts";
+import { subtreeIds } from "../../src/core/tree.ts";
+import type { CanvasDoc, LayerTreeInput, LoosePatchOp } from "../../src/core/types.ts";
 import { sampleDoc, treeProblems } from "../helpers.ts";
 
 const apply = (doc: CanvasDoc, ops: LoosePatchOp[]) => {
@@ -25,7 +27,7 @@ const ICON = '<span data-name="Bell" style="display:flex;color:#333333"><svg vie
 describe("layers named by what they show", () => {
   it("edits the one layer that fits and says which one it was", () => {
     const { doc, found } = apply(sampleDoc(), [
-      { op: "update_text", find: "Hello", text: "Hi" }, { op: "update_style", find: { name: "Row", in: "Hero" }, styles: { gap: 12 } }, { op: "update", find: { tag: "button", nth: -1 }, name: "Last", text: "Third", styles: { color: "#ff0000" } },
+      { op: "update_text", find: "Hello", text: "Hi" }, { op: "update_style", find: { name: "Row", in: "Hero" }, styles: { gap: 12 } }, { op: "update", find: { tag: "button", in: "Hero", nth: -1 }, name: "Last", text: "Third", styles: { color: "#ff0000" } },
     ]);
     expect(doc.nodes.title!.text).toBe("Hi");
     expect(doc.nodes.row!.styles.gap).toBe("12px");
@@ -40,7 +42,8 @@ describe("layers named by what they show", () => {
     expect(doc).toEqual(sampleDoc());
     expect(refusal(doc, [{ op: "delete", find: "nowhere" }]).code).toBe("not_found");
     expect(refusal(doc, [{ op: "delete", find: { in: "hero" } }]).code).toBe("invalid_op");
-    expect(refusal(doc, [{ op: "delete", find: { tag: "button", nth: 3 } }]).message).toContain("only 2 matches");
+    expect(refusal(doc, [{ op: "delete", find: { tag: "button", in: "hero", nth: 3 } }]).message).toContain("only 2 matches");
+    for (const where of [undefined, "page-1"]) expect(refusal(doc, [{ op: "delete", find: { tag: "button", nth: 1, ...(where ? { in: where } : {}) } }]).message).toContain("inside one artboard");
     expect(refusal(doc, [{ op: "delete", nodeId: "a", find: "First" }]).code).toBe("invalid_op");
     for (const word of ["constructor", "__proto__", "toString"]) expect(refusal(doc, [{ op: "delete", find: { name: "A", in: word } }]).code).toBe("not_found");
   });
@@ -295,8 +298,13 @@ describe("what must not get lost or mixed up", () => {
     expect(first).toBe("a");
     expect(changed.nodes[second]!.hidden).toBeUndefined();
     expect(changed.nodes[second]!.linkToArtboardId).toBeUndefined();
-    expect(apply(doc, [{ op: "replace", nodeId: "row", node: { html: bar("B") } }]).doc.nodes.b).toMatchObject({ text: "Help", hidden: true, linkToArtboardId: "side" });
-    expect(exportBriefHtml(doc, "row")).toContain("<!--hidden, opens side--><button");
+    // Only the ID that brief writes, or the same content, leads to a layer with a state or a link.
+    const guessed = apply(doc, [{ op: "replace", nodeId: "row", node: { html: bar("B") } }]);
+    expect(guessed.doc.nodes.b).toBeUndefined();
+    expect(guessed.notes).toEqual(['replace removed "B" (b) and with it its link']);
+    const brief = exportBriefHtml(doc, "row");
+    expect(brief).toContain('<!--hidden, opens side--><button canvas-id="b"');
+    expect(apply(doc, [{ op: "replace", nodeId: "row", node: { html: brief.replace("Second", "Help") } }]).doc.nodes.b).toMatchObject({ text: "Help", hidden: true, linkToArtboardId: "side" });
   });
 
   it("says which artboards lie on others after arranging some of them", () => {
@@ -394,6 +402,106 @@ describe("what an independent review found", () => {
   });
 });
 
+describe("what a second review found", () => {
+  const tabs = (more: LoosePatchOp[] = []) => apply(sampleDoc(), [
+    { op: "insert", parentId: "side", as: "nav", node: { html: `<nav>${[1, 2, 3].map((i) => `<a><svg viewBox="0 0 8 8"><path d="M0 ${i}h8"/></svg></a>`).join("")}</nav>` } }, ...more,
+  ]);
+
+  it("keeps links with their rows when nothing but a drawing tells the rows apart", () => {
+    const { doc, created: [nav] } = tabs();
+    const rows = doc.nodes[nav!]!.children;
+    const linked = apply(doc, rows.map((nodeId, i): LoosePatchOp => ({ op: "set_link", nodeId, linkToArtboardId: ["hero", "side", "hero"][i]! }))).doc;
+    const brief = exportBriefHtml(linked, nav!);
+    const without = brief.replace(/<!--[^>]*--><a .*?<\/a>/, "");
+    const after = apply(linked, [{ op: "replace", nodeId: nav!, node: { html: without } }]).doc;
+    expect(after.nodes[nav!]!.children).toEqual(rows.slice(1));
+    expect(rows.slice(1).map((id) => after.nodes[id])).toEqual(rows.slice(1).map((id) => linked.nodes[id]));
+  });
+
+  it("goes on with a layer whose words change, also if it has no name of its own", () => {
+    const doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", as: "nav", node: { html: "<nav><a>Inbox</a><a>Debug</a><a>Help</a></nav>" } }, { op: "set_link", find: { text: "Inbox", in: "@nav" }, linkToArtboardId: "hero" }, { op: "toggle", find: { text: "Debug", in: "@nav" }, hidden: true }]).doc;
+    const nav = doc.nodes.side!.children[0]!;
+    const next = apply(doc, [{ op: "replace", nodeId: nav, node: { html: exportBriefHtml(doc, nav).replace("Inbox", "Mail").replace("Debug", "Debug 2").replace("Help", "Support") } }]).doc;
+    expect(next.nodes[nav]!.children).toEqual(doc.nodes[nav]!.children);
+    expect(next.nodes[nav]!.children.map((id) => next.nodes[id])).toMatchObject([{ text: "Mail", linkToArtboardId: "hero" }, { text: "Debug 2", hidden: true }, { text: "Support", name: "Support" }]);
+  });
+
+  it("keeps what an instance has changed when its component is rewritten", () => {
+    const doc = apply(sampleDoc(), [{ op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side", as: "i" }, { op: "update_text", nodeId: "@i/a", text: "Mine" }]).doc;
+    const next = apply(doc, [{ op: "replace", nodeId: "row", node: { html: exportBriefHtml(doc, "row").replace("First", "Theirs") } }]).doc;
+    const copy = next.nodes[next.nodes.side!.children[0]!]!;
+    expect([next.nodes.a!.text, ...copy.children.map((id) => next.nodes[id]!.text)]).toEqual(["Theirs", "Mine", "Second"]);
+  });
+
+  it("refuses an insert that could mean several parents, and leaves the state with a place that becomes an instance", () => {
+    for (const more of [{ all: true }, { parentId: "side" }]) expect(refusal(sampleDoc(), [{ op: "insert", find: "Row", node: { tag: "p" }, ...more }]).code).toBe("invalid_op");
+    const doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { html: ICON } }, { op: "create_component", find: "Bell" }, { op: "toggle", nodeId: "a", hidden: true }, { op: "set_link", nodeId: "a", linkToArtboardId: "side" }]).doc;
+    const { doc: next, created: [id] } = apply(doc, [{ op: "replace", nodeId: "a", node: { html: '<use-layer name="Bell"/>' } }]);
+    expect(next.nodes[id!]).toMatchObject({ hidden: true, linkToArtboardId: "side", instanceOf: doc.nodes.side!.children[0], overrides: ["hidden", "linkToArtboardId", "transition"] });
+  });
+
+  it("moves a list together, also inside its own parent", () => {
+    const made = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { id: "x", tag: "div", children: ["c1", "c2", "c3", "y1", "y2"].map((id) => ({ id, tag: "p" })) } }]).doc;
+    const order = (nodeIds: string[], index: number) => apply(made, [{ op: "move", nodeIds, parentId: "x", index }]).doc.nodes.x!.children.join(" ");
+    expect([order(["c1", "c2", "c3"], 2), order(["c1", "c2", "c3"], 1), order(["y2", "c1"], 0), order(["c2", "y1"], 99)]).toEqual(["y1 y2 c1 c2 c3", "y1 c1 c2 c3 y2", "y2 c1 c2 c3 y1", "c1 c3 y2 c2 y1"]);
+  });
+
+  it("looks in the copy that a name means now, and compares with layers as they were when it was given", () => {
+    const base = apply(sampleDoc(), [{ op: "create_component", nodeId: "row" }]).doc;
+    const { doc, created } = apply(base, [
+      { op: "instantiate_component", nodeId: "row", parentId: "side", as: "i" }, { op: "update_text", find: { name: "A", in: "@i/row" }, text: "One" },
+      { op: "instantiate_component", nodeId: "row", parentId: "side", as: "i" }, { op: "update_text", find: { name: "A", in: "@i/row" }, text: "Two" },
+    ]);
+    expect(created.map((id) => doc.nodes[doc.nodes[id]!.children[0]!]!.text)).toEqual(["One", "Two"]);
+    expect(apply(sampleDoc(), [{ op: "duplicate", nodeId: "hero", as: "b" }, { op: "delete", nodeId: "@b/a" }, { op: "update", find: { like: "row", in: "@b" }, name: "Found" }]).found).toHaveLength(1);
+    expect(refusal(sampleDoc(), [{ op: "replace", nodeId: "row", node: { html: '<div><p data-name="Title">New</p></div>' } }, { op: "update_text", find: "Title", text: "x" }]).code).toBe("ambiguous");
+  });
+
+  it("does not read its own marks in HTML from elsewhere, and says so if HTML cannot hold a part", () => {
+    const foreign = applyLayerPatches(sampleDoc(), [{ op: "insert", parentId: "side", node: { html: '<span data-text="Tooltip" canvas-text="Hidden words"></span>' } }]);
+    expect(foreign.doc.nodes[foreign.created[0]!]!.text).toBeUndefined();
+    const odd = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { id: "p", tag: "p", children: [{ tag: "div" }] } }]).doc;
+    expect(() => exportBriefHtml(odd, "p")).toThrow(/does not allow/);
+  });
+});
+
+/** What `brief` says must lead back to the same layers, whatever they hold: links, states, comments, components. */
+it.each(Array.from({ length: 120 }, (_, seed) => seed))("brief HTML sent back changes only what was changed in it (seed %i)", (seed) => {
+  let state = seed * 104729 + 7;
+  const random = (below: number) => (state = (state * 48271) % 2147483647) % below;
+  const words = ["Inbox", "Save", "", "Two\nlines", " blank ", "a < b & c"];
+  const tree = (depth: number): LayerTreeInput => {
+    const kind = random(depth > 2 ? 2 : 6);
+    if (kind === 0) return { tag: ["a", "span", "button", "pre"][random(4)]!, text: words[random(words.length)]!, ...(random(3) === 0 ? { name: `Name ${random(3)}` } : {}), ...(random(4) === 0 ? { attrs: { "aria-label": ["Close", "Inbox"][random(2)]! } } : {}) };
+    if (kind === 1) return { tag: "svg", attrs: { viewBox: "0 0 8 8" }, children: [{ tag: "path", attrs: { d: `M0 ${random(3)}h8` } }] };
+    return { tag: ["div", "section"][random(2)]!, styles: random(2) ? { display: "flex", gap: random(9) } : {}, ...(random(3) === 0 ? { name: `Box ${random(3)}` } : {}), children: Array.from({ length: 1 + random(4) }, () => tree(depth + 1)) };
+  };
+  let doc = apply(sampleDoc(), [{ op: "insert", parentId: "side", node: { id: "box", tag: "div", name: "Box", children: Array.from({ length: 3 }, () => tree(0)) } }]).doc;
+  const inside = () => subtreeIds(doc.nodes, "box").slice(1);
+  const attempt = (op: LoosePatchOp) => {
+    try {
+      doc = applyLayerPatches(doc, [op]).doc;
+    } catch (error) {
+      expect(error).toBeInstanceOf(PatchError);
+    }
+  };
+  for (let i = 0; i < 6; i += 1) {
+    const nodeId = inside()[random(inside().length)]!;
+    attempt([{ op: "toggle", nodeId, hidden: true }, { op: "toggle", nodeId, locked: true }, { op: "set_link", nodeId, linkToArtboardId: "hero" }, { op: "create_component", nodeId }, { op: "instantiate_component", nodeId, parentId: "hero" }, { op: "instantiate_component", nodeId, parentId: "box" }][random(6)] as LoosePatchOp);
+  }
+  const send = (html: string) => apply(doc, [{ op: "replace", nodeId: "box", node: { html } }]).doc;
+  const brief = exportBriefHtml(doc, "box");
+  expect(send(brief).nodes).toEqual(doc.nodes);
+
+  // The same change by ID is what the HTML has to come to. Layers that are equal in everything may stand in for each other.
+  const text = inside().find((id) => doc.nodes[id]!.text === "Save" && !instanceRoot(doc, id) && !insideMaster(doc, id));
+  if (text && brief.split("Save").length === 2) {
+    const expected = apply(doc, [{ op: "update_text", nodeId: text, text: "Changed" }]).doc;
+    const got = send(brief.replace("Save", "Changed"));
+    expect(got.nodes[text]).toMatchObject({ text: "Changed", ...(doc.nodes[text]!.linkToArtboardId ? { linkToArtboardId: "hero" } : {}) });
+    expect(html(got, "box")).toBe(html(expected, "box"));
+  }
+});
 /** Names are looked up before the batch. So it does the same as its operations with IDs, sent one by one. */
 it.each(Array.from({ length: 150 }, (_, seed) => seed))("a batch with names does the same as single edits with IDs (seed %i)", (seed) => {
   let state = seed * 7919 + 1;

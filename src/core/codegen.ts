@@ -4,7 +4,8 @@ import { reactComponents, type ReactComponent } from "./reactComponents.ts";
 import { repairTree } from "./history.ts";
 import { createDoc } from "./pages.ts";
 import { parseComment, parseFrame, parseIndex, serializeComment, serializeFrame, serializeIndex } from "./records.ts";
-import { isSvgTag, isVoidTag, nameFromText, scopeValue } from "./sanitizer.ts";
+import { type HtmlChild, parseHtml } from "./html.ts";
+import { defaultName, isSvgTag, isVoidTag, KEEP_ID, KEEP_TEXT, scopeValue } from "./sanitizer.ts";
 import { toTailwind } from "./tailwind.ts";
 import { checkTokenLimit, referencesToVars, resolveStyleTokens, resolveSvgAttrs, sanitizeTokens, styleTokensToVars, tokensToCss, usedTokens } from "./tokens.ts";
 import { ancestorsOf, rootIdOf } from "./tree.ts";
@@ -235,26 +236,37 @@ export function exportReactTailwind(doc: CanvasDoc, id: string, options: ExportC
 }
 
 /**
- * The shortest HTML that gives the same layers when it is sent back to `replace`. Styles are those that a layer sets itself, names
- * are kept, and each drawing, component and instance is a reference to the one that is there. What HTML cannot say stands in a
- * comment in front of the layer. It stays with the layer as long as its tag and name do.
+ * The shortest HTML that gives the same layers when it is sent back to `replace`. Styles are those that a layer sets itself, and
+ * each drawing, component and instance is a reference to the one that is there. Layers that have more to lose than their looks
+ * carry their ID: a link, a comment, a state, or copies that follow them. What HTML cannot say stands in a comment before them.
  */
 export function exportBriefHtml(doc: CanvasDoc, id: string): string {
   const { node: top } = target(doc, id);
-  const write = (node: LayerNode): string => {
+  const isCopied = ancestorsOf(doc, id).some((node) => node.component);
+  const discussed = new Set(Object.values(doc.comments).map((comment) => comment.nodeId));
+  const write = (node: LayerNode, inMaster: boolean): string => {
     const state = [node.hidden ? "hidden" : "", node.locked ? "locked" : "", node.linkToArtboardId ? `opens ${node.linkToArtboardId}` : ""].filter(Boolean).join(", ");
     const note = state ? `<!--${state}-->` : "";
     if (node !== top && (node.tag === "svg" || node.instanceOf || node.component)) return `${note}<use-layer id="${node.id}"/>`;
     const text = node.text ?? "";
-    const isEcho = text.trim() !== "" && nameFromText(text) === node.name;
-    // Blanks that HTML would fold stand in an attribute.
-    const isPlain = node.tag === "pre" || node.tag === "textarea" || node.children.length > 0 || text === text.replace(/\s+/g, " ").trim();
+    // Blanks that HTML would fold stand in an attribute, and so does a text that is there but empty.
+    const isPlain = (node.text !== "" || node.children.length > 0) && ( node.tag === "pre" || node.tag === "textarea" || node.children.length > 0 || text === text.replace(/\s+/g, " ").trim());
     const style = Object.entries(node.styles).map(([name, value]) => `${name}:${value}`).join(";");
-    const attrs = Object.entries(node.attrs).map(([name, value]) => ` ${name}="${escapeAttr(value)}"`).join("");
-    const open = `${note}<${node.tag}${isEcho || node.attrs["aria-label"] === node.name ? "" : ` data-name="${escapeAttr(node.name)}"`}${attrs}${style ? ` style="${escapeAttr(style)}"` : ""}${isPlain ? "" : ` data-text="${escapeAttr(text).replace(/\n/g, "&#10;")}"`}`;
-    return isVoidTag(node.tag) ? `${open}>` : `${open}>${node.children.length > 0 ? node.children.map((child) => write(doc.nodes[child]!)).join("") : isPlain ? escapeText(text) : ""}</${node.tag}>`;
+    const isNamed = node.attrs["aria-label"] === undefined ? node.name !== defaultName(node.tag, node.children.length > 0 ? undefined : node.text, node.styles) : node.attrs["aria-label"] !== node.name;
+    const attrs = [
+      ...(node !== top && (state || inMaster || discussed.has(node.id)) ? [[KEEP_ID, node.id]] : []), ...(isNamed ? [["data-name", node.name]] : []), ...Object.entries(node.attrs),
+      ...(style ? [["style", style]] : []), ...(isPlain ? [] : [[KEEP_TEXT, text]]),
+    ].map(([name, value]) => ` ${name}="${escapeAttr(value!).replace(/\n/g, "&#10;")}"`).join("");
+    const open = `${note}<${node.tag}${attrs}>`;
+    const inside = node.children.length > 0 ? node.children.map((child) => write(doc.nodes[child]!, inMaster || Boolean(node.component))).join("") : isPlain ? escapeText(text) : "";
+    return isVoidTag(node.tag) ? open : `${open}${inside}</${node.tag}>`;
   };
-  return write(top);
+  const html = write(top, isCopied);
+  // A paragraph cannot hold a box in HTML, though a layer can. Such a part would come back in another shape.
+  const shape = (elements: readonly HtmlChild[]): string => elements.map((child) => (typeof child === "string" ? "" : `${child.tag}(${shape(child.children)})`)).join("");
+  const own = (node: LayerNode): string => (node !== top && (node.tag === "svg" || node.instanceOf || node.component) ? "use-layer()" : `${node.tag}(${node.children.map((child) => own(doc.nodes[child]!)).join("")})`);
+  if (shape(parseHtml(html)) !== own(top)) throw new Error(`"${top.name}" holds elements that HTML does not allow in each other, such as a box in a paragraph`);
+  return html;
 }
 
 function jsxStylePropName(name: string): string {
