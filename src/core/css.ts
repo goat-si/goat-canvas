@@ -36,7 +36,7 @@ const FUNCTIONS = new Set(
   saturate sepia cubic-bezier steps linear circle ellipse inset polygon path rect xywh`.split(/\s+/),
 );
 
-const UNITLESS = new Set(
+export const UNITLESS = new Set(
   `opacity z-index flex flex-grow flex-shrink order font-weight line-height fill-opacity stroke-opacity stop-opacity scale
   aspect-ratio column-count -webkit-line-clamp grid-row grid-column stroke-width tab-size`.split(/\s+/),
 );
