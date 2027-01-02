@@ -153,6 +153,8 @@ another. Its rules:
   takes the element out of the page. A change that would take its place away (a deletion, a move to another parent, artboard or
   page, hiding it, detaching its instance) waits until the person has finished (`typingGuard`, `held`). Finished words go into the document like any other edit. If
   the layer is gone by then, they are kept in a copy, and the window says so. A failed write keeps the draft visible for retry.
+  If the page goes away while a change waits like that, the version on screen becomes a copy at once (`keepHeld`), with the words
+  and with everything else that could not be saved meanwhile.
   On startup, Studio offers saved copies again.
 - While a text editor is open, its words are only in the editor (`OpenText`). `typed` in the editor state says that they differ from
   the document, and `saveStatusOf` makes "Unsaved changes" of it, also for a draft that no copy could take yet.

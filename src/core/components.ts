@@ -80,6 +80,13 @@ export function checkedRoles(doc: CanvasDoc, frameId: string, guests = false): C
   return nodes;
 }
 
+/** Whether the component decides if a layer of a stored record is there: it belongs to an instance that still is one in `doc`, or that is gone. */
+export function followsMaster(doc: CanvasDoc, stored: CanvasDoc["nodes"], id: string): boolean {
+  let at: LayerNode | undefined = stored[id];
+  while (at?.sourceId) at = at.parentId ? stored[at.parentId] : undefined;
+  return Boolean(stored[id]?.sourceId && at?.instanceOf && (!doc.nodes[at.id] || doc.nodes[at.id]!.instanceOf));
+}
+
 /** Layers of an instance without the instance around them become plain layers. */
 export function dropOrphans(nodes: Record<string, LayerNode>): void {
   for (const id of Object.keys(nodes)) {

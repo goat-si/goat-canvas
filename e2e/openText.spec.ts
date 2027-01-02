@@ -120,6 +120,27 @@ for (const [place, start] of Object.entries(PLACES)) {
     await expect(layer(page, id), "the agent's text is one undo away").toHaveText("From an agent");
   });
 
+  for (const [how, op] of Object.entries({ deleted: { op: "delete" }, hidden: { op: "toggle", hidden: true } })) {
+    test(`words in the ${place} are in a copy after loading the page again, if the layer was ${how} in another window`, async ({ page, context }) => {
+      await open(page);
+      const other = await context.newPage();
+      await open(other);
+      const { id } = await find(page, "Release notes, drafted");
+      const target = await start(page, id);
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type(WORDS);
+      await tool(other, "patch_layers", { ops: [{ ...op, nodeId: id }] });
+      await expect(layer(other, id)).toHaveCount(how === "deleted" ? 0 : 1);
+      await page.waitForTimeout(1500);
+      await expect(target, "the editor stays open").toBeFocused();
+      await expect(status(page)).toHaveText("Unsaved changes");
+      await reload(page);
+      await expect(page.getByTestId("conflict")).toHaveCount(1);
+      await page.getByRole("button", { name: "Put mine next to it" }).click();
+      await expect(page.locator(".artboard").getByText(WORDS)).toBeVisible();
+    });
+  }
+
   test(`words in the ${place} are stored when the page is hidden, as one undo step`, async ({ page }) => {
     await open(page);
     const { id } = await find(page, "Release notes, drafted");

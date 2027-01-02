@@ -1,10 +1,10 @@
-import { reconcileComponents } from "../core/components.ts";
+import { followsMaster, reconcileComponents } from "../core/components.ts";
 import type { Replaced } from "../core/history.ts";
 import type { FrameRecord } from "../core/records.ts";
 import { settle } from "../core/patch.ts";
 import { ancestorsOf, rootIdOf, sameList, subtreeIds } from "../core/tree.ts";
 import type { CanvasDoc, LayerNode } from "../core/types.ts";
-import { changedFields, createAuthor, editCount, isAgents, lostEdits, read, same, setLast } from "../core/versions.ts";
+import { changedFields, createAuthor, editCount, isAgents, isOnlyCarried, lostEdits, read, same, setLast } from "../core/versions.ts";
 
 /** What a person has changed in an artboard and not stored yet, where it can be put into a newer version without a doubt. */
 interface Edits {
@@ -31,8 +31,9 @@ function editsOf(doc: CanvasDoc, base: FrameRecord, storedAt: StoredAt): Edits |
   const { id } = base.frame;
   const frame = doc.frames[id]!;
   const root = doc.nodes[id]!;
-  const inherits = (field: string) => Boolean(root.instanceOf) && !root.overrides?.includes(field);
-  if (PLACE.some((key) => frame[key] !== base.frame[key] && !inherits("styles." + key))) return null;
+  // An instance takes its size over from the component, but not its place.
+  const inherits = (key: string) => (key === "width" || key === "height") && Boolean(root.instanceOf) && !root.overrides?.includes("styles." + key);
+  if (PLACE.some((key) => frame[key] !== base.frame[key] && !inherits(key))) return null;
   // An artboard whose page was deleted waits on the first page. Nobody has moved it there.
   if (frame.pageId !== base.frame.pageId && doc.pages.some((page) => page.id === base.frame.pageId)) return null;
   const fields: { id: string; field: string }[] = [];
@@ -71,10 +72,11 @@ function editsOf(doc: CanvasDoc, base: FrameRecord, storedAt: StoredAt): Edits |
     }
   }
   for (const layer in base.nodes) {
-    if (shown.has(layer) || base.nodes[layer]!.sourceId) continue;
-    // Shown in another artboard, and stored there: then it does not depend on this one where it is. Else it was deleted or moved here.
+    if (shown.has(layer) || followsMaster(doc, base.nodes, layer)) continue;
+    // Shown in another artboard, and stored there: then it does not depend on this one where it is. Else it was deleted or moved here,
+    // or it is only shown there because of a group around it.
     const now = doc.nodes[layer];
-    if (!now || (storedAt(layer) ?? -1) < (now.moves ?? 0)) return null;
+    if (!now || ((storedAt(layer) ?? -1) < (now.moves ?? 0) && !isOnlyCarried(now, base.nodes[layer]!))) return null;
   }
   return { fields, added };
 }

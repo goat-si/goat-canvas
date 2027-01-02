@@ -105,6 +105,12 @@ export const isAgents = (node: LayerNode, field: string): boolean => version(nod
 
 export const lastAuthor = (node: LayerNode, field: string): string | undefined => version(node, field).authors[0]?.name;
 
+/** Whether both hold the same value of the same author. A save that joins it with other edits gives it a new note. */
+export const isSameEdit = (a: LayerNode, b: LayerNode, field: string): boolean => same(read(a, field), read(b, field)) && lastAuthor(a, field) === lastAuthor(b, field);
+
+/** Whether nothing was done to the layer itself since `was`. It can have gone to another artboard with the group around it. */
+export const isOnlyCarried = (now: LayerNode, was: LayerNode): boolean => now.parentId !== null && now.parentId === was.parentId && lostEdits(now, was).length === 0;
+
 /** `after` with a note for every field that differs from `before`. */
 export function noteEdits(before: LayerNode, after: LayerNode, author: string): LayerNode {
   const changed = new Set(changedFields(before, after));

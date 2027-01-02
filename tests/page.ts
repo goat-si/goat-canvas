@@ -88,6 +88,10 @@ export function typeInto({ editor }: Page, id: string) {
       words = next;
       editor.noteTyping();
     },
+    /** The page is out of sight, or it begins to go away. */
+    hide: () => open.store(false),
+    leave: () => open.store(true),
+    isTyped: () => open.isTyped,
     finish: () => open.close(true),
     escape: () => open.close(false),
   };

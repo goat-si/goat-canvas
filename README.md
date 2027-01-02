@@ -187,7 +187,7 @@ offer the HTML as selectable text to save yourself.
   when you leave the text, and when the page is hidden, loaded again or closed. The editor stays open when you come back. If
   someone else has changed the text meanwhile, your words wait in the editor until you leave it, and the status says so. If the
   window crashes, the words are lost. When a page is loaded again or closed right after a key, the browser can be faster than the save.
-- **Text edits.** Changes of others do not close or change an open text editor. Your words replace what an agent has set meanwhile. If another person has changed the text, or if the layer was deleted, committing stores your draft as a conflict copy.
+- **Text edits.** Changes of others do not close or change an open text editor. Your words replace what an agent has set meanwhile. If another person has changed the text, or if the layer was deleted, committing stores your draft as a conflict copy. So does loading the page again or closing it while the editor is open.
   Restore it beside the current artboard or discard it. Saved copies are available after reloading. They stay
   until you restore or discard them. If a draft cannot be saved, copy its text or retry before closing the tab.
 - **Conflict & offline helpers (`src/storage/conflicts.ts`):** Provides `listConflictCopies`, `restoreConflictCopy` (non-destructive side-by-side or replace mode), `dismissConflictCopy`, and a bounded key-coalescing `OfflineWriteQueue` for replaying queued offline writes safely.

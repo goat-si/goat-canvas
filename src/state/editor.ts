@@ -8,7 +8,7 @@ import { applyLayerPatches, PatchError, settle } from "../core/patch.ts";
 import { dismissConflictCopy, listConflictCopies, restoreConflictCopy } from "../storage/conflicts.ts";
 import { withTimeout } from "../storage/conflictCopies.ts";
 import { errorCode } from "../storage/types.ts";
-import { isAgents, withOverrides } from "../core/versions.ts";
+import { isAgents, isSameEdit, withOverrides } from "../core/versions.ts";
 import { drawingRoot, losesPlace, rootIdOf, shallowEqual } from "../core/tree.ts";
 import { checkTokenLimit, sanitizeTokens, type TokenMap } from "../core/tokens.ts";
 import type { CanvasDoc, LayerNode, LayerPatchOp, PatchResult } from "../core/types.ts";
@@ -396,7 +396,7 @@ export class Editor {
   canCommitText(start: CanvasDoc, id: string): boolean {
     const [before, current] = [start.nodes[id]!, this.state.doc.nodes[id]];
     if (current?.text === undefined || current.children.length > 0) return false;
-    if (current.edits?.text !== before.edits?.text) return isAgents(current, "text");
+    if (current.edits?.text !== before.edits?.text) return isAgents(current, "text") || isSameEdit(current, before, "text");
     // Without a new note the text follows from the component, or another program has written it.
     return current.text === before.text || ((current.instanceOf ?? current.sourceId) !== undefined && !current.overrides?.includes("text"));
   }

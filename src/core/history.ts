@@ -1,6 +1,6 @@
 import { settle } from "./patch.ts";
 import { detachInstance, insideMaster, instanceRoot, localEdit, reconcileComponents } from "./components.ts";
-import { applyOverrides, changedFields, editCount, read, splitTexts, withOverrides, write } from "./versions.ts";
+import { applyOverrides, changedFields, editCount, read, same, splitTexts, withOverrides, write } from "./versions.ts";
 import { orderBack, sameList, sameNode, shallowEqual, subtreeIds } from "./tree.ts";
 import type { ArtboardFrame, CanvasDoc, CanvasPage, LayerNode } from "./types.ts";
 import type { TokenMap } from "./tokens.ts";
@@ -274,8 +274,14 @@ export function rebaseHistory(history: History, replaced: Replaced, doc: CanvasD
     const now = doc.nodes[was.id];
     if (!now) continue;
     for (const field of fields) {
-      // Each edit counts. So the steps since `was` are the ones that started from its count or a higher one.
-      const i = past.findIndex(({ nodes }) => {
+      const findStep = (fits: (before: LayerNode, after: LayerNode) => boolean) => past.findLastIndex(({ nodes }) => {
+        const [before, after] = nodes.get(was.id) ?? [];
+        return before && after && before.edits?.[field] !== after.edits?.[field] && fits(before, after);
+      });
+      // The step that started from `was` has its note. If `was` came from elsewhere, each edit counts, and the first step since then
+      // started from its count or a higher one.
+      let i = findStep((before) => before.edits?.[field] === was.edits?.[field] && same(read(before, field), read(was, field)));
+      if (i < 0) i = past.findIndex(({ nodes }) => {
         const [before, after] = nodes.get(was.id) ?? [];
         return before && after && editCount(before, field) >= editCount(was, field) && editCount(after, field) > editCount(before, field);
       });

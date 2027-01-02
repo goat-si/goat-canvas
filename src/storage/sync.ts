@@ -1,4 +1,5 @@
 import { baseOf, type Built, composeUpdate, type Entry, followFrames, inIndexOrder, isNewerPlace, nodeTokens, readDocument, type Refusal, retainTokens, type Slot, type Survey, surveyOf, tokenConflict } from "./syncRecords.ts";
+import { followsMaster } from "../core/components.ts";
 import { repairTree, type Replaced } from "../core/history.ts";
 import {
   COMMENT_PREFIX, dropFrame, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, mergePageLists, mergeTokens, parseComment, parseFrame, parseIndex,
@@ -51,6 +52,8 @@ const PROBLEMS: Readonly<Record<string, string>> = {
 };
 const FULL = new Set(["quota_exceeded", "disk_space_low"]);
 const RETRY_MS = 5_000;
+/** From the first sign that a page goes away to the last one, with a slow server. */
+export const LEAVING_MS = 5_000;
 /** The part of the shared writes of a minute that agents leave to people. */
 const KEPT_FOR_PEOPLE = 40;
 /** The source of a notice that this window has given itself, because it does not know what is stored. */
@@ -113,11 +116,15 @@ export class DocSync {
   private stopped = false;
   /** Artboards whose newer version waits, because it would take the place away in which a person is typing. */
   private readonly held = new Set<string>();
-  /** The moves between artboards that the person has made in this window and that are stored, with the artboard each came from. */
-  private readonly ownMoves = new Map<string, { readonly moves: number; readonly from: string }>();
+  /** The moves between artboards that the person has made in this window and that are stored, with the artboard each came from and the layer it went into. */
+  private readonly ownMoves = new Map<string, { readonly moves: number; readonly from: string; readonly to: string | null }>();
   /** Layers from `ownMoves` that someone else has taken out of the same artboard at the same moment. */
   private readonly contested = new Set<string>();
+  /** The artboards from which someone else has taken a layer that the person had moved here, before that move was stored. */
+  private readonly takenFrom = new Map<string, string>();
 
+  /** What went into a copy when the page last began to go away. A browser says that twice, and the person can still stay. */
+  private readonly leftWith = new Map<string, { readonly value: string; readonly at: number }>();
   /** Whether a save has dropped the second stored version of a layer. What came from it is still on screen. */
   private dropped = false;
   /** Writes of agents that nobody knows the outcome of. When one of them turns up it gets its undo step. */
@@ -199,19 +206,39 @@ export class DocSync {
     return Math.max(saveDelayMs, this.pending().length * Math.max(60_000 / writesPerMinute, perWrite));
   }
 
-  /** Saves now. Used when the page is about to go away. */
-  flush(): Promise<void> {
+  /** Saves now. Used when the page is out of sight or goes away. */
+  flush(isLeaving = false): Promise<void> {
     this.running = null;
-    return this.sweep();
+    if (isLeaving) this.keepHeld();
+    return this.sweep(isLeaving);
   }
 
-  private sweep(): Promise<void> {
+  /**
+   * The page goes away while a newer version waits for the end of typing, and with it every edit in the same artboard. There is no time to
+   * find out whether the two fit together, so the version on screen becomes a copy. It is sent before an equal one is looked for.
+   */
+  private keepHeld(): void {
+    const { doc } = surveyOf(this.host.getDoc(), this.slots);
+    for (const key of this.held) {
+      const value = this.slots.get(key)?.ref === this.recordOf(doc, key) ? null : serializeOwn(doc, key);
+      const last = this.leftWith.get(key);
+      if (value === null || (last?.value === value && Date.now() - last.at < LEAVING_MS)) continue;
+      this.leftWith.set(key, { value, at: Date.now() });
+      void this.enqueue(async () => {
+        const copies = new ConflictCopies(this.storage, (copy, data, rev) => this.write(copy, data, rev));
+        await copies.write(key, value, true);
+        this.host.onConflict({ copyKey: copies.keyOf(key), copyRev: copies.revOf(key), frameId: key.slice(FRAME_PREFIX.length), name: this.nameOf(doc, key) });
+      });
+    }
+  }
+
+  private sweep(isLeaving = false): Promise<void> {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (!this.started || this.stopped) return Promise.resolve();
     return this.enqueue(async () => {
       await this.readNews();
-      await this.save();
+      await this.save(isLeaving);
       await this.readNews();
     });
   }
@@ -648,7 +675,8 @@ export class DocSync {
     return rev;
   }
 
-  private async save(): Promise<void> {
+  /** A page that is leaving gets no answers any more, so it asks for nothing before it writes. */
+  private async save(isLeaving = false): Promise<void> {
     const full = new Set<string>();
     let problem: unknown = null;
     for (let guard = 0; guard < 2000; guard += 1) {
@@ -679,6 +707,7 @@ export class DocSync {
         this.refuse(key, survey);
         continue;
       }
+      if (!isLeaving && (await this.learnSources(key, survey))) continue;
       try {
         const rev = await this.write(key, value, slot.rev);
         this.noteMoves(key, value);
@@ -703,15 +732,41 @@ export class DocSync {
     }
   }
 
+  /**
+   * Looks once more at the artboards from which `key` takes layers over. Someone who moves a group stores it in its new artboard first. Until
+   * the old one is read again, this window can show a layer that they have deleted in it, and it would come back with this save.
+   * Answers whether there was something new, and then everything is open again.
+   */
+  private async learnSources(key: string, { doc }: Survey): Promise<boolean> {
+    const frameId = key.slice(FRAME_PREFIX.length);
+    if (!key.startsWith(FRAME_PREFIX) || !doc.frames[frameId] || !this.storage.optimistic) return false;
+    const stored = this.slots.get(key)?.record?.nodes ?? {};
+    const fresh = subtreeIds(doc.nodes, frameId).filter((id) => !stored[id]);
+    for (const [other, slot] of [...this.slots]) {
+      if (other === key || !fresh.some((id) => slot.record?.nodes[id])) continue;
+      const there = await withTimeout(this.storage.getWithRev(other));
+      if ((there?.rev ?? 0) === slot.rev || this.held.has(other) || this.isBusy(other)) continue;
+      const survey = surveyOf(this.host.getDoc(), this.slots);
+      const ref = this.recordOf(survey.doc, other);
+      if (slot.ref === ref) await this.receive({ key: other, rev: there?.rev ?? 0, op: there ? "set" : "delete", source: UNCLEAR });
+      else await this.conflict(survey, other, this.valueOf(survey.doc, other, survey), ref);
+      if (this.slots.get(other)?.rev !== slot.rev) return true;
+    }
+    return false;
+  }
+
   /** `value` is stored under `key` now and was sent by the person's own save. Notes the layers that it has moved there. */
   private noteMoves(key: string, value: string | null): void {
     const record = value !== null && key.startsWith(FRAME_PREFIX) ? parseFrame(value) : null;
     const old = this.slots.get(key)?.record;
-    for (const { id, moves = 0 } of Object.values(record?.nodes ?? {})) {
+    for (const { id, moves = 0, parentId } of Object.values(record?.nodes ?? {})) {
       if (moves <= (old?.nodes[id]?.moves ?? 0)) continue;
-      const from = [...this.slots].find(([other, slot]) => other !== key && slot.record?.nodes[id])?.[0];
-      if (from || old?.nodes[id]) this.ownMoves.set(id, { moves, from: from ?? key });
-      this.contested.delete(id);
+      const taken = this.takenFrom.get(id);
+      const from = [...this.slots].find(([other, slot]) => other !== key && slot.record?.nodes[id])?.[0] ?? taken;
+      if (from || old?.nodes[id]) this.ownMoves.set(id, { moves, from: from ?? key, to: parentId });
+      this.takenFrom.delete(id);
+      if (taken) this.contested.add(id);
+      else this.contested.delete(id);
     }
   }
 
@@ -902,7 +957,7 @@ export class DocSync {
     };
     // What the person has deleted, and what is not stored yet, can come back with a second stored version.
     const back = [...this.slots].filter(([, { record, ref }]) => record && record.frame.id !== base?.frame.id && doc.frames[record.frame.id] && ref !== doc.frames[record.frame.id] &&
-      Object.values(record.nodes).some(({ id, sourceId }) => !sourceId && !doc.nodes[id] && next.nodes[id])).map(([key]) => key);
+      Object.keys(record.nodes).some((id) => !doc.nodes[id] && next.nodes[id] && !followsMaster(doc, record.nodes, id))).map(([key]) => key);
     return [...new Set([...Object.values(doc.nodes).filter(lost).map((node) => FRAME_PREFIX + homes.get(node.id)!), ...back])];
   }
 
@@ -942,7 +997,8 @@ export class DocSync {
     const known = this.storedAt(node.id, "");
     if (dirty && !node.sourceId && (known === null || moves > known)) return true;
     const own = this.ownMoves.get(node.id);
-    return own?.moves === moves && ((now.moves ?? 0) === moves || this.contested.has(node.id) || (own.from !== FRAME_PREFIX + home && Boolean(this.slots.get(own.from)?.record?.nodes[node.id])));
+    // If someone else has moved the group around it since, it has a higher count, but it is still where the person has put it.
+    return own !== undefined && own.moves <= moves && own.to === node.parentId && ((now.moves ?? 0) <= own.moves || this.contested.has(node.id) || (own.from !== FRAME_PREFIX + home && Boolean(this.slots.get(own.from)?.record?.nodes[node.id])));
   }
 
   /** Leaves a conflict open while artboards are too large for the copy that would settle it. */
@@ -1187,6 +1243,7 @@ export class DocSync {
 
   private apply({ slots, doc, changed, problem }: Built, replaced?: Replaced): void {
     for (const key of slots.keys()) this.seeds.delete(key);
+    this.noteTaken(slots);
     if (this.indexRef?.pages === this.host.getDoc().pages) this.indexRef = { ...this.indexRef, pages: doc.pages };
     this.slots = slots;
     for (const { record } of slots.values()) if (record) this.unfinished.delete(record.frame.id);
@@ -1194,6 +1251,19 @@ export class DocSync {
     const tokens = doc.tokens === this.indexRef?.tokens ? doc.tokens : retainTokens(doc.tokens, this.index?.tokens, [doc.nodes]);
     this.host.adopt(tokens === doc.tokens ? doc : { ...doc, tokens }, changed, replaced);
     if (problem) this.host.onStatus({ state: "error", detail: problem });
+  }
+
+  /** Notes the layers that are missing in newer versions of artboards, if the person has moved them somewhere else and that is not stored yet. */
+  private noteTaken(slots: ReadonlyMap<string, Slot>): void {
+    const { nodes } = this.host.getDoc();
+    for (const [key, { record: old }] of this.slots) {
+      const record = slots.get(key)?.record;
+      if (!old || record === old) continue;
+      for (const { id, moves = 0 } of Object.values(old.nodes)) {
+        const now = nodes[id];
+        if (!record?.nodes[id] && now && !now.sourceId && (now.moves ?? 0) > moves && this.storedAt(id, key) === null) this.takenFrom.set(id, key);
+      }
+    }
   }
 
   /**

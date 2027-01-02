@@ -91,7 +91,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("nothing a person do
       () => ({ op: "insert", parentId: pick((id) => nodes[id]!.text === undefined), index: random(3), node: { id: `n${i}`, tag: "p", ...(random(2) === 0 ? { text: `new-${i}` } : {}) } }),
       () => ({ op: "rename", nodeId: pick(), name: `Name ${i}` }),
       () => ({ op: "toggle", nodeId: pick(), hidden: random(2) === 0 }),
-      () => ({ op: "update_style", nodeId: pick((id) => Boolean(frames[id])), styles: { width: 400 + i } }),
+      () => ({ op: "update_style", nodeId: pick((id) => Boolean(frames[id])), styles: { [random(2) === 0 ? "width" : "left"]: `${400 + i}px` } }),
       () => ({ op: "detach_instance", nodeId: pick((id) => Boolean(nodes[id]!.instanceOf)) }),
     ];
     const before = client.doc;

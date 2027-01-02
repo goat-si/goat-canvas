@@ -57,7 +57,7 @@ export class Session {
     const isLeaving = type !== "visibilitychange";
     if (!isLeaving && document.visibilityState !== "hidden") return;
     this.editor.openText?.store(isLeaving);
-    void this.sync?.flush();
+    void this.sync?.flush(isLeaving);
   };
 
   stop(): void {

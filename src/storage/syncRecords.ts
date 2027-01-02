@@ -1,10 +1,10 @@
 import { createDoc } from "../core/pages.ts";
 import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex, serializeFrame } from "../core/records.ts";
 import { isProjectedRevision } from "../core/frameRevision.ts";
-import { sameNode, shallowEqual, subtreeIds } from "../core/tree.ts";
+import { rootIdOf, sameNode, shallowEqual, subtreeIds } from "../core/tree.ts";
 import { resolveTokenValue, tokenAttribute, type TokenMap, usedTokens } from "../core/tokens.ts";
 import type { CanvasComment, CanvasDoc, LayerNode } from "../core/types.ts";
-import { knowsEdit, knowsMore, lostEdits } from "../core/versions.ts";
+import { isOnlyCarried, knowsEdit, knowsMore, lostEdits } from "../core/versions.ts";
 import { withTimeout } from "./conflictCopies.ts";
 import type { CanvasStorage } from "./types.ts";
 
@@ -249,6 +249,32 @@ function countStored(doc: CanvasDoc, slots: ReadonlyMap<string, Slot>, records: 
   return { ...doc, frames };
 }
 
+/**
+ * The document without the layers that are missing in the new versions of `entries` and that it shows in another artboard only because a
+ * group around them has gone there. Whoever has stored that has deleted them, or they are in an artboard that is still to be read.
+ */
+function withoutCarried(doc: CanvasDoc, current: ReadonlyMap<string, Slot>, slots: ReadonlyMap<string, Slot>, entries: readonly Entry[]): CanvasDoc {
+  const gone = new Set<string>();
+  for (const { key } of entries) {
+    const now = slots.get(key)?.record?.nodes ?? {};
+    for (const was of Object.values(current.get(key)?.record?.nodes ?? {})) {
+      const shown = doc.nodes[was.id];
+      if (!shown || now[was.id] || was.sourceId || FRAME_PREFIX + rootIdOf(doc, was.id) === key || !isOnlyCarried(shown, was)) continue;
+      if (![...slots.values()].some(({ record }) => record?.nodes[was.id])) gone.add(was.id);
+    }
+  }
+  // A layer with something in it that stays is needed.
+  const stays = (id: string): boolean => doc.nodes[id]!.children.some((child) => !gone.has(child) || stays(child));
+  for (const id of [...gone]) if (stays(id)) gone.delete(id);
+  if (gone.size === 0) return doc;
+  const nodes = Object.fromEntries(Object.entries(doc.nodes).filter(([id]) => !gone.has(id)));
+  for (const id of gone) {
+    const parent = nodes[doc.nodes[id]!.parentId!];
+    if (parent) nodes[parent.id] = { ...parent, children: parent.children.filter((child) => !gone.has(child)) };
+  }
+  return { ...doc, nodes };
+}
+
 /** The document with these stored artboards in it, and every other artboard without local edits built anew from what is stored. */
 export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Slot>, index: IndexRecord | null, entries: readonly Entry[], isStored = false): Built {
   const slots = new Map<string, Slot>([...current].map(([key, slot]) => [key, { ...slot }]));
@@ -276,6 +302,7 @@ export function composeUpdate(before: CanvasDoc, current: ReadonlyMap<string, Sl
     slots.set(key, { rev, value, ref: doc.frames[id] ?? null, record, ...(spent > 0 ? { spent } : {}) });
     taken.add(id);
   }
+  doc = withoutCarried(doc, current, slots, entries);
   const records = [...slots.values()].filter(({ ref, record }) => record && (taken.has(record.frame.id) || (doc.frames[record.frame.id] && ref === doc.frames[record.frame.id]))).map(({ record }) => record!);
   // A layer of another artboard that the document does not show was deleted here, and that is still to be stored.
   const skip = (layer: string, frameId: string) => !taken.has(frameId) && !before.nodes[layer];

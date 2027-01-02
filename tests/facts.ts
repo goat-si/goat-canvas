@@ -74,7 +74,7 @@ export function factsOf(before: CanvasDoc, after: CanvasDoc, homes: ReadonlyMap<
     const [was, now] = [before.frames[id], after.frames[id]!];
     if (was) for (const key of ["pageId", "x", "y", "width", "height"] as const) {
       const root = after.nodes[id]!;
-      if (was[key] !== now[key] && !(root.instanceOf && !root.overrides?.includes("styles." + key))) add(id, `${key} ${id} = ${now[key]}`, ({ frames }) => frames[id]?.[key] === now[key]);
+      if (was[key] !== now[key] && !((key === "width" || key === "height") && root.instanceOf && !root.overrides?.includes("styles." + key))) add(id, `${key} ${id} = ${now[key]}`, ({ frames }) => frames[id]?.[key] === now[key]);
     }
   }
   for (const page of after.pages) {
@@ -102,12 +102,13 @@ export const stillOpen = (facts: readonly Fact[], before: CanvasDoc, after: Canv
   return !fact.holds(before) && !(deleted && read.some((view) => fact.holds(view)));
 });
 
-/** A list of four, a group in a group, a component with an instance in another artboard, and a third artboard. */
+/** A list of four, a group in a group, a third artboard, and a component with an instance in another artboard, and an artboard that is a component with an instance that is one too. */
 export const busyDoc = (): CanvasDoc => apply(sampleDoc(), [
   { op: "insert", parentId: "row", node: { id: "c", tag: "span", text: "Third" } }, { op: "insert", parentId: "row", node: { id: "d", tag: "span", text: "Fourth" } },
   { op: "insert", parentId: "hero", node: { id: "box", tag: "div", children: [{ id: "inner", tag: "div", children: [{ id: "e", tag: "p", text: "Inside" }] }, { id: "f", tag: "p", text: "Beside" }] } },
   { op: "insert", parentId: "page-1", node: { id: "third", tag: "div", name: "Third", children: [{ id: "card", tag: "div", children: [{ id: "label", tag: "p", text: "Label" }, { id: "note", tag: "p", text: "Note" }] }] } },
   { op: "create_component", nodeId: "card" }, { op: "instantiate_component", nodeId: "card", parentId: "side" }, { op: "instantiate_component", nodeId: "card", parentId: "hero" },
+  { op: "insert", parentId: "page-1", node: { id: "poster", tag: "div", name: "Poster", children: [{ id: "line", tag: "p", text: "Line" }] } }, { op: "create_component", nodeId: "poster" }, { op: "instantiate_component", nodeId: "poster", parentId: "page-1" },
 ]);
 
 /** The artboards that a window has read from the storage, as it knows them. */
