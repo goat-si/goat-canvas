@@ -56,8 +56,9 @@
 }
 .viewport[data-busy] .ov-spacing > div { pointer-events: none; }
 
-.ov-pulse { box-shadow: 0 0 0 2px var(--agent), 0 0 0 6px color-mix(in srgb, var(--agent) 28%, transparent); border-radius: 2px; animation: pulse 1.8s ease-out both; }
-.ov-pulse span { position: absolute; left: -2px; bottom: 100%; margin-bottom: 6px; padding: 1px 6px; border-radius: 4px; background: var(--agent); color: var(--panel); font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
+/* What was changed just now, in the ink of the frame around an agent at work. A light and a dark line, because an artboard can be white in the dark theme. */
+.ov-pulse { box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--on-solid), 0 0 0 8px color-mix(in srgb, var(--ink) 28%, transparent); border-radius: 2px; animation: pulse 1.8s ease-out both; }
+.ov-pulse span { position: absolute; left: -2px; bottom: 100%; margin-bottom: 8px; padding: 1px 6px; border-radius: 4px; background: var(--solid); color: var(--on-solid); box-shadow: 0 0 0 1px var(--on-solid); font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
 /* Monochrome and slow, so that it says "somebody is here" without calling for attention. */
 .ov-working { border-radius: 2px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 45%, transparent); }
 .ov-working::before { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: 0 0 0 5px color-mix(in srgb, var(--ink) 11%, transparent); animation: working 2.4s ease-in-out infinite alternate; }

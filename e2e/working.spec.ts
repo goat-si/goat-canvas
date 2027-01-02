@@ -57,3 +57,21 @@ test("tells what an agent changed in one place: the layers panel, or the canvas 
   await expect(canvas).toBeVisible();
   await expect(panel).toBeHidden();
 });
+
+for (const colorScheme of ["light", "dark"] as const) test(`shows a change in ink, with a line that stands out on any ground, and holds still if motion is reduced (${colorScheme})`, async ({ page }) => {
+  await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+  await open(page);
+  const button = await find(page, "Choose Team", "button");
+  await tool(page, "patch_layers", { ops: [{ op: "update_text", nodeId: button.id, text: "Choose this" }] });
+  const seen = await page.getByTestId("pulse").evaluate((element) => {
+    const { animationName, opacity, boxShadow } = getComputedStyle(element);
+    return { animationName, opacity, lines: boxShadow.match(/rgb\(\d+, \d+, \d+\)/g)!.map((color) => color.match(/\d+/g)!.map(Number)) };
+  });
+  expect(seen).toMatchObject({ animationName: "none", opacity: "1" });
+  // No hue, and one line near black and one near white.
+  for (const line of seen.lines) expect(Math.max(...line) - Math.min(...line)).toBeLessThan(12);
+  const shades = seen.lines.slice(0, 2).map(([red]) => red!).sort((a, b) => a - b);
+  expect(shades[0]).toBeLessThan(40);
+  expect(shades[1]).toBeGreaterThan(230);
+  await expect(page.getByTestId("pulse")).toHaveCount(0, { timeout: 4000 });
+});
