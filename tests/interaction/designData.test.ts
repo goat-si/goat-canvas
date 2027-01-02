@@ -86,7 +86,7 @@ describe("a tree of design nodes", () => {
 describe("a flat list of drawn shapes", () => {
   it("turns shapes, lines and text into layers", () => {
     const shape = (type: string, more: object) => ({ type, x: 0, y: 0, width: 100, height: 40, strokeColor: "#1e1e1e", backgroundColor: "transparent", strokeWidth: 2, strokeStyle: "solid", opacity: 100, angle: 0, ...more });
-    const { root, dropped } = only({ type: "sketch/clipboard", elements: [
+    const { root, dropped } = only({ type: "shapes/clipboard", elements: [
       shape("rectangle", { x: -50, y: -20, backgroundColor: "#ffc9c9", roundness: { type: 3 }, strokeStyle: "dashed" }),
       shape("diamond", { x: 100, backgroundColor: "#b2f2bb", opacity: 50 }),
       shape("arrow", { x: 50, y: 100, width: 60, height: 0, points: [[0, 0], [-60, 0]], endArrowhead: "arrow" }),
