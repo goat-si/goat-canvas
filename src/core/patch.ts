@@ -51,8 +51,10 @@ interface Context {
   readonly names: Map<string, string>;
   readonly found: { readonly op: number; readonly ids: readonly string[] }[];
   readonly copies: { readonly op: number; readonly ids: ReadonlyMap<string, string> }[];
-  /** Changes inside copies that a reference asked for. They follow once all layers are in place. */
   readonly instances: { readonly op: number; readonly root: string }[];
+  /** What references of the present operation led to, so that a name that is used often is looked up once. */
+  readonly sources: Map<string, string>;
+  /** Changes inside copies that a reference asked for. They follow once all layers are in place. */
   readonly edits: { readonly root: string; readonly name?: string; readonly styles?: StyleInput; readonly set: readonly UseEdit[] }[];
   /** Links that were set on purpose. They stay when the links of copies are pointed at the other copies. */
   readonly linked: Set<string>;
@@ -105,6 +107,16 @@ function search(context: Context, given: string | LayerQuery, options: { readonl
     // A copy in an instance follows its master by itself. An edit of its own would cut it off from later changes.
     const ids = new Set(matches.map((node) => node.id));
     matches = matches.filter((node) => !ids.has(node.sourceId ?? "") && !ids.has(node.instanceOf ?? ""));
+    // Another page can be the work of somebody else. Whoever means it has to say so.
+    const counts = new Map<string, number>();
+    for (const node of matches) {
+      const pageId = doc.frames[rootIdOf(doc, node.id)!]!.pageId;
+      counts.set(pageId, (counts.get(pageId) ?? 0) + 1);
+    }
+    if (counts.size > 1 && (typeof query === "string" || query.in === undefined)) {
+      const pages = doc.pages.filter((page) => counts.has(page.id)).slice(0, SHOWN_MATCHES * 2).map(({ id, name }) => ({ id, name: name.slice(0, 30), matches: counts.get(id) }));
+      fail(context, "ambiguous", `find ${describe(given)} has matches on ${counts.size} pages. Set find.in to the page or artboard you mean`, { pages, total: matches.length });
+    }
     if (matches.length > MAX_TARGETS) fail(context, "invalid_op", `find ${describe(given)} has ${matches.length} matches, more than ${MAX_TARGETS}`);
     return matches;
   }
@@ -231,8 +243,13 @@ function copyTree(context: Context, sourceId: string, parentId: string | null, i
 /** Puts an instance of a component, or a copy of any other layer, where a reference stands. */
 function place(context: Context, input: UseInput, parentId: string, id: string): void {
   const { draft } = context;
-  const source = search(context, input.use, { prefer: (node) => !!node.component })[0]!;
+  const key = JSON.stringify(input.use);
+  const sourceId = context.sources.get(key) ?? search(context, input.use, { prefer: (node) => !!node.component })[0]!.id;
+  context.sources.set(key, sourceId);
+  const source = draft.nodes[sourceId]!;
   const doc = live(draft);
+  context.copied += subtreeIds(draft.nodes, source.id).length;
+  if (context.copied > MAX_COPIED) fail(context, "invalid_target", `the references of one batch may copy at most ${MAX_COPIED} layers`);
   if (isInside(doc, parentId, source.id)) fail(context, "invalid_target", `"${source.name}" cannot be used inside itself`);
   if (source.component) {
     if (insideMaster(doc, parentId)) fail(context, "invalid_target", "components cannot be nested");
@@ -244,8 +261,6 @@ function place(context: Context, input: UseInput, parentId: string, id: string):
     if (insideMaster(doc, parentId) && containsComponent(doc, source.id)) fail(context, "invalid_target", "components cannot be nested");
     copyTree(context, source.id, parentId, id, parentId);
   }
-  context.copied += subtreeIds(draft.nodes, source.id).length;
-  if (context.copied > MAX_COPIED) fail(context, "invalid_target", `the references of one batch may copy at most ${MAX_COPIED} layers`);
   context.edits.push({ root: id, set: input.set ?? [], ...(input.name ? { name: input.name } : {}), ...(input.styles ? { styles: input.styles } : {}) });
 }
 
@@ -468,6 +483,10 @@ const holdsText = (node: LayerNode) => node.children.length === 0 && !isVoidTag(
 /** The layers an operation works on. */
 function targetsOf(context: Context, op: LoosePatchOp): string[] {
   if ([op.nodeId, op.nodeIds, op.find].filter((way) => way !== undefined).length > 1) fail(context, "invalid_op", "use one of nodeId, nodeIds and find");
+  if (op.op === "insert") {
+    if (op.find !== undefined || op.nodeIds !== undefined) fail(context, "invalid_op", "insert takes parentId and no find");
+    return [];
+  }
   if (op.nodeIds !== undefined) {
     if (!Array.isArray(op.nodeIds) || op.nodeIds.length === 0 || op.nodeIds.length > MAX_TARGETS) fail(context, "invalid_op", `nodeIds takes 1 to ${MAX_TARGETS} IDs`);
     return [...new Set(op.nodeIds.map((id) => nodeAt(context, real(context, id), "nodeIds").id))];
@@ -476,7 +495,7 @@ function targetsOf(context: Context, op: LoosePatchOp): string[] {
     if (op.all !== undefined) fail(context, "invalid_op", "all goes with find");
     const page = op.op === "arrange" ? pageAt(context.draft, op.parentId) : undefined;
     if (page) return [...page.frameIds];
-    return op.op === "insert" ? [] : [real(context, op.nodeId) as string];
+    return [real(context, op.nodeId) as string];
   }
   const isText = op.op === "update_text" || (op.op === "update" && op.text !== undefined);
   const ids = search(context, op.find, {
@@ -650,10 +669,11 @@ export function settle(before: CanvasDoc, after: CanvasDoc): { doc: CanvasDoc; c
 /** Existing artboards named directly by a batch. The prepared result also lists propagated changes. */
 export function framesTouchedBy(doc: CanvasDoc, ops: readonly (LayerPatchOp | LoosePatchOp)[]): string[] {
   const roots = new Set<string>();
+  const context = newContext(doc);
   for (const op of ops as readonly LoosePatchOp[]) {
     // What an operation only copies from does not change, and whoever names it by `find` has not read its revision.
     const isSource = op.op === "duplicate" || op.op === "instantiate_component";
-    for (const id of [op.nodeId, op.parentId, ...(op.nodeIds ?? []), ...((op.find === undefined && op.op !== "arrange") || isSource ? [] : likelyTargets(doc, op))]) {
+    for (const id of [op.nodeId, op.parentId, ...(op.nodeIds ?? []), ...((op.find === undefined && op.op !== "arrange") || isSource ? [] : likelyTargets(context, op))]) {
       const root = isId(id) && doc.nodes[id] ? rootIdOf(doc, id) : null;
       if (root) roots.add(root);
     }
@@ -662,19 +682,21 @@ export function framesTouchedBy(doc: CanvasDoc, ops: readonly (LayerPatchOp | Lo
 }
 
 /** What `find` leads to before the batch has changed anything. A name that only exists later gives nothing. */
-function likelyTargets(doc: CanvasDoc, op: LoosePatchOp): string[] {
+function likelyTargets(context: Context, op: LoosePatchOp): string[] {
   try {
-    return targetsOf(newContext(doc), op);
+    return targetsOf(context, op);
   } catch {
     return [];
   }
 }
 
 type PatchOptions = { readonly newId?: (prefix: string) => string; readonly parseTailwindHtml?: TailwindHtmlParser };
+/** The same pairs, but for the link that an operation has set on purpose. */
+const withoutLink = (copies: ReadonlyMap<string, string>, { linkToArtboardId }: LayerNode) => new Map([...copies].filter(([id]) => id !== linkToArtboardId));
 const newContext = (doc: CanvasDoc, options: PatchOptions = {}): Context => ({
   draft: { doc, nodes: { ...doc.nodes }, frames: { ...doc.frames }, pages: [...doc.pages] },
   dropped: [], created: [], newId: options.newId ?? createId, ...(options.parseTailwindHtml ? { parseTailwindHtml: options.parseTailwindHtml } : {}), index: 0, copiesByParent: new Map(),
-  names: new Map(), found: [], copies: [], instances: [], edits: [], linked: new Set(), copied: 0,
+  names: new Map(), found: [], copies: [], instances: [], sources: new Map(), edits: [], linked: new Set(), copied: 0,
 });
 
 /**
@@ -686,10 +708,14 @@ export function applyLayerPatches(doc: CanvasDoc, ops: readonly (LayerPatchOp | 
   const context = newContext(doc, options);
   const { draft } = context;
   let pending = false;
+  /** Whether an instance may look different once the edits so far have reached it. */
+  let stale = false;
   const settleLinks = () => {
     if (pending) propagate(context, true);
     pending = false;
+    stale = false;
   };
+  const touchesMaster = (ids: readonly unknown[]) => ids.some((id) => isId(id) && draft.nodes[id] && insideMaster(live(draft), id));
   const run = (step: Parameters<typeof applyOp>[1]) => {
     const op = step as LoosePatchOp;
     let node = isId(op.nodeId) ? draft.nodes[op.nodeId] : undefined;
@@ -702,6 +728,7 @@ export function applyLayerPatches(doc: CanvasDoc, ops: readonly (LayerPatchOp | 
     if (node?.sourceId && (op.op === "move" || op.op === "delete" || op.op === "duplicate")) {
       fail(context, "invalid_target", "detach the instance before changing its layers");
     }
+    stale ||= op.op === "instantiate_component" || op.op === "duplicate" || touchesMaster([op.nodeId, op.parentId]);
     applyOp(context, step);
     if (!node?.instanceOf && !node?.sourceId) pending = true;
     else if (op.op !== "detach_instance" && draft.nodes[node.id]) {
@@ -713,7 +740,7 @@ export function applyLayerPatches(doc: CanvasDoc, ops: readonly (LayerPatchOp | 
     context.index = index;
     if (!given || typeof given !== "object") fail(context, "invalid_op", "not an object");
     // The layers of an instance exist only after they were copied from its master, and a name can mean one of them.
-    if (given.find !== undefined || (given.node && mayUse(given.node))) settleLinks();
+    if (stale && (given.find !== undefined || (given.node && mayUse(given.node)))) settleLinks();
     const op = { ...given, ...(typeof given.parentId === "string" ? { parentId: real(context, given.parentId) as string } : {}) };
     const madeBefore = context.created.length;
     const targets = targetsOf(context, op);
@@ -737,8 +764,9 @@ export function applyLayerPatches(doc: CanvasDoc, ops: readonly (LayerPatchOp | 
       if (changes.length > 0) settleLinks();
       changes.forEach(run);
     }
+    context.sources.clear();
+    if (context.edits.length > 0) settleLinks();
     while (context.edits.length > 0) {
-      settleLinks();
       const { root, name, styles, set } = context.edits.shift()!;
       updates({ op: "update", ...(name ? { name } : {}), ...(styles ? { styles } : {}) }, root).forEach(run);
       for (const edit of set) {
@@ -755,7 +783,7 @@ export function applyLayerPatches(doc: CanvasDoc, ops: readonly (LayerPatchOp | 
   // Siblings, including the frames of a page, may point to copies made later in the same batch.
   for (const copies of context.copiesByParent.values()) for (const id of copies.values()) {
     const node = context.draft.nodes[id];
-    if (node) context.draft.nodes[id] = context.linked.has(id) ? { ...remapLinks(node, copies), linkToArtboardId: node.linkToArtboardId } : remapLinks(node, copies);
+    if (node) context.draft.nodes[id] = remapLinks(node, context.linked.has(id) ? withoutLink(copies, node) : copies);
   }
   propagate(context);
   const { doc: next, changed, frames } = settle(doc, live(context.draft));

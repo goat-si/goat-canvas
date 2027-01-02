@@ -106,7 +106,7 @@ export interface LayerQuery {
   readonly tag?: string;
   /** Holds the same as this layer, such as the same drawing in another size or color. An ID. */
   readonly like?: string;
-  /** Only in this artboard, layer or page: an ID, `@name` of the same batch, or the name of an artboard. */
+  /** Only in this artboard, layer or page: an ID, `@name` of the same batch, or the name of an artboard or page. */
   readonly in?: string;
   /** Which of several matches, counted from 1. Negative numbers count from the last one. */
   readonly nth?: number;

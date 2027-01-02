@@ -376,13 +376,15 @@ function checkTokenHash(doc: CanvasDoc, expected: unknown): void {
 
 /** Copies with more layers than this only tell how many there are, unless the caller asks for the IDs. */
 const SHORT_COPY = 30;
+/** Of more operations with `find` than this, an answer shows the first ones. */
+const MANY = 20;
 
 /** What the next edit needs to know about the layers that `find` and `duplicate` have led to. */
 function receipts(ops: readonly LoosePatchOp[], { found = [], copies = [] }: PatchResult) {
   const isCopy = (op: number) => ops[op]?.op === "duplicate" || ops[op]?.op === "instantiate_component";
   const wanted = copies.filter(({ op, ids }) => isCopy(op) && (ids.size <= SHORT_COPY || ops[op]?.copiedIds === true));
   return {
-    ...(found.length > 0 ? { found: found.map(({ op, ids }) => ({ op, ...capped("ids", ids) })) } : {}),
+    ...(found.length > 0 ? { found: found.slice(0, MANY).map(({ op, ids }) => ({ op, ...capped("ids", ids) })), ...(found.length > MANY ? { foundTotal: found.length } : {}) } : {}),
     ...(wanted.length > 0 ? { copiedIds: Object.assign({}, ...wanted.map(({ ids }) => Object.fromEntries(ids))) as Record<string, string> } : {}),
   };
 }

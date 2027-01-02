@@ -91,6 +91,18 @@ describe("layers named by what they show", () => {
   });
 });
 
+describe("edits that reach other pages", () => {
+  it("changes matches on several pages only if the page is named", () => {
+    const two = { ...sampleDoc(), pages: [...sampleDoc().pages, { id: "page-2", name: "Flows", frameIds: [] }] };
+    const doc = apply(two, [{ op: "duplicate", nodeId: "hero", parentId: "page-2" }]).doc;
+    const ops = (where?: string): LoosePatchOp[] => [{ op: "update_style", find: { name: "A", ...(where ? { in: where } : {}) }, all: true, styles: { color: "#ff0000" } }];
+    expect(refusal(doc, ops())).toMatchObject({ code: "ambiguous", details: { total: 2, pages: [{ id: "page-1", matches: 1 }, { id: "page-2", name: "Flows", matches: 1 }] } });
+    expect(apply(doc, ops("page-1")).changed).toEqual(["a"]);
+    expect(apply(doc, ops("Flows")).changed).not.toContain("a");
+    expect(refusal(doc, [{ op: "insert", parentId: "row", find: "A", node: { tag: "p" } }]).code).toBe("invalid_op");
+  });
+});
+
 describe("one batch that copies and edits", () => {
   it("names a copy, edits layers inside it, and leaves the source alone", () => {
     const before = sampleDoc();
@@ -222,4 +234,37 @@ describe("layers used again inside new HTML", () => {
     expect(box!.children.map((node) => node.tag)).toEqual(["div", "p"]);
     expect(dropped.join()).toContain("turned into a box");
   });
+});
+
+/** Whatever earlier operations of a batch did to a component, a name means the same as if they had been sent one by one. */
+it.each(Array.from({ length: 150 }, (_, seed) => seed))("a batch gives the same design as its operations one by one (seed %i)", (seed) => {
+  let state = seed * 7919 + 1;
+  const random = (below: number) => (state = (state * 48271) % 2147483647) % below;
+  const doc = apply(sampleDoc(), [{ op: "create_component", nodeId: "row" }, { op: "instantiate_component", nodeId: "row", parentId: "side", name: "Copy" }]).doc;
+  const names = ["A", "B", "Title", "Row", "Copy", "A", "B"];
+  const ops = Array.from({ length: 6 + random(10) }, (_, i): LoosePatchOp => {
+    const where = ["Hero", "Side"][random(2)]!;
+    const find = { name: names[random(names.length)]!, in: where };
+    const styles = { color: `#0000${10 + random(80)}` };
+    return [
+      (): LoosePatchOp => ({ op: "update_text", find, text: `Text ${i}` }), (): LoosePatchOp => ({ op: "update", find, styles, hidden: random(2) === 0 }),
+      (): LoosePatchOp => ({ op: "insert", parentId: "row", node: { html: `<p data-name="New ${i}">New ${i}</p>` } }), (): LoosePatchOp => ({ op: "delete", find }),
+      (): LoosePatchOp => ({ op: "insert", parentId: "side", node: { html: `<div><use-layer name="Row" in="Hero" rename="Used ${i}"><set name="A" style="color:#00ff00">Used ${i}</set></use-layer></div>` } }),
+      (): LoosePatchOp => ({ op: "update_style", find: { tag: "button" }, all: true, styles }), (): LoosePatchOp => ({ op: "replace", find, node: { html: `<button data-name="A" style="color:#123456">Again ${i}</button>` } }),
+    ][random(7)]!();
+  });
+  const look = (at: CanvasDoc) => ["hero", "side"].map((id) => html(at, id));
+  let single: CanvasDoc = doc;
+  const fitting: LoosePatchOp[] = [];
+  for (const op of ops) {
+    try {
+      single = applyLayerPatches(single, [op]).doc;
+      fitting.push(op);
+    } catch (error) {
+      expect(error).toBeInstanceOf(PatchError);
+      // What is refused alone is refused in a batch too, and takes the whole batch with it.
+      expect(() => applyLayerPatches(doc, [...fitting, op])).toThrow(PatchError);
+    }
+  }
+  expect(look(apply(doc, fitting).doc)).toEqual(look(single));
 });

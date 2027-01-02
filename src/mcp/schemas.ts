@@ -142,7 +142,7 @@ export const TOOLS: readonly ToolDefinition[] = [
               additionalProperties: false,
               properties: {
                 name: { type: "string" }, text: { type: "string" }, tag: { type: "string" }, like: text("ID of a layer with the same drawing or content"),
-                in: text("Artboard name, ID, or @name"), nth: { type: "integer", description: "1 first, -1 last" },
+                in: text("Artboard or page name, ID, or @name"), nth: { type: "integer", description: "1 first, -1 last" },
               },
             },
             all: { type: "boolean", description: "find: change every match" },

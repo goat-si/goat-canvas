@@ -56,7 +56,7 @@ change nothing in the document format (`LoosePatchOp` in `src/core/types.ts`).
 
 | Form | Meaning |
 |---|---|
-| `find` instead of `nodeId` | A name or text, or `{name?, text?, tag?, like?, in?, nth?}`. Several matches are refused with `ambiguous`, unless `all: true`. With `all`, copies in instances are left out, because they follow their master |
+| `find` instead of `nodeId` | A name or text, or `{name?, text?, tag?, like?, in?, nth?}`. Several matches are refused with `ambiguous`, unless `all: true`. With `all`, copies in instances are left out, because they follow their master, and matches on several pages need `in` |
 | `nodeIds` instead of `nodeId` | The same change on 1 to 500 layers |
 | `as: "b"`, later `@b` | The layer that an operation made or found, in `nodeId`, `nodeIds`, `parentId`, `linkToArtboardId`, `find.in` and `find.like` of later operations |
 | `op: "update"` | Any of `name`, `text`, `styles`, `attrs`, `hidden`, `locked` and `linkToArtboardId` at once |

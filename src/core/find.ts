@@ -3,17 +3,23 @@ import { ancestorsOf, rootIdOf, subtreeIds } from "./tree.ts";
 import type { CanvasDoc, LayerNode, LayerQuery } from "./types.ts";
 
 const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Name and text of a layer as they are compared. A layer never changes, it is replaced, so this holds for good. */
+const words = new WeakMap<LayerNode, { readonly name: string; readonly text: string }>();
+function wordsOf(node: LayerNode) {
+  let known = words.get(node);
+  if (!known) words.set(node, (known = { name: squeeze(node.name), text: squeeze(node.text ?? "") }));
+  return known;
+}
 
 /** Whole values win over parts of them, and the same letter case wins over another one. Only the best kind of match counts. */
-function closest(layers: readonly LayerNode[], wanted: string, whole: boolean, read: (node: LayerNode) => readonly (string | undefined)[]): readonly LayerNode[] {
+function closest(layers: readonly LayerNode[], wanted: string, whole: boolean, fields: readonly ("name" | "text")[]): readonly LayerNode[] {
   const needle = squeeze(wanted);
   if (!needle) return [];
   const lower = needle.toLowerCase();
-  const values = layers.map((node) => [node, read(node).map((value) => squeeze(value ?? ""))] as const);
   const kinds = [(value: string) => value === needle, (value: string) => value.toLowerCase() === lower, (value: string) => value.toLowerCase().includes(lower)];
   for (const fits of whole ? kinds.slice(0, 2) : kinds) {
-    const found = values.filter(([, options]) => options.some(fits));
-    if (found.length > 0) return found.map(([node]) => node);
+    const found = layers.filter((node) => fields.some((field) => fits(wordsOf(node)[field])));
+    if (found.length > 0) return found;
   }
   return [];
 }
@@ -24,12 +30,13 @@ function content(doc: CanvasDoc, node: LayerNode, isTop = true): string {
   return JSON.stringify([own, node.children.map((id) => content(doc, doc.nodes[id]!, false))]);
 }
 
-/** The artboards or the layer that `where` names: an ID, or the name of artboards. Empty if there is none. */
+/** The artboards or the layer that `where` names: an ID, the name of artboards, or the name of a page. Empty if there is none. */
 export function scopeOf(doc: CanvasDoc, where: string): readonly string[] {
   if (isId(where) && doc.nodes[where]) return rootIdOf(doc, where) ? [where] : [];
   const page = doc.pages.find((item) => item.id === where);
   if (page) return page.frameIds;
-  return doc.pages.flatMap((item) => item.frameIds).filter((id) => doc.nodes[id]?.name === where);
+  const named = doc.pages.flatMap((item) => item.frameIds).filter((id) => doc.nodes[id]?.name === where);
+  return named.length > 0 ? named : doc.pages.filter((item) => item.name === where).flatMap((item) => item.frameIds);
 }
 
 /**
@@ -46,9 +53,9 @@ export function findLayers(doc: CanvasDoc, query: string | LayerQuery, { inside,
     const same = model && content(doc, model);
     layers = model ? layers.filter((node) => node.tag === model.tag && node.children.length === model.children.length && content(doc, node) === same) : [];
   }
-  if (wanted.any !== undefined) layers = closest(layers, wanted.any, whole, (node) => [node.name, node.text]);
-  if (wanted.name !== undefined) layers = closest(layers, wanted.name, whole, (node) => [node.name]);
-  if (wanted.text !== undefined) layers = closest(layers, wanted.text, whole, (node) => [node.text]);
+  if (wanted.any !== undefined) layers = closest(layers, wanted.any, whole, ["name", "text"]);
+  if (wanted.name !== undefined) layers = closest(layers, wanted.name, whole, ["name"]);
+  if (wanted.text !== undefined) layers = closest(layers, wanted.text, whole, ["text"]);
   return layers;
 }
 

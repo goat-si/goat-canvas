@@ -53,10 +53,10 @@ All of this is one \`patch_layers\` call: one undo step, all ops or none.
 
 ## Edit without reading
 \`{"op":"update","find":"Pay now","text":"Pay later","styles":{"color":"#0b6b45"}}\`
-- \`find\` is a name or a text, or an object: \`{"name":"Title","in":"Checkout","tag":"h1","nth":1}\`. \`in\` takes the name or ID of an artboard or the ID of a layer.
+- \`find\` is a name or a text, or an object: \`{"name":"Title","in":"Checkout","tag":"h1","nth":1}\`. \`in\` takes the name or ID of an artboard or page, or the ID of a layer.
 - \`{"op":"update","find":"Terms","old":"14 days","text":"30 days"}\` exchanges only a part of a long text.
 - Whole names and texts win over parts. Delete, move and replace take only whole ones. Several matches are refused and listed with IDs. Then add \`in\`, \`tag\` or \`nth\`, or use the ID.
-- \`"all":true\` changes every match. Instances follow their component and are left out.
+- \`"all":true\` changes every match. If they are on several pages, name one in \`in\`. Instances follow their component and are left out.
 - The answer names the layers in \`found\`.
 
 ## Copy a screen and change it

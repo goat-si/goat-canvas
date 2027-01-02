@@ -281,7 +281,7 @@
                       },
                       "in": {
                         "type": "string",
-                        "description": "Artboard name, ID, or @name"
+                        "description": "Artboard or page name, ID, or @name"
                       },
                       "nth": {
                         "type": "integer",
