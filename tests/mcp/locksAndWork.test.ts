@@ -125,14 +125,34 @@ describe("locked layers", () => {
     await call("patch_tokens", { ops: [{ op: "rename", from: "color-a", to: "color-main" }, { op: "upsert", name: "color-main", value: "#333333" }] });
     expect(doc().nodes[card]!.styles.color).toBe("$color-main");
     await call("patch_tokens", { ops: [{ op: "upsert", name: "color-same", value: "#333333" }] });
+    // A word that looks like a token is only a word.
+    const { created: [drawing] } = await call("patch_layers", { ops: [{ op: "insert", parentId: "demo-hero", node: { html: '<svg viewBox="0 0 8 8" aria-label="Costs $color-b"><path d="M0 1h8" stroke="$color-b"/></svg>' } }] });
+    await call("patch_layers", { ops: [{ op: "toggle", nodeId: drawing, locked: true }] });
+    await call("patch_tokens", { ops: [{ op: "rename", from: "color-b", to: "color-c" }, { op: "upsert", name: "color-c", value: "#444444" }] });
+    expect(doc().nodes[doc().nodes[drawing]!.children[0]!]!.attrs.stroke).toBe("$color-c");
+    await call("patch_tokens", { ops: [{ op: "rename", from: "color-c", to: "color-b" }] });
     await call("patch_tokens", { ops: [{ op: "delete", name: "color-main", replaceWith: "color-same" }] });
     expect(doc().nodes[card]!.styles.color).toBe("$color-same");
     await call("patch_tokens", { ops: [{ op: "delete", name: "color-same", replaceWith: "color-b" }], overrideLocked: true });
     expect(doc().nodes[card]!.styles.color).toBe("$color-b");
   });
 
+  it("do not change places with each other, and may be named in a move that leaves them where they are", async () => {
+    const { call, fail, doc } = await setup();
+    const { created: [list] } = await call("patch_layers", { ops: [{ op: "insert", parentId: "demo-hero", node: { html: "<section><p>A</p><p>L</p><p>B</p><p>M</p></section>" } }] });
+    const [a, l, b, m] = doc().nodes[list]!.children as [string, string, string, string];
+    await call("patch_layers", { ops: [{ op: "toggle", nodeIds: [l, m], locked: true }] });
+    const order = (ids: string[]) => ({ ops: [{ op: "replace", nodeId: list, node: { html: `<section>${ids.map((id) => `<use-layer id="${id}"/>`).join("")}</section>` } }] });
+    expect(await fail("patch_layers", order([a, m, b, l]))).toMatchObject({ code: "layer_locked", details: { locked: [l, m] } });
+    await call("patch_layers", order([l, a, b, m]));
+    const first = { op: "insert", parentId: list, index: 0, node: { tag: "p", text: "New" } };
+    await call("patch_layers", { ops: [first, { op: "move", nodeId: l, parentId: list, index: 1 }] });
+    expect(doc().nodes[list]!.children.slice(1)).toEqual([l, a, b, m]);
+    expect(await fail("patch_layers", { ops: [first, { op: "move", nodeId: l, parentId: list, index: 3 }] })).toMatchObject({ code: "layer_locked", details: { locked: [l] } });
+  });
+
   it("are named with a way out that the tool really has", async () => {
-    const { call, fail, id } = await setup();
+    const { call, fail, id, doc } = await setup();
     await call("patch_layers", { ops: [{ op: "toggle", nodeId: "demo-hero", locked: true }, { op: "toggle", nodeId: id("Card"), locked: true }] });
     for (const [tool, args] of [["arrange_layers", { nodeIds: ["demo-hero", "demo-pricing"], mode: "align-top" }], ["import_html", { parentId: "demo-hero", html: "<p>x</p>" }], ["create_component", { nodeId: id("Card") }]] as const) {
       const { code, details } = await fail(tool, args);
@@ -140,6 +160,14 @@ describe("locked layers", () => {
       expect(details.hint).toContain("with patch_layers and {op");
       expect(details.hint).not.toContain("overrideLocked");
     }
+    // What has to be unlocked is the layer with the lock, and not the ones in it that were meant.
+    const dot = (top: number) => `<i style="position:absolute;left:${top}px;top:${top}px;width:9px;height:9px"></i>`;
+    const { created: [box] } = await call("patch_layers", { ops: [{ op: "insert", parentId: "demo-mobile", node: { html: `<div style="position:absolute;left:0;top:0;width:90px;height:90px">${dot(1)}${dot(20)}</div>` } }] });
+    await call("patch_layers", { ops: [{ op: "toggle", nodeId: box, locked: true }] });
+    const arrange = { nodeIds: doc().nodes[box]!.children, mode: "align-left" };
+    expect((await fail("arrange_layers", arrange)).details).toMatchObject({ locked: [box], total: 1 });
+    await call("patch_layers", { ops: [{ op: "toggle", nodeId: box, locked: false }] });
+    expect(await call("arrange_layers", arrange)).toMatchObject({ applied: 1 });
   });
 
   it("do not hold a person", () => {

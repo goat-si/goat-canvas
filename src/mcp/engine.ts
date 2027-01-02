@@ -12,7 +12,7 @@ import { FONTS } from "../core/tailwind.ts";
 import { tailwindTheme } from "../core/theme.ts";
 import { resolveStyleTokens, resolveTokenValue, tokensToCss } from "../core/tokens.ts";
 import { listStudioTokens, patchTokenOps, TOKEN_KINDS, tokenContentHash, TokenPatchError, type TokenPatchOp, tokenUsage, tokenUsageDetails } from "../core/tokenStudio.ts";
-import { ancestorsOf, isLocked, rootIdOf, subtreeIds } from "../core/tree.ts";
+import { ancestorsOf, rootIdOf, subtreeIds } from "../core/tree.ts";
 import type { CanvasComment, CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
 import { holdsContent, layersIn, matchLayers } from "../core/find.ts";
 import { type Box, type Picture, pictureKeys, type PictureRequest } from "../core/picture.ts";
@@ -669,7 +669,8 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     const doc = host.getDoc();
     for (const id of nodeIds) rootOf(doc, id);
     // The hand of a person passes over locked layers. An agent would take the others for lined up with them.
-    refuseLocked(doc, (nodeIds as string[]).filter((id) => isLocked(doc, id)), "arrange_layers");
+    const holders = new Set((nodeIds as string[]).flatMap((id) => [doc.nodes[id]!, ...ancestorsOf(doc, id)].filter((node) => node.locked).at(-1)?.id ?? []));
+    refuseLocked(doc, [...holders], "arrange_layers");
     const ops = arrangeOps(doc, [...new Set(nodeIds as string[])], mode, gap);
     if (ops.length > 0) return patch(host, ops, expectedRev, "Arrange layers", { tool: "arrange_layers" });
     checkRev(doc, framesTouchedBy(doc, [{ op: "update", nodeIds }]), expectedRev);
