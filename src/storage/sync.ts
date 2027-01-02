@@ -1,12 +1,12 @@
 import { baseOf, type Built, composeUpdate, type Entry, followFrames, inIndexOrder, isNewerPlace, nodeTokens, readDocument, type Refusal, retainTokens, type Slot, type Survey, surveyOf, tokenConflict } from "./syncRecords.ts";
 import { repairTree, type Replaced } from "../core/history.ts";
 import {
-  COMMENT_PREFIX, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, mergePageLists, mergeTokens, parseComment, parseFrame, parseIndex,
+  COMMENT_PREFIX, dropFrame, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, mergePageLists, mergeTokens, parseComment, parseFrame, parseIndex,
   serializeComment, serializeFrame, serializeIndex,
 } from "../core/records.ts";
 import { MAX_TOKENS } from "../core/tokens.ts";
 import { orderBack, rootIdOf, sameNode, shallowEqual, subtreeIds } from "../core/tree.ts";
-import { changedFields, createAgent, createAuthor, losesOrder, lostEdits, mergeVersions, read, same, sameEdits } from "../core/versions.ts";
+import { changedFields, createAgent, createAuthor, lastAuthor, losesOrder, lostEdits, mergeVersions, read, same, sameEdits } from "../core/versions.ts";
 import type { CanvasDoc, CanvasPage, LayerNode } from "../core/types.ts";
 import { ConflictCopies, THEIRS, withTimeout } from "./conflictCopies.ts";
 import { completeRestore } from "./restore.ts";
@@ -68,6 +68,8 @@ export class DocSync {
   readonly storage: CanvasStorage;
   private readonly host: SyncHost;
   private slots = new Map<string, Slot>();
+  /** Artboards of the sample design that are still to be stored for the first time. Once out of the stored page list's note, they never come back in. */
+  private unfinished = new Set<string>();
   private unreadable = new Map<string, string[]>();
   /** Every record that this window has known so far. */
   private readonly heard = new Set<string>();
@@ -101,6 +103,12 @@ export class DocSync {
   private agents: Promise<unknown> = Promise.resolve();
   /** The call that is writing now. What the person does meanwhile in the same artboards is saved when that is on screen. */
   private running: AgentWrite<unknown> | null = null;
+  /**
+   * The starter design that this window has put into an empty storage, as long as an artboard of it is not stored. Another window that
+   * opens at the same moment begins with the same one, so it is the version that both come from.
+   */
+  private readonly seeds = new Map<string, FrameRecord>();
+  private isFirst = false;
   private started = false;
   private stopped = false;
   /** Artboards whose newer version waits, because it would take the place away in which a person is typing. */
@@ -122,7 +130,7 @@ export class DocSync {
   }
 
   /** Reads everything. Throws when the storage cannot be read, and then nothing may be written either. */
-  async load(): Promise<LoadResult> {
+  async load(sample?: () => CanvasDoc): Promise<LoadResult> {
     // Listening starts before reading, so that a change in between is not missed.
     this.stopListening();
     this.stopListening = this.storage.onChange((event) => {
@@ -137,7 +145,9 @@ export class DocSync {
       }
       if (this.started) void this.enqueue(() => this.readNews());
     });
-    const loaded = await readDocument(this.storage);
+    const loaded = await readDocument(this.storage, sample?.() ?? null);
+    this.unfinished = new Set(loaded.unfinished);
+    this.isFirst = loaded.result.empty;
     this.slots = loaded.slots;
     this.unreadable = loaded.unreadable;
     this.index = loaded.index;
@@ -148,10 +158,18 @@ export class DocSync {
   /** Starts listening and saving. Call it once the host holds the loaded document. */
   start(): void {
     this.started = true;
+    for (const id of this.isFirst ? Object.keys(this.host.getDoc().frames) : this.unfinished) {
+      const seed = parseFrame(serializeFrame(this.host.getDoc(), id)!);
+      if (seed) this.seeds.set(FRAME_PREFIX + id, seed);
+    }
     this.host.adopt({ ...this.host.getDoc(), author: this.author }, []);
     if (this.news.size > 0) void this.enqueue(() => this.readNews());
     if (this.pending().length === 0) this.report();
-    else this.noteChange();
+    else {
+      this.noteChange();
+      // An earlier window could not finish its first save. This does not wait, so that nobody edits in between.
+      if (this.index?.unwritten) void this.flush();
+    }
   }
 
   stop(): void {
@@ -216,7 +234,7 @@ export class DocSync {
       if (this.waitForBudget() > 0) throw new Error("Write limit reached. Try again in a minute");
       const drafts = this.drafts.get(ticket) ?? new ConflictCopies(this.storage, (copy, data, rev) => this.write(copy, data, rev));
       this.drafts.set(ticket, drafts);
-      await drafts.write(key, value);
+      await drafts.write(key, value, true);
       this.host.onConflict({ copyKey: drafts.keyOf(key), copyRev: drafts.revOf(key), frameId, name: this.nameOf(doc, key) });
     });
     // The caller retains and reports failed drafts. Later saves must not inherit the rejection.
@@ -276,14 +294,16 @@ export class DocSync {
     }
     const edited = Object.keys(clean.frames).filter((id) => slots.get(FRAME_PREFIX + id)?.ref !== clean.frames[id]);
     const entries = [...slots].filter(([, { record }]) => record && (edited.includes(record.frame.id) || !clean.frames[record.frame.id])).map(([key, { value, rev }]): Entry => ({ key, value, rev }));
-    if (edited.length + entries.length === 0) return { doc: clean, slots, index, heard, behind };
+    // The list names a deleted artboard before it is gone. Who opens the document now does not see it, so nobody can build on it.
+    const withoutDeleted = (stored: CanvasDoc) => (this.storage.optimistic ? index?.deletedFrames ?? [] : []).filter((id) => stored.frames[id] && index!.deletedAt?.[id] === slots.get(FRAME_PREFIX + id)?.rev).reduce(dropFrame, stored);
+    if (edited.length + entries.length === 0) return { doc: withoutDeleted(clean), slots, index, heard, behind };
     const [nodes, frames] = [{ ...clean.nodes }, { ...clean.frames }];
     for (const id of edited) {
       for (const layer of subtreeIds(clean.nodes, id)) delete nodes[layer];
       delete frames[id];
     }
     const built = composeUpdate({ ...clean, nodes, frames }, slots, index, entries, true);
-    return { doc: built.doc, slots: built.slots, index, heard, behind };
+    return { doc: withoutDeleted(built.doc), slots: built.slots, index, heard, behind };
   }
 
   /** Whether a newer version of this artboard waits until the person has finished typing. */
@@ -493,13 +513,16 @@ export class DocSync {
     const deletedFrames = [...this.slots.keys()].filter((key) => key.startsWith(FRAME_PREFIX) && !guests.has(key)).map((key) => key.slice(FRAME_PREFIX.length)).filter((id) => !doc.frames[id]);
     const tokens = doc.tokens === this.indexRef?.tokens ? doc.tokens : retainTokens(doc.tokens, this.index?.tokens,
       [...this.slots.values()].flatMap(({ record, ref }) => record && ref !== doc.frames[record.frame.id] ? [record.nodes] : []));
-    return { name: doc.name, pages, tokens, deletedFrames, deletedAt: Object.fromEntries(deletedFrames.map((id) => [id, this.slots.get(FRAME_PREFIX + id)!.rev])) };
+    const unwritten = [...this.unfinished].filter((id) => doc.frames[id]);
+    return { name: doc.name, pages, tokens, deletedFrames, deletedAt: Object.fromEntries(deletedFrames.map((id) => [id, this.slots.get(FRAME_PREFIX + id)!.rev])), ...(unwritten.length > 0 ? { unwritten } : {}) };
   }
 
   private indexNeedsSave(survey: Survey): boolean {
     const { doc } = survey;
     const next = this.indexFor(doc, survey);
     if (next.tokens && Object.keys(next.tokens).length > MAX_TOKENS) return true;
+    // The note goes as soon as the first save is through. Later it could bring back an artboard that was deleted.
+    if (this.index?.unwritten?.length && !next.unwritten) return true;
     if (this.index && next.deletedFrames.some((id) => this.index!.deletedAt?.[id] !== next.deletedAt![id])) return true;
     if (this.indexRef?.pages === doc.pages && this.indexRef.name === doc.name && this.indexRef.tokens === doc.tokens) return false;
     const list = ({ name, pages, tokens }: IndexRecord) => serializeIndex({ name, pages, tokens, deletedFrames: [] });
@@ -554,8 +577,9 @@ export class DocSync {
     const comments = Object.keys(doc.comments).map((id) => COMMENT_PREFIX + id).filter((key) => this.slots.get(key)?.ref !== this.recordOf(doc, key));
     const keys = [
       ...(indexDirty && open(INDEX_KEY) ? [INDEX_KEY] : []),
-      // Deleting makes room, so it comes first. An artboard with guests waits. Once they are stored it has none.
-      ...deletes.filter((key) => !guests.has(key) && open(key)),
+      // Deleting makes room, so it comes first. An artboard with guests waits. Once they are stored it has none. One that the stored page
+      // list notes as unwritten waits for a new list, because the next window would take it for unfinished.
+      ...deletes.filter((key) => !guests.has(key) && open(key) && !this.index?.unwritten?.includes(key.slice(FRAME_PREFIX.length))),
       ...[...frames, ...comments].filter(open),
     ];
     // If a layer that was deleted here is stored in two artboards, the older version goes first. Else others would see it come back
@@ -692,16 +716,19 @@ export class DocSync {
   }
 
   private settleSlot(key: string, value: string | null, rev: number, ref: unknown, doc: CanvasDoc | null): void {
+    this.seeds.delete(key);
     if (value === null) {
       this.slots.delete(key);
       return;
     }
     if (key === INDEX_KEY) {
       this.index = parseIndex(value);
+      this.unfinished = new Set(this.index?.unwritten);
       if (doc) this.indexRef = shallowEqual(doc.tokens ?? {}, this.index?.tokens ?? {}) ? doc : { ...doc, tokens: this.index?.tokens };
     }
     const record = key.startsWith(FRAME_PREFIX) ? parseFrame(value) : null;
     this.slots.set(key, { rev, value, ref, ...(record ? { record } : {}) });
+    if (record) this.unfinished.delete(record.frame.id);
   }
 
   /** Someone else wrote `key` first. `survey` is of the document that `mine` was made from. */
@@ -757,7 +784,7 @@ export class DocSync {
     // Writing a copy takes time. If the person edits this artboard meanwhile, it meets the newer version once more.
     const untouched = () => this.host.getDoc().frames[frameId] === doc.frames[frameId];
     const { built, replaced = [] } = this.follow(this.compose([entry]), [entry]);
-    const base = record && baseOf(this.slots.get(key), record);
+    const base = record && (baseOf(this.slots.get(key), record) ?? this.seeds.get(key) ?? null);
     const unclear = (this.slots.get(key)?.unclear ?? []).flatMap((value) => parseFrame(value) ?? []);
     const joined = base && doc.frames[frameId] ? joinEdits(doc, this.shownFrom(key, base), built.doc, (layer) => this.storedAt(layer, key), (layer) => unclear.some((sent) => sent.nodes[layer])) : null;
     // A layer that someone has edited and moved here since can have unsaved edits on top of theirs. Then theirs needs a copy first.
@@ -962,19 +989,21 @@ export class DocSync {
   }
 
   /**
-   * Whether `next` shows an unsaved edit of the person where `value`, which is new under `key`, has another one in the same field, or
-   * another place for the layer. Of two edits that were made without each other only one can be shown.
+   * Whether `next` shows an edit of the person where `value`, which is new under `key`, has another one in the same field, or another
+   * place for the layer than an unsaved one. Of two edits that were made without each other only one can be shown. The person's can be
+   * stored already, in the artboard to which the layer was moved here. Whoever made the other one may not see that.
    */
   private hidesStored(key: string, value: string, next: CanvasDoc): boolean {
     const { doc, homes } = surveyOf(this.host.getDoc(), this.slots);
     const known = this.slots.get(key)?.record?.nodes;
     return Object.values(parseFrame(value)?.nodes ?? {}).some((node) => {
       const [mine, now, home] = [doc.nodes[node.id], next.nodes[node.id], homes.get(node.id)];
-      if (!mine || !now || !home || !this.isOpenEdit(mine, home, doc)) return false;
+      if (!mine || !now || !home) return false;
+      const isOpen = this.isOpenEdit(mine, home, doc);
       const before = known?.[node.id];
-      if (!before && !node.sourceId && now.parentId !== node.parentId) return true;
+      if (isOpen && !before && !node.sourceId && now.parentId !== node.parentId) return true;
       const lost = lostEdits(node, now).filter((field) => !same(read(node, field), read(now, field)));
-      return lost.some((field) => !before || lostEdits(node, before).includes(field));
+      return lost.some((field) => (isOpen || this.authors.has(lastAuthor(now, field) ?? "")) && (!before || lostEdits(node, before).includes(field)));
     });
   }
 
@@ -1138,8 +1167,10 @@ export class DocSync {
   }
 
   private apply({ slots, doc, changed, problem }: Built, replaced?: Replaced): void {
+    for (const key of slots.keys()) this.seeds.delete(key);
     if (this.indexRef?.pages === this.host.getDoc().pages) this.indexRef = { ...this.indexRef, pages: doc.pages };
     this.slots = slots;
+    for (const { record } of slots.values()) if (record) this.unfinished.delete(record.frame.id);
     // A conflicting frame may win with references to a name being retired.
     const tokens = doc.tokens === this.indexRef?.tokens ? doc.tokens : retainTokens(doc.tokens, this.index?.tokens, [doc.nodes]);
     this.host.adopt(tokens === doc.tokens ? doc : { ...doc, tokens }, changed, replaced);

@@ -156,6 +156,21 @@ it("keeps the words in a copy if another person has finished other words in the 
   expect([one, two].map(({ editor }) => editor.state.conflicts.length)).toEqual([1, 0]);
 });
 
+it("puts the words of an open text editor over the ones of an agent when the page is hidden, and Escape leads back to the agent's", async () => {
+  const cells = new MemoryCells();
+  const [mine, theirs] = [await openPage(cells, "mine"), await openPage(cells, "theirs")];
+  const open = typeInto(mine, "title");
+  open.write("Mine");
+  expect((await finish(theirs.patch([text("title", "Agent")]))).ok).toBe(true);
+  await vi.advanceTimersByTimeAsync(3000);
+  mine.editor.openText!.store(false);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect([layersIn(cells).get("title").text, copiesIn(cells)]).toEqual(["Mine", []]);
+  open.escape();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect([layersIn(cells).get("title").text, copiesIn(cells)]).toEqual(["Agent", []]);
+});
+
 it("does not let an agent in the same window take the layer away in which the person types", async () => {
   const cells = new MemoryCells();
   const page = await openPage(cells, "one");

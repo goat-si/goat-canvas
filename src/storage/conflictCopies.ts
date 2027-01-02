@@ -63,10 +63,11 @@ export class ConflictCopies {
     for (const id of ids) this.open.delete(id);
   }
 
-  async write(id: string, value: string): Promise<void> {
+  /** `isUrgent` writes before it looks for an equal copy. A page that goes away can still send something, but gets no answer any more. */
+  async write(id: string, value: string, isUrgent = false): Promise<void> {
     const source = id.replace(THEIRS, "");
     const look = lookOf(value, true);
-    const copy = (await this.findEqual(source, value, look)) ?? (await this.orTwin(source, await this.create(source, value, look), look));
+    const copy = (isUrgent ? null : await this.findEqual(source, value, look)) ?? (await this.orTwin(source, await this.create(source, value, look), look));
     this.open.set(id, copy);
   }
 

@@ -121,7 +121,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FIRST + i))("answers of three ag
   const finishTyping = (page: Page, open: ReturnType<typeof typeInto>) => {
     typing.delete(page);
     settleWords(textsOf(page), (_word, layer) => layer !== open.id);
-    if (page.editor.typedLayer()) words.set(page.editor.typing!.now(), open.id);
+    if (page.editor.typedLayer()) words.set(open.words(), open.id);
     asPerson(page, () => open.finish());
   };
   for (let i = 0; i < 40; i += 1) {

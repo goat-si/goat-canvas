@@ -31,7 +31,7 @@ export class Session {
     });
     editor.set({ storage: { kind: storage.kind, optimistic: storage.optimistic } });
     try {
-      const { doc, empty, problems } = await sync.load();
+      const { doc, empty, problems } = await sync.load(createDemoDoc);
       editor.load(empty ? createDemoDoc() : doc);
       for (const problem of problems) editor.toast(problem, { tone: "error" });
     } catch (error) {
@@ -49,10 +49,15 @@ export class Session {
     this.closeBridge = openBridge(createEngine(agentHost(editor, sync, (id, scale) => snapshot(editor.state.doc, id, scale))));
     document.addEventListener("visibilitychange", this.onHide);
     addEventListener("pagehide", this.onHide);
+    // A save that begins at pagehide does not arrive when the page is loaded again. Here it has the time until the next page answers.
+    addEventListener("beforeunload", this.onHide);
   }
 
-  private readonly onHide = (): void => {
-    if (document.visibilityState === "hidden") void this.sync?.flush();
+  private readonly onHide = ({ type }: Event): void => {
+    const isLeaving = type !== "visibilitychange";
+    if (!isLeaving && document.visibilityState !== "hidden") return;
+    this.editor.openText?.store(isLeaving);
+    void this.sync?.flush();
   };
 
   stop(): void {
@@ -61,5 +66,6 @@ export class Session {
     this.sync?.stop();
     document.removeEventListener("visibilitychange", this.onHide);
     removeEventListener("pagehide", this.onHide);
+    removeEventListener("beforeunload", this.onHide);
   }
 }

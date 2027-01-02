@@ -522,3 +522,21 @@ it("keeps the order of a person who wanted the same as an agent that vanished be
   await tick(15_000);
   expect(stored(cells, INDEX).pages[0].frameIds).toEqual(["side", "hero"]);
 });
+
+it.each<[string, readonly Record<string, unknown>[]]>([
+  ["moves it", [move("side", "page-1", 0)]], ["changes it", [{ op: "update_style", nodeId: "side", styles: { color: "#123456" } }]], ["puts something into it", [box("fresh", "side")]],
+])("does not say ok to an agent that %s, while only the page list tells that someone else has deleted the artboard", async (_, ops) => {
+  const cells = new MemoryCells();
+  let isStuck = false;
+  const theirs = await openPage(cells, "theirs", (storage) => ({ ...storage, delete: (key, options) => (isStuck ? new Promise(() => {}) : storage.delete(key, options)) }));
+  const mine = await openPage(cells, "mine");
+  isStuck = true;
+  theirs.editor.edit([{ op: "delete", nodeId: "side" }], "Delete");
+  await tick(3000);
+  expect([stored(cells, INDEX).deletedFrames, cells.cells.get(SIDE)!.value === null]).toEqual([["side"], false]);
+  const answer = await finish(mine.patch(ops as never));
+  expect(answer).toMatchObject({ ok: false });
+  expect(["conflict", "not_found"]).toContain(answer.code);
+  await tick(20_000);
+  expect((await openPage(cells, "fresh")).editor.state.doc.frames.side).toBeUndefined();
+});

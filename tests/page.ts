@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import { agentHost } from "../src/app/agentHost.ts";
 import type { CanvasDoc, LayerPatchOp } from "../src/core/types.ts";
 import { createEngine, ToolError } from "../src/mcp/engine.ts";
+import { OpenText } from "../src/interaction/openText.ts";
 import { Editor } from "../src/state/editor.ts";
 import { type MemoryCells, memoryStorage } from "../src/storage/memory.ts";
 import { DocSync } from "../src/storage/sync.ts";
@@ -78,17 +79,17 @@ export async function openPage(cells: MemoryCells, name: string, change: (storag
 
 /** An open text editor, as the canvas and the inspector have one. */
 export function typeInto({ editor }: Page, id: string) {
-  const start = editor.state.doc;
-  const before = start.nodes[id]!.text ?? "";
-  let words = before;
-  editor.startTyping({ id, before, now: () => words });
+  let words = editor.state.doc.nodes[id]!.text ?? "";
+  const open = new OpenText(editor, id, () => words);
   return {
     id,
-    write: (next: string) => void (words = next),
-    finish() {
-      editor.stopTyping();
-      editor.commitText(start, id, words);
+    words: () => words,
+    write(next: string) {
+      words = next;
+      editor.noteTyping();
     },
+    finish: () => open.close(true),
+    escape: () => open.close(false),
   };
 }
 

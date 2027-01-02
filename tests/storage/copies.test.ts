@@ -218,6 +218,28 @@ describe("a conflict copy", () => {
     expect(homes).toContain("third");
   });
 
+  it("has the stored words of a layer that someone else has moved where this window cannot show it", async () => {
+    const cells = new MemoryCells();
+    const mine = await openPage(cells, "mine", (storage) => ({ ...storage, maxValueBytes: 20_000 }));
+    const theirs = await openPage(cells, "theirs");
+    const note = (value: string): LayerPatchOp => ({ op: "update_text", nodeId: "note", text: value });
+    mine.editor.edit([{ op: "insert", parentId: "side", node: { id: "note", tag: "p", text: "Note" } }], "Insert");
+    await vi.advanceTimersByTimeAsync(3000);
+    // Too large to be stored, so the other artboard stays as it is in this window.
+    mine.editor.edit([{ op: "insert", parentId: "hero", node: { id: "big", tag: "img", attrs: { src: `data:image/png;base64,${"iVBO".repeat(6000)}` } } }], "Insert");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(mine.editor.state.status.state).toBe("error");
+    theirs.editor.edit([{ op: "move", nodeId: "note", parentId: "hero" }, note("Theirs, first")], "Move");
+    theirs.editor.edit([note("Theirs")], "Edit");
+    mine.editor.edit([note("Mine")], "Edit");
+    await finish(mine.sync.flush());
+    expect(layersIn(cells, "side").get("note").text).toBe("Mine");
+    await finish(theirs.sync.flush());
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await openPage(cells, "fresh")).editor.state.doc.nodes.note!.text).toBe("Theirs");
+    expect(copiesIn(cells).filter((key) => cells.cells.get(key)!.value!.includes("Mine"))).toHaveLength(1);
+  });
+
   it("is no reason to wait for ever when the person deletes the artboard that was too large for one", async () => {
     const limit = (storage: CanvasStorage): CanvasStorage => ({ ...storage, maxValueBytes: 30_000, set: async (key, value, options) => {
       if (value.length > 30_000) throw new Error("value_too_large");

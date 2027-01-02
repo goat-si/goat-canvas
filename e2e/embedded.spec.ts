@@ -8,12 +8,14 @@ const CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-i
 /** A stand-in for GOAT's side of contract 2: revisioned storage, chips and the live tool relay over one MessageChannel. */
 const SHELL = `<!doctype html><title>Shell</title><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style>
 <script>
-  const cells = new Map(); let port; let calls = 0; const waiting = new Map();
+  const cells = new Map(JSON.parse(localStorage.getItem("cells") ?? "[]")); let port; let calls = 0; const waiting = new Map();
   window.host = {
     chips: [], tools: () => window.host.registered, registered: [], cells,
     write(key, value, source = "agent") {
       const rev = (cells.get(key)?.rev ?? 0) + 1;
       cells.set(key, { value, rev });
+      // A host keeps what it has stored, also when its own window is loaded again.
+      localStorage.setItem("cells", JSON.stringify([...cells]));
       port.postMessage({ type: "goat.storage.event", event: "kv_changed", key, rev, op: "set", source });
     },
     call(name, args) {
@@ -41,11 +43,12 @@ const SHELL = `<!doctype html><title>Shell</title><style>html,body,iframe{margin
   addEventListener("message", (event) => {
     if (event.data?.type !== "goat.bridge.hello") return;
     port = event.ports[0];
-    port.onmessage = ({ data }) => {
+    port.onmessage = async ({ data }) => {
       if (data.type === "goat.tool.result") return waiting.get(data.callId)(data);
       if (data.type === "goat.tool.names") return void (window.host.registered = data.names);
       try {
         const value = data.type === "goat.composer" ? void window.host.chips.push(data.args.chip) : storage[data.op](data.args);
+        if (data.op === "set" && window.answerAfter) await new Promise((resolve) => setTimeout(resolve, window.answerAfter));
         port.postMessage({ id: data.id, ok: true, value });
       } catch (code) { port.postMessage({ id: data.id, ok: false, code }); }
     };
@@ -105,6 +108,26 @@ test("runs in GOAT's sandbox: an agent's patch shows at once, pulses and is stor
   const shot = await call(page, "screenshot", { id: "demo-pricing" });
   expect(shot.value).toMatchObject({ width: 1280, height: 600, mimeType: "image/png" });
 });
+
+for (const wait of [0, 400]) {
+  test(`finishes the first save if the window is loaded again ${wait} ms after the very first opening`, async ({ page }) => {
+    // The window is gone before the storage has answered the first write.
+    await page.addInitScript(() => void ((window as any).answerAfter = 1000));
+    const app = await embed(page, BRIDGE);
+    await page.waitForTimeout(wait);
+    await page.reload();
+    await page.evaluate(() => void ((window as any).answerAfter = 0));
+    const stored = () => page.evaluate(() => [...(window as any).host.cells].filter(([, { value }]) => value !== null).map(([key]) => key).sort());
+    for (const id of ["demo-hero", "demo-pricing", "demo-mobile"]) await expect(app.locator(`[data-layer-id="${id}"]`)).toBeVisible();
+    await expect.poll(stored).toEqual(["canvas/frame/demo-hero", "canvas/frame/demo-mobile", "canvas/frame/demo-pricing", "canvas/index"]);
+    await expect(app.getByTestId("save-status")).toHaveText("Saved");
+    await expect(app.getByTestId("conflict")).toHaveCount(0);
+    await call(page, "patch_layers", { ops: ["demo-hero", "demo-pricing", "demo-mobile"].map((nodeId) => ({ op: "delete", nodeId })) });
+    await expect.poll(stored).toEqual(["canvas/index"]);
+    await page.reload();
+    await expect(app.getByText("This page has no artboards yet")).toBeVisible();
+  });
+}
 
 test("takes a change that arrives through storage.onChange and points it out", async ({ page }) => {
   const app = await embed(page, BRIDGE);
@@ -212,3 +235,33 @@ test("offers the current theme as selectable CSS when the host denies clipboard 
     await expect(dialog).toHaveCount(0);
   }
 });
+
+const LEAVING: Record<string, (page: Page) => Promise<unknown>> = {
+  "the app is loaded again": (page) => page.evaluate(() => { const frame = document.querySelector("iframe")!; frame.src = frame.src; }),
+  "GOAT ends the page": (page) => page.evaluate(() => document.querySelector("iframe")!.remove()),
+  // The old page stays until the new one answers, which gives its last save a moment, as a server does.
+  async "the whole window is loaded again"(page) {
+    await page.route("**/__shell", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await route.fulfill({ contentType: "text/html", body: SHELL });
+    });
+    await page.reload();
+  },
+};
+for (const [how, leave] of Object.entries(LEAVING)) {
+  test(`words in an open text editor are stored before ${how}`, async ({ page }) => {
+    const app = await embed(page, BRIDGE);
+    const status = app.getByTestId("save-status");
+    await expect(status).toHaveText("Saved");
+    const { value: found } = await call(page, "find_layers", { query: "Release notes, drafted" });
+    const text = app.locator(`[data-layer-id="${found.layers[0].id}"]`);
+    const stored = () => page.evaluate(() => (window as any).host.cells.get("canvas/frame/demo-hero")?.value ?? "");
+    await text.dblclick();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("Typed inside GOAT");
+    expect(await status.textContent()).toBe("Unsaved changes");
+    await expect(text).toHaveAttribute("data-goat-editing", "");
+    await leave(page);
+    await expect.poll(stored).toContain("Typed inside GOAT");
+  });
+}

@@ -103,6 +103,8 @@ export const createAgent = () => AGENT + createId("").slice(0, 6);
 /** Whether an agent has set this field last. What has no note can come from a person. */
 export const isAgents = (node: LayerNode, field: string): boolean => version(node, field).authors[0]?.name.startsWith(AGENT) ?? false;
 
+export const lastAuthor = (node: LayerNode, field: string): string | undefined => version(node, field).authors[0]?.name;
+
 /** `after` with a note for every field that differs from `before`. */
 export function noteEdits(before: LayerNode, after: LayerNode, author: string): LayerNode {
   const changed = new Set(changedFields(before, after));

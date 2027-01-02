@@ -1,5 +1,5 @@
 import { createDoc } from "../core/pages.ts";
-import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex } from "../core/records.ts";
+import { COMMENT_PREFIX, composeFrames, CONFLICT_PREFIX, dropFrame, followRemote, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex, serializeFrame } from "../core/records.ts";
 import { isProjectedRevision } from "../core/frameRevision.ts";
 import { sameNode, shallowEqual, subtreeIds } from "../core/tree.ts";
 import { resolveTokenValue, tokenAttribute, type TokenMap, usedTokens } from "../core/tokens.ts";
@@ -82,12 +82,13 @@ export function tokenConflict(base: TokenMap = {}, mine: TokenMap = {}, theirs: 
   });
 }
 
-export async function readDocument(storage: CanvasStorage) {
+/** `sample` is the design that a first visit begins with. */
+export async function readDocument(storage: CanvasStorage, sample: CanvasDoc | null = null) {
   const slots = new Map<string, Slot>();
   const unreadable = new Map<string, string[]>();
   const problems: string[] = [];
   const keys = await withTimeout(storage.keys("canvas/"));
-  if (keys.length === 0) return { slots, unreadable, index: null, indexRef: null, result: { doc: createDoc(), empty: true, problems } };
+  if (keys.length === 0) return { slots, unreadable, index: null, indexRef: null, unfinished: Object.keys(sample?.frames ?? {}), result: { doc: createDoc(), empty: true, problems } };
   const values = new Map(await Promise.all(keys.map(async (key) => [key, await withTimeout(storage.getWithRev(key))] as const)));
   const storedIndex = values.get(INDEX_KEY);
   const index = storedIndex ? parseIndex(storedIndex.value) : null;
@@ -120,6 +121,18 @@ export async function readDocument(storage: CanvasStorage) {
     records.push(record);
     slots.set(key, { rev: stored.rev, value: stored.value, ref: null, record });
   }
+  // The page list is stored before its artboards. If the window of a first visit is gone too early, it names artboards that were never
+  // written, and notes them. Those of the sample design are known, so this window goes on with that first save. They have no slot, like
+  // anything new. Without the note they stay away, because a list can also go on naming an artboard that was deleted.
+  const unfinished: string[] = [];
+  for (const page of index?.pages ?? []) {
+    for (const id of page.frameIds) {
+      const frame = sample?.frames[id];
+      if (!frame || values.has(FRAME_PREFIX + id) || !index!.unwritten?.includes(id)) continue;
+      records.push(parseFrame(serializeFrame({ ...sample!, frames: { [id]: { ...frame, pageId: page.id } } }, id)!)!);
+      unfinished.push(id);
+    }
+  }
   if (doc.pages.length === 0) doc = { ...doc, pages: base.pages };
   doc = composeFrames(doc, records).doc;
   const comments: Record<string, CanvasComment> = {};
@@ -134,11 +147,14 @@ export async function readDocument(storage: CanvasStorage) {
     slots.set(key, { rev: stored.rev, value: stored.value, ref: comment });
   }
   doc = countStored(inIndexOrder({ ...doc, comments }, index, true), slots, records);
-  for (const id in doc.frames) slots.get(FRAME_PREFIX + id)!.ref = doc.frames[id];
+  for (const id in doc.frames) {
+    const slot = slots.get(FRAME_PREFIX + id);
+    if (slot) slot.ref = doc.frames[id];
+  }
   // A damaged page list is written anew. One that is only missing is left to the client that is about to write it.
   if (storedIndex) slots.set(INDEX_KEY, { rev: storedIndex.rev, value: index ? storedIndex.value : null, ref: null });
   const indexRef = storedIndex && !index ? null : doc;
-  return { slots, unreadable, index, indexRef, result: { doc, empty: false, problems } };
+  return { slots, unreadable, index, indexRef, unfinished, result: { doc, empty: false, problems } };
 }
 
 /**

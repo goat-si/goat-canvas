@@ -4,7 +4,7 @@ import { MemoryCells } from "../../src/storage/memory.ts";
 import type { CanvasStorage } from "../../src/storage/types.ts";
 import { sampleDoc, treeProblems } from "../helpers.ts";
 import { ATTEMPTS } from "../../src/storage/agentWrite.ts";
-import { type Answer, copiesIn, finish, layersIn, openPage, type Page, shownIn, slow, stored } from "../page.ts";
+import { type Answer, copiesIn, finish, layersIn, openPage, type Page, shownIn, slow, stored, typeInto } from "../page.ts";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
@@ -361,11 +361,12 @@ describe("an agent and a person", () => {
   it("gives the same words to the person: typing, unsaved, and typed while the agent's save is on its way", async () => {
     const cells = new MemoryCells();
     const page = await openPage(cells, "one", slow(200, 400));
-    page.editor.startTyping({ id: "title", before: "Hello", now: () => "Hello, wor" });
+    const open = typeInto(page, "title");
+    open.write("Hello, wor");
     expect(await finish(page.patch([text("title", "Agent")]))).toMatchObject({ ok: false, code: "conflict", message: expect.stringContaining("typing"), details: { currentRev: { hero: expect.any(Number) } } });
     expect(await finish(page.patch([{ op: "delete", nodeId: "title" }]))).toMatchObject({ ok: false, code: "conflict" });
     expect(await finish(page.patch([style("title", { color: "#ff0000" })]))).toMatchObject({ ok: true });
-    page.editor.stopTyping();
+    open.escape();
 
     person(page, [text("title", "Typed")]);
     expect(await finish(page.patch([text("title", "Agent")]))).toMatchObject({ ok: false, code: "conflict", details: { fields: expect.arrayContaining(["text"]) } });

@@ -140,7 +140,7 @@ export function agentHost(editor: Editor, sync: DocSync, screenshot: McpHost["sc
 
     /** A person's words win over an agent's, also before they are finished. And nobody takes the layer away in which they type. */
     const typed = (now: CanvasDoc): ToolError | null => {
-      const id = editor.typing?.id;
+      const id = editor.openText?.id;
       const [before, after] = made;
       if (!id || !before.nodes[id]) return null;
       const words = editor.typedLayer() === id && before.nodes[id].text !== after.nodes[id]?.text;
