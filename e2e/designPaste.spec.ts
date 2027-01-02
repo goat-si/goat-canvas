@@ -21,8 +21,8 @@ test("a design copied elsewhere arrives with its layout, and undo takes it away 
   await open(page);
   await page.locator('[data-row="demo-pricing"]').click();
   await paste(page, "text/plain", JSON.stringify(CARD));
-  const card = page.locator('[data-layer-id]').filter({ has: page.getByText("Team plan", { exact: true }) }).last();
   const text = page.getByText("Team plan", { exact: true });
+  const card = text.locator("..");
   await expect(text).toHaveCSS("font-weight", "700");
   await expect(card).toHaveCSS("background-color", "rgb(230, 242, 255)");
   await expect(page.locator(".inspector-head h2")).toHaveText("Plan card");
