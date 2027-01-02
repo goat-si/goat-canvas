@@ -130,12 +130,13 @@ describe("edits without a read before them", () => {
 
   it("asks for the revision of an artboard that a name in the batch deletes", async () => {
     const { host, call, fail, screens: [a, b] } = await inbox();
-    await call("patch_layers", { ops: [{ op: "rename", nodeId: a, name: "Login" }, { op: "rename", nodeId: b, name: "Login" }] });
-    const ops = [{ op: "rename", nodeId: a, name: "Login v2" }, { op: "delete", find: { name: "Login", nth: 2 } }];
+    await call("patch_layers", { ops: [{ op: "rename", nodeId: a, name: "Login" }, { op: "rename", nodeId: b, name: "Other login" }] });
+    // The name leads to the second artboard only after the first has given it up, so nothing but the result shows that it is gone.
+    const ops = [{ op: "rename", nodeId: a, name: "Login v2" }, { op: "rename", nodeId: b, name: "Old", as: "old" }, { op: "delete", nodeId: "@old" }].filter((op) => op.op !== "rename" || op.nodeId === a).map((op) => (op.op === "delete" ? { op: "delete", find: "Other login" } : op));
     const before = host.getDoc();
     expect(await fail("patch_layers", { ops, expectedRev: { [a!]: 2 } })).toMatchObject({ code: "invalid_args", details: { missing: [b] } });
     expect(host.getDoc()).toBe(before);
-    expect((await call("patch_layers", { ops, expectedRev: { [a!]: 2, [b!]: 2 } })).found[0]).toMatchObject({ id: b, name: "Login", removed: true });
+    expect((await call("patch_layers", { ops, expectedRev: { [a!]: 2, [b!]: 2 } })).found[0]).toMatchObject({ id: b, name: "Other login", removed: true });
   });
 
   it("answers a large copy in few words, and with all IDs if asked", async () => {

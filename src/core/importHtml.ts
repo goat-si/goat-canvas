@@ -2,7 +2,7 @@ import { INLINE } from "./codegen.ts";
 import { formatColor, parseColor } from "./color.ts";
 import { oneLine, parseDeclarations, sanitizeStyles, splitTopLevel } from "./css.ts";
 import { type HtmlChild, type HtmlElement, parseHtml, USE_TAG } from "./html.ts";
-import { type CleanNode, isSvgTag, readUse, sanitizeAttrs, sanitizeInput } from "./sanitizer.ts";
+import { type CleanNode, isSvgTag, KEEP_TEXT, readUse, sanitizeAttrs, sanitizeInput } from "./sanitizer.ts";
 import { BLURS, CONTAINERS, CORNERS, COVERS, FONTS, fourSides, KEYWORDS, lay, LEADING, paletteColor, parseBorder, RADII, SHADOWS, SIDES, TEXT, toPx, TRACKING } from "./tailwind.ts";
 import { replaceVars, resolveTokenValue, type TokenMap } from "./tokens.ts";
 import type { LayerTreeInput, UseInput } from "./types.ts";
@@ -711,6 +711,8 @@ function convertContent(element: HtmlElement, boxed: boolean, inside: Place, job
   const squeeze = (text: string) => (keepSpace ? text : text.replace(/[ \t\n\r\f]+/g, " "));
   const source = element.children;
   const isGap = (i: number) => !inside.boxed && !svg && i > 0 && isInline(source[i - 1]) && isInline(source[i + 1]);
+  const written = job.options.uses ? element.attrs[KEEP_TEXT] : undefined;
+  if (written !== undefined && source.length === 0) return { text: written };
   const parts = source.filter((child, i) => typeof child !== "string" || keepSpace || child.trim() !== "" || isGap(i));
   if (parts.length === 0) return {};
   if (parts.every((part) => typeof part === "string")) {
