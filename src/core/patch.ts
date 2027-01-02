@@ -51,7 +51,8 @@ interface Context {
   readonly draft: Draft;
   readonly dropped: string[];
   readonly created: string[];
-  readonly newId: (prefix: string) => string;
+  /** `source` is the layer that the new one is a copy of. */
+  readonly newId: (prefix: string, source?: string) => string;
   readonly parseTailwindHtml?: TailwindHtmlParser;
   readonly copiesByParent: Map<string, Map<string, string>>;
   /** Layers that operations of this batch have named with `as`. */
@@ -320,7 +321,7 @@ function copyTree(context: Context, sourceId: string, parentId: string | null, i
   context.hasNew = true;
   context.copied += subtreeIds(draft.nodes, sourceId).length;
   if (context.copied > MAX_BATCH_COPIES) fail(context, "invalid_target", `one batch may copy at most ${MAX_BATCH_COPIES} layers`);
-  const ids = new Map(subtreeIds(draft.nodes, sourceId).map((key) => [key, key === sourceId ? id : context.newId("n")]));
+  const ids = new Map(subtreeIds(draft.nodes, sourceId).map((key) => [key, key === sourceId ? id : context.newId("n", key)]));
   const together = context.copiesByParent.get(target) ?? new Map<string, string>();
   for (const [key, copy] of ids) {
     const source = draft.nodes[key]!;
@@ -862,7 +863,8 @@ function likelyTargets(context: Context, op: LoosePatchOp): string[] {
 }
 
 type PatchOptions = {
-  readonly newId?: (prefix: string) => string;
+  /** Makes the ID of a new layer. For a copy, `source` is the ID of its original, so that a batch that runs again can give it the same one. */
+  readonly newId?: (prefix: string, source?: string) => string;
   readonly parseTailwindHtml?: TailwindHtmlParser;
   /** Lets `<use-layer>` in HTML stand for a layer of the document. Not for HTML that comes from somewhere else. */
   readonly references?: boolean;
@@ -871,7 +873,7 @@ type PatchOptions = {
 const withoutLink = (copies: ReadonlyMap<string, string>, { linkToArtboardId }: LayerNode) => new Map([...copies].filter(([id]) => id !== linkToArtboardId));
 const newContext = (doc: CanvasDoc, options: PatchOptions = {}): Context => ({
   draft: { doc, nodes: { ...doc.nodes }, frames: { ...doc.frames }, pages: [...doc.pages] },
-  dropped: [], created: [], newId: options.newId ?? createId, ...(options.parseTailwindHtml ? { parseTailwindHtml: options.parseTailwindHtml } : {}), index: 0, copiesByParent: new Map(),
+  dropped: [], created: [], newId: options.newId ?? ((prefix) => createId(prefix)), ...(options.parseTailwindHtml ? { parseTailwindHtml: options.parseTailwindHtml } : {}), index: 0, copiesByParent: new Map(),
   names: new Map(), before: doc, scopes: new Map(), notes: [], references: options.references === true, found: [], copies: [], instances: [], sources: new Map(), edits: [], linked: new Set(), claimed: new Set(), leftover: [], hasNew: false, copied: 0, referred: 0, changes: 0,
 });
 
