@@ -34,7 +34,7 @@ describe("short answers", () => {
     const short = await call("read_layers", { id });
     expect(weight(short)).toBeLessThanOrEqual(4000);
     expect(short).toMatchObject({ format: "outline", rev: 1, truncated: true, hint: expect.stringContaining("+N") });
-    for (const part of ["nav Rail", "aside Sidebar", "main Main", "aside Details"]) expect(short.outline).toContain(part);
+    for (const part of ["nav Rail", "aside Sidebar", " main\n", "aside Details"]) expect(short.outline).toContain(part);
     // Code that walks the tree finds the same fields as with a small depth.
     expect(short.layer).toMatchObject({ id, tag: "div", styles: { display: "flex" } });
     expect(short.layer.children.map((child: any) => [child.name, child.childCount])).toEqual([["Rail", 7], ["Sidebar", 11], ["Main", 3], ["Details", 6]]);

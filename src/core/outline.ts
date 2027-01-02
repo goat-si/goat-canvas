@@ -1,5 +1,6 @@
 import { markOf } from "./find.ts";
-import { nameFromText } from "./sanitizer.ts";
+import { shortStyles } from "./css.ts";
+import { defaultName } from "./sanitizer.ts";
 import type { CanvasDoc, LayerNode } from "./types.ts";
 
 export interface OutlineOptions {
@@ -81,17 +82,18 @@ function preview(doc: CanvasDoc, node: LayerNode, limit: number): string {
  */
 function toRow(doc: CanvasDoc, node: LayerNode, level: number, folded: number, styles: boolean, previews: number): Row {
   const text = node.text?.trim() ? node.text : undefined;
-  const isEcho = text !== undefined && nameFromText(text) === node.name;
+  // A name that only says what the tag and the text say already is no name. A component is placed by its name, whatever it is.
+  const isEcho = !node.component && node.name === defaultName(node.tag, text, node.styles);
   const frame = doc.frames[node.id];
   const first = folded > 0 ? preview(doc, node, previews) : "";
   const flags = [
-    node.tag === "svg" && node.name === "Drawing" && node.children.length > 0 ? `@${markOf(doc, node)}` : "",
+    node.tag === "svg" && isEcho && node.children.length > 0 ? `@${markOf(doc, node)}` : "",
     folded > 0 ? `+${folded}` : "", node.component ? "!component" : "", node.instanceOf ? `!instance:${node.instanceOf}` : "", node.linkToArtboardId ? `!opens:${node.linkToArtboardId}` : "", node.hidden ? "!hidden" : "", node.locked ? "!locked" : "",
   ].join("");
   return {
     id: node.id,
     head: `${" ".repeat(level)}${node.id} ${node.tag}${flags}${frame ? ` ${frame.width}x${frame.height}@${frame.x},${frame.y} rev ${frame.rev}` : ""}`,
-    css: styles ? Object.entries(node.styles).map(([name, value]) => `${name}:${cut(value, LONG_VALUE)}`).join(";") : "",
+    css: styles ? Object.entries(shortStyles(node.styles)).map(([name, value]) => `${name}:${cut(value, LONG_VALUE)}`).join(";") : "",
     tail: `${isEcho ? "" : ` ${node.name}`}${text === undefined ? "" : ` '${cut(text, LONG_TEXT).replace(/\n/g, "\\n")}'`}${first ? ` ~'${first}'` : ""}`,
   };
 }
