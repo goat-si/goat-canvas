@@ -30,25 +30,27 @@ export function encodeDoc(doc: CanvasDoc): string {
 /** Whether a text is a `.goatcanvas.json` file, as the app exports and imports it. New files are. */
 const isCanvasFile = (file: unknown): boolean => (file as { format?: unknown } | null)?.format === CANVAS_FILE_FORMAT;
 
+/** Some editors begin a file with a mark for the order of its bytes. */
+const readJson = (text: string): unknown => JSON.parse(text.replace(/^\ufeff/, ""));
 type Parts = Readonly<Record<"index" | "frames" | "comments" | "tokens", any>>;
 const sizeOf = (value: unknown) => (typeof value === "object" && value ? Object.keys(value).length : 0);
 /** What of a file did not get into the document. Whoever saved such a document would remove it for good. */
-function lostParts({ index, frames, comments = [], tokens = index?.tokens }: Parts, doc: CanvasDoc, dropped: readonly string[]): string[] {
+function lostParts({ index, frames, comments, tokens = index?.tokens }: Parts, doc: CanvasDoc, dropped: readonly string[]): string[] {
   const pages = new Set(doc.pages.map((page) => page.id));
   // The app, too, leaves out a comment whose page is gone.
-  const told = (comments as { comment?: { id?: string; pageId?: string; messages?: unknown } }[]).filter((item) => typeof item?.comment?.pageId !== "string" || pages.has(item.comment.pageId));
+  const told = ((comments ?? []) as { comment?: { id?: string; pageId?: string; messages?: unknown } }[]).filter((item) => typeof item?.comment?.pageId !== "string" || pages.has(item.comment.pageId));
   return [
     ...dropped.filter((line) => / without a valid place$|^stored layer/.test(line)),
     ...(sizeOf(index?.pages) === doc.pages.length ? [] : ["a page"]),
     ...(sizeOf(frames) === sizeOf(doc.frames) ? [] : ["an artboard"]),
     ...(sizeOf(tokens) === sizeOf(doc.tokens) ? [] : ["a design token"]),
-    ...(told.every((item) => sizeOf(item?.comment?.messages) === doc.comments[item?.comment?.id ?? ""]?.messages.length) ? [] : ["a comment"]),
+    ...(new Set(told.map((item) => item?.comment?.id)).size === told.length && told.every((item) => sizeOf(item?.comment?.messages) === doc.comments[item?.comment?.id ?? ""]?.messages.length) ? [] : ["a comment"]),
   ];
 }
 
 /** Reads a document file of either form. Every layer passes the sanitizer again. Throws if any part is damaged, so that nothing is overwritten. */
 export function decodeDoc(text: string): CanvasDoc {
-  const file = JSON.parse(text) as FileFormat;
+  const file = readJson(text) as FileFormat;
   const isNew = isCanvasFile(file);
   const { doc, parts, dropped } = isNew ? readCanvasFile(text, file) : readRecords(file);
   const lost = lostParts(parts, doc, dropped);
@@ -189,7 +191,7 @@ export async function openFileHost(path: string | null, demo: boolean): Promise<
       const text = await readFile(file, "utf8");
       if (text !== known) {
         doc = decodeDoc(text);
-        isOldForm = !isCanvasFile(JSON.parse(text));
+        isOldForm = !isCanvasFile(readJson(text));
       }
       known = text;
     } catch (error) {

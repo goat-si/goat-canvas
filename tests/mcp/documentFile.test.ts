@@ -80,6 +80,26 @@ describe("document files of the server", () => {
     }
   });
 
+  it("open with many answers to a comment, a mark at the start, no comments, and a number for a text", async () => {
+    const { doc, comment } = addComment(createDemoDoc(), { pageId: "page-1" }, "Someone", "Look", 1);
+    const answers = Array.from({ length: 700 }, (_, i) => ({ id: "m" + i, author: "Someone", body: "Answer " + i, at: i }));
+    for (const write of [exportCanvasFile, encodeDoc]) {
+      await writeFile(path, write({ ...doc, comments: { [comment.id]: { ...comment, messages: answers } } }));
+      await edit("Pick it");
+      expect(Object.values((await openFileHost(path, false)).getDoc().comments)[0]!.messages).toHaveLength(700);
+    }
+    const file = JSON.parse(exportCanvasFile(createDemoDoc()));
+    file.comments = null;
+    file.frames[0].nodes.find((node: { text?: unknown }) => node.text).text = 2024;
+    await writeFile(path, "\ufeff" + JSON.stringify(file));
+    await edit("Pick it");
+    expect(Object.values(decodeDoc(await readFile(path, "utf8")).nodes).some((node) => node.text === "2024")).toBe(true);
+    const twice = JSON.parse(exportCanvasFile(doc));
+    twice.comments.push(twice.comments[0]);
+    await writeFile(path, JSON.stringify(twice));
+    await expect(openFileHost(path, false)).rejects.toThrow(/damaged: a comment/);
+  });
+
   it("are never written in a way that could not be opened again", async () => {
     await writeFile(path, exportCanvasFile(createDemoDoc()));
     const engine = createEngine(await openFileHost(path, false));

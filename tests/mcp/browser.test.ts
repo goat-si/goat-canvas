@@ -25,7 +25,8 @@ createReadStream(null, { fd: 3, encoding: "utf8" }).on("data", (text) => {
     const data = ${JSON.stringify(what)} === "large" ? "A".repeat(40_000_000) : "AAAA";
     send({ id, result: method === "Target.createTarget" ? { targetId: "t" } : method === "Target.attachToTarget" ? { sessionId: "s" + id } : method === "Page.captureScreenshot" ? { data } : {} });
   }
-}).on("end", () => process.exit(0));
+}).on("end", () => ${JSON.stringify(what)} !== "stubborn" && process.exit(0));
+if (${JSON.stringify(what)} === "stubborn") process.on("SIGTERM", () => setInterval(() => {}, 1000));
 `;
 
 let folder = "";
@@ -79,15 +80,24 @@ it("says so if the browser cannot be started", async () => {
   expect(await left()).toEqual([]);
 });
 
+it("leaves nothing behind if the file is no program", async () => {
+  const path = join(folder, "text");
+  await writeFile(path, "not a program");
+  await chmod(path, 0o755);
+  await expect(drawPage(path, "<p>x</p>", view)).rejects.toThrow();
+  await closeBrowser();
+  expect(await left()).toEqual([]);
+});
+
 it("reads a large picture in time that grows with its size", async () => {
   const start = Date.now();
   expect((await drawPage(await browser("large"), "<p>x</p>", view)).length).toBe(30_000_000);
   expect(Date.now() - start).toBeLessThan(5000);
 });
 
-it.each(["input ends", "SIGTERM", "SIGINT"] as const)("the server leaves no browser and no folder behind when it stops (%s)", async (how) => {
-  const server = spawn(process.execPath, ["mcp-server/index.ts", "--demo"], { env: { ...process.env, TMPDIR: folder, CHROME_PATH: await browser() }, stdio: ["pipe", "pipe", "ignore"] });
-  const ended = new Promise((resolve) => server.once("exit", resolve));
+it.each([["input ends", ""], ["SIGTERM", ""], ["SIGINT", ""], ["input ends", "stubborn"], ["SIGTERM twice", "stubborn"]] as const)("the server leaves no browser and no folder behind when it stops (%s) %s", async (how, what) => {
+  const server = spawn(process.execPath, ["mcp-server/index.ts", "--demo"], { env: { ...process.env, TMPDIR: folder, CHROME_PATH: await browser(what) }, stdio: ["pipe", "pipe", "ignore"] });
+  const ended = new Promise<number | null>((resolve) => server.once("exit", resolve));
   const send = (message: object) => server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } });
   send({ method: "notifications/initialized" });
@@ -95,7 +105,8 @@ it.each(["input ends", "SIGTERM", "SIGINT"] as const)("the server leaves no brow
   await vi.waitFor(async () => expect(await asked("Target.closeTarget")).toHaveLength(1), { timeout: 8000, interval: 50 });
   expect(await left()).toHaveLength(1);
   if (how === "input ends") server.stdin.end();
-  else server.kill(how);
-  await ended;
+  else server.kill(how === "SIGINT" ? "SIGINT" : "SIGTERM");
+  if (how === "SIGTERM twice") setTimeout(() => server.kill("SIGTERM"), 30);
+  expect(await ended).toBe({ "input ends": 0, SIGINT: 130, SIGTERM: 143, "SIGTERM twice": 143 }[how]);
   expect(await left()).toEqual([]);
 });

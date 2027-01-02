@@ -139,6 +139,8 @@ class Browser {
     this.gone = why;
     for (const waiting of [...this.waiting.values(), ...this.loads.values()]) waiting.reject(why);
     this.waiting.clear();
+    // This process waits for the end, so that nothing is left behind.
+    this.child.ref();
     this.child.kill();
     const late = setTimeout(() => this.child.kill("SIGKILL"), END_MS);
     await this.ended;
@@ -181,9 +183,16 @@ process.once("exit", () => {
 });
 
 async function start(path: string): Promise<Browser> {
-  const browser = new Browser(path, await mkdtemp(join(tmpdir(), "goat-canvas-")));
-  open.add(browser);
-  return browser;
+  const folder = await mkdtemp(join(tmpdir(), "goat-canvas-"));
+  try {
+    const browser = new Browser(path, folder);
+    open.add(browser);
+    return browser;
+  } catch (error) {
+    // A file that is no program fails at once, and not with an event.
+    await rm(folder, { recursive: true, force: true });
+    throw error;
+  }
 }
 /** Pictures that are asked for at the same time wait for the same browser. */
 function shared(path: string): Promise<Browser> {

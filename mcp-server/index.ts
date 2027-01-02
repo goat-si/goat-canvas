@@ -16,7 +16,7 @@ const HELP = `goat-canvas-mcp: the GOAT Canvas tools over stdio, on a document f
 Screenshots need an installed Chrome, Chromium or Edge (or CHROME_PATH).`;
 
 // A signal ends a process at once, and would leave the browser and its folder behind.
-for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) process.once(signal, () => void closeBrowser().finally(() => process.exit(code)));
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) process.on(signal, () => void closeBrowser().finally(() => process.exit(code)));
 
 try {
   const { values } = parseArgs({ options: { doc: { type: "string" }, demo: { type: "boolean", default: false }, help: { type: "boolean", default: false } } });
