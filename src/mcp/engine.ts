@@ -16,7 +16,9 @@ import { ancestorsOf, rootIdOf, subtreeIds } from "../core/tree.ts";
 import type { CanvasComment, CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
 import { holdsContent, layersIn, matchLayers } from "../core/find.ts";
 import { type Box, type Picture, pictureKeys, type PictureRequest } from "../core/picture.ts";
+import { brokenLocks } from "../core/locks.ts";
 import type { LoosePatchOp } from "../core/types.ts";
+import type { WorkingMark, WorkingMarks } from "../state/working.ts";
 import { measureFrameLayout } from "../renderer/snapshot.ts";
 import { asManyAsFit, DEFAULT_CHARS, firstThatFits, sizeOf } from "./budget.ts";
 import { getGuide, GUIDE_TOPICS } from "./guides.ts";
@@ -31,6 +33,8 @@ export interface McpHost {
   /** True when a person has the canvas open, so that there is a selection. */
   readonly live: boolean;
   getDoc(): CanvasDoc;
+  /** Shows a person where agents are at work. null where nobody looks on. */
+  readonly working: Pick<WorkingMarks, "mark" | "clear"> | null;
   /** Draws parts, smaller pictures and sheets. */
   picture(request: PictureRequest): Promise<Picture>;
   getPageId(): string;
@@ -401,7 +405,27 @@ function receipts(before: CanvasDoc, ops: readonly LoosePatchOp[], { doc, found 
   };
 }
 
-async function patch(host: McpHost, ops: readonly (LayerPatchOp | LoosePatchOp)[], expectedRev: unknown, label: string, references = false) {
+const OVERRIDES = new Set(TOOLS.filter((tool) => tool.inputSchema.properties?.overrideLocked).map((tool) => tool.name));
+/** A lock keeps agents out. Whoever means it unlocks the layer in the same call, or says so. Not every tool can do that. */
+function refuseLocked(doc: CanvasDoc, locked: readonly string[], tool: string): void {
+  if (locked.length === 0) return;
+  const names = locked.slice(0, 5).map((id) => `"${doc.nodes[id]!.name.slice(0, 40)}"`).join(", ");
+  const unlock = '{op: "toggle", locked: false}';
+  const way = OVERRIDES.has(tool) ? `pass overrideLocked: true${tool === "patch_layers" ? `, or unlock it first with ${unlock}` : ""}` : `unlock it first with patch_layers and ${unlock}`;
+  throw new ToolError("layer_locked", `${names}${locked.length > 5 ? ` and ${locked.length - 5} more` : ""} ${locked.length === 1 ? "is" : "are"} locked. Nothing was applied`, {
+    path: OVERRIDES.has(tool) ? `${tool}.ops` : tool, locked: locked.slice(0, 10), total: locked.length, hint: `A person may have locked it on purpose. If you are meant to change it, ${way}`,
+  });
+}
+
+interface PatchRules {
+  /** The tool that was called. */
+  readonly tool: string;
+  /** HTML may refer to layers of the document. */
+  readonly references?: boolean;
+  readonly overrideLocked?: boolean;
+}
+
+async function patch(host: McpHost, ops: readonly (LayerPatchOp | LoosePatchOp)[], expectedRev: unknown, label: string, { tool, references = false, overrideLocked = false }: PatchRules) {
   validateOps(ops as unknown as readonly Record<string, unknown>[]);
   const before = host.getDoc();
   const direct = framesTouchedBy(before, ops);
@@ -415,6 +439,7 @@ async function patch(host: McpHost, ops: readonly (LayerPatchOp | LoosePatchOp)[
     // also change an existing artboard that wasn't named anywhere in the request.
     const indirect = [...frames, ...Object.keys(before.frames).filter((id) => !doc.frames[id])].filter((id) => before.frames[id] && !direct.includes(id));
     if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev);
+    if (!overrideLocked) refuseLocked(before, brokenLocks(before, doc, result), tool);
     await host.commit(result, label);
     return {
       applied: ops.length, created, createdIds: created, ...(changed.length > MANY ? { changedTotal: changed.length } : { changed }), dropped: dropped.slice(0, MANY), ...(dropped.length > MANY ? { droppedTotal: dropped.length } : {}), frames, ...receipts(before, ops as readonly LoosePatchOp[], result),
@@ -503,6 +528,8 @@ const BUILTIN_FONT_STACKS: Readonly<Record<string, string>> = {
 function parseFontFamilies(value: string): string[] {
   return splitTopLevel(value, ",").map((item) => item.trim().replace(/^["']|["']$/g, "").trim()).filter(Boolean);
 }
+
+const describeMarks = (marks: readonly WorkingMark[]) => marks.map(({ id, label, until }) => ({ id, ...(label ? { label } : {}), msLeft: Math.max(0, until - Date.now()) }));
 
 /** How many artboards one sheet can show so that they can still be told apart. */
 const MAX_SHEET = 32;
@@ -596,7 +623,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       });
     return foundLayers(doc, found, needle, limit);
   },
-  patch_layers(host, { ops, expectedRev, label }) {
+  patch_layers(host, { ops, expectedRev, label, overrideLocked }) {
     // The caller knows what is in a layer that the batch itself makes.
     const made = new Set<unknown>();
     (ops as readonly LoosePatchOp[]).forEach((op, opIndex) => {
@@ -608,7 +635,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       if (MAKES.has(op.op)) made.add(op.as);
       else made.delete(op.as);
     });
-    return patch(host, ops, expectedRev, label ? String(label).slice(0, 120) : "Agent edit", true);
+    return patch(host, ops, expectedRev, label ? String(label).slice(0, 120) : "Agent edit", { tool: "patch_layers", references: true, overrideLocked });
   },
   import_html(host, { parentId, html, index, viewportWidth, expectedRev, label }) {
     validateImportHtmlSource(String(html), "import_html.html");
@@ -622,31 +649,43 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       [{ op: "insert", parentId, ...(index !== undefined ? { index } : {}), node: { html }, parseTailwind: true, ...(width !== undefined ? { viewportWidth: width } : {}) } as LayerPatchOp],
       expectedRev,
       label ? String(label).slice(0, 120) : "Import HTML",
+      { tool: "import_html" },
     );
   },
   create_component(host, { nodeId, expectedRev }) {
-    return patch(host, [{ op: "create_component", nodeId }], expectedRev, "Create component");
+    return patch(host, [{ op: "create_component", nodeId }], expectedRev, "Create component", { tool: "create_component" });
   },
   instantiate_component(host, { nodeId, parentId, index, expectedRev }) {
-    return patch(host, [{ op: "instantiate_component", nodeId, parentId, index }], expectedRev, "Create instance");
+    return patch(host, [{ op: "instantiate_component", nodeId, parentId, index }], expectedRev, "Create instance", { tool: "instantiate_component" });
   },
   list_components(host) {
     const doc = host.getDoc();
     return { ...freshnessMeta(doc, host.getPageId()), ...listComponents(doc) };
   },
   reset_instance_overrides(host, { nodeId, fields, expectedRev }) {
-    return patch(host, [{ op: "reset_overrides", nodeId, ...(fields ? { fields } : {}) }], expectedRev, "Reset instance");
+    return patch(host, [{ op: "reset_overrides", nodeId, ...(fields ? { fields } : {}) }], expectedRev, "Reset instance", { tool: "reset_instance_overrides" });
   },
   arrange_layers(host, { nodeIds, mode, gap, expectedRev }) {
     const doc = host.getDoc();
     for (const id of nodeIds) rootOf(doc, id);
+    // The hand of a person passes over locked layers. An agent would take the others for lined up with them.
+    const holders = new Set((nodeIds as string[]).flatMap((id) => [doc.nodes[id]!, ...ancestorsOf(doc, id)].filter((node) => node.locked).at(-1)?.id ?? []));
+    refuseLocked(doc, [...holders], "arrange_layers");
     const ops = arrangeOps(doc, [...new Set(nodeIds as string[])], mode, gap);
-    if (ops.length > 0) return patch(host, ops, expectedRev, "Arrange layers");
+    if (ops.length > 0) return patch(host, ops, expectedRev, "Arrange layers", { tool: "arrange_layers" });
     checkRev(doc, framesTouchedBy(doc, [{ op: "update", nodeIds }]), expectedRev);
     return { applied: 0, changed: [], summary: "Everything is already in place" };
   },
   read_asset(host, { id, format }) {
     return readAsset(host.getDoc(), id, format);
+  },
+  mark_working(host, { nodeIds, label, ttlMs }) {
+    const doc = host.getDoc();
+    for (const id of nodeIds) rootOf(doc, id);
+    return { active: describeMarks(host.working?.mark(nodeIds, label, ttlMs) ?? []) };
+  },
+  clear_working(host, { nodeIds }) {
+    return { active: describeMarks(host.working?.clear(nodeIds) ?? []) };
   },
   read_selection(host, { full }) {
     const doc = host.getDoc();
@@ -754,7 +793,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       () => asManyAsFit(Object.entries(filteredMap), (shown) => ({ ...base, map: Object.fromEntries(shown), truncated: true, hint: `${shown.length} of ${base.count} tokens. Pass prefix, such as color-` })),
     ]);
   },
-  async patch_tokens(host, { ops, expectedTokenHash, label }) {
+  async patch_tokens(host, { ops, expectedTokenHash, label, overrideLocked }) {
     const validatedOps = validateTokenOps(ops);
     const before = host.getDoc();
     checkTokenHash(before, expectedTokenHash);
@@ -775,6 +814,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     const settled = mutation.nodes === before.nodes
       ? { doc: edited, changed: [] as string[], frames: [] as string[] }
       : settle(before, edited);
+    if (!overrideLocked) refuseLocked(before, brokenLocks(before, settled.doc, { renamedTokens: mutation.renamed }), "patch_tokens");
     const commitLabel = label ? String(label).slice(0, 120) : "Patch tokens";
     await host.commit({ doc: settled.doc, dropped: [], created: [], changed: settled.changed, frames: settled.frames }, commitLabel);
     const doc = settled.doc;
@@ -963,7 +1003,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       () => ({ ...answer, loadedFamilies: answer.loadedFamilies.slice(0, 40), documentFamilies: families.slice(0, 20), truncated: true, hint: "Pass familyNames to check the ones you mean" }),
     ]);
   },
-  async patch_pages(host, { ops, expectedRev, label }) {
+  async patch_pages(host, { ops, expectedRev, label, overrideLocked }) {
     validatePageOps(ops);
     const before = host.getDoc();
     let current = before;
@@ -1063,6 +1103,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       checkRev(before, [...allTouchedBefore], expectedRev);
     }
 
+    if (!overrideLocked) refuseLocked(before, brokenLocks(before, current), "patch_pages");
     const liveFrames = [...framesSet].filter((id) => current.frames[id]);
     const liveChanged = [...changedSet].filter((id) => current.nodes[id]);
     if (current !== before) {
@@ -1128,7 +1169,9 @@ export function createEngine(host: McpHost): McpEngine {
       // A host that works on a draft hands its own one over.
       const work = async (on: McpHost = host) => handlers[bare]!(on, input as Args);
       const writes = !tool.readOnly && (bare !== "comments" || ((input as Args).action ?? "list") !== "list");
-      return host.exclusive ? host.exclusive(writes, work) : work();
+      const value = await (host.exclusive ? host.exclusive(writes, work) : work());
+      if (writes) host.working?.mark((value as { frames?: readonly string[] }).frames ?? []);
+      return value;
     },
   };
 }

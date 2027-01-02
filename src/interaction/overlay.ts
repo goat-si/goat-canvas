@@ -1,9 +1,12 @@
+import { readStudioLocale, translate as translateTo } from "../app/locale.ts";
 import { isLocked } from "../core/tree.ts";
 import { type Camera, type Point, type Rect, unionRects } from "../renderer/camera.ts";
 import type { Stage } from "../renderer/stage.ts";
 import type { Editor } from "../state/editor.ts";
 import { gripOffset, measureSpacing, type SpacingHandle } from "./spacing.ts";
 import { computeDistanceRedlines, type DistanceRedline, screenRectToCanvas, type SnapGuideLine } from "./snapGuides.ts";
+
+const translate = (words: string) => translateTo(words, readStudioLocale());
 
 export const HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
 export type Handle = (typeof HANDLES)[number];
@@ -71,6 +74,7 @@ export class Overlay {
   private readonly spacing: HTMLDivElement[] = [];
   private spacingCount = 0;
   private readonly pulses = new Map<HTMLDivElement, string>();
+  private readonly halos = new Map<string, HTMLDivElement>();
   private readonly followers = new Map<HTMLElement, () => (() => void) | undefined>();
   private hoverId: string | null = null;
   private marked: readonly string[] | null = null;
@@ -163,6 +167,26 @@ export class Overlay {
     this.invalidate();
   }
 
+  /** A quiet frame around each place where an agent is at work, until it is done or has been silent for a while. */
+  showWorking(): void {
+    const marks = new Map(this.editor.working.active().map((mark) => [mark.id, mark]));
+    for (const [id, element] of this.halos) {
+      if (marks.has(id)) continue;
+      this.halos.delete(id);
+      element.remove();
+    }
+    for (const { id, label } of marks.values()) {
+      let element = this.halos.get(id);
+      if (!element) {
+        element = box(this.root, "ov-working", { testid: "working", workingFor: id });
+        element.append(document.createElement("span"));
+        this.halos.set(id, element);
+      }
+      element.firstElementChild!.textContent = label ?? translate("Agent working");
+    }
+    this.invalidate();
+  }
+
   toLocal(rect: DOMRect): Rect {
     const origin = this.viewport.getBoundingClientRect();
     return { x: rect.left - origin.left, y: rect.top - origin.top, width: rect.width, height: rect.height };
@@ -196,6 +220,7 @@ export class Overlay {
     // A pulse can outlive the start of a drag. Late geometry reads here used to
     // force a style calculation after drawing the selection on every move.
     const pulses = Array.from(this.pulses, ([element, id]) => ({ element, rect: this.rectOf(id) }));
+    const halos = Array.from(this.halos, ([id, element]) => ({ element, rect: this.rectOf(id) }));
     const followers = Array.from(this.followers.values(), (measure) => measure());
     ids.forEach((_id, i) => {
       this.outlines[i] ??= box(this.root, "ov-outline");
@@ -222,6 +247,7 @@ export class Overlay {
     this.updateRedlines(rect, ids, Boolean(editingId));
 
     for (const pulse of pulses) place(pulse.element, pulse.rect);
+    for (const halo of halos) place(halo.element, halo.rect);
     for (const write of followers) write?.();
   };
 

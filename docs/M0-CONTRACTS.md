@@ -103,7 +103,7 @@ It never becomes an external URL or an event handler in exported code.
 
 ## Contract 4: Everywhere ACP/MCP Surface
 - Progressive disclosure (`INV-06`): default tool list exposes `goat_apps.discover({ query? })` + active app tools.
-- `app.goat_canvas.*`: `read_guide`, `list_frames`, `read_layers`, `find_layers`, `patch_layers`, `read_selection`, `screenshot`, `read_code`, `comments`, `create_component`, `instantiate_component`, `list_components`, `reset_instance_overrides`, `arrange_layers`, `read_asset`, `list_tokens`, `patch_tokens`, `import_html`, `read_styles`, `measure_layers`, `list_fonts`, `patch_pages`.
+- `app.goat_canvas.*`: `read_guide`, `list_frames`, `read_layers`, `find_layers`, `patch_layers`, `mark_working`, `clear_working`, `read_selection`, `screenshot`, `read_code`, `comments`, `create_component`, `instantiate_component`, `list_components`, `reset_instance_overrides`, `arrange_layers`, `read_asset`, `list_tokens`, `patch_tokens`, `import_html`, `read_styles`, `measure_layers`, `list_fonts`, `patch_pages`.
 - Permission gate (`INV-05`): local agent ON by default; bots and external ACP default OFF, toggled per app.
 
 
