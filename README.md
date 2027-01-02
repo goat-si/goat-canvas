@@ -24,7 +24,7 @@ pnpm dev            # start local dev server
 | `pnpm test` | Unit tests: core patch/sanitizer/codegen, storage & conflict recovery, MCP engine, stdio JSON-RPC integration, and bundle freshness |
 | `pnpm build` | Builds single-file `dist/index.html` |
 | `pnpm test:e2e` | Builds and runs Playwright Chromium E2E matrix (first run: `pnpm exec playwright install chromium`). Supports `PLAYWRIGHT_PORT=<port>` |
-| `pnpm mcp -- --doc design.json --demo` | Starts the standalone stdio MCP server against a local canvas file |
+| `pnpm mcp -- --doc design.goatcanvas.json --demo` | Starts the standalone stdio MCP server against a local canvas file |
 
 > `dist/index.html` is committed because GOAT installs Level 1 apps directly from a pinned Git commit without executing a build step. Always run `pnpm build` before committing `src/` changes (`tests/bundle.test.ts` enforces exact parity).
 
@@ -102,14 +102,14 @@ an older version and checks that both leave the same design behind (`--pixels` c
 | `window.goat.tools.handle` | GOAT Host live tool relay (`app.goat_canvas.*`, contract 2.3) |
 | `window.__GOAT_APP_MCP__.call(name, args)` | Same-page scripts & E2E verification |
 | `postMessage` JSON-RPC 2.0 (`tools/list`, `tools/call`) | Same-origin window or GOAT parent shell only |
-| `node mcp-server/index.ts --doc design.json` | Stdio MCP server for IDEs & CLI agents (requires Node >= 22.18; Chrome/Chromium/Edge or `CHROME_PATH` for `screenshot`) |
+| `node mcp-server/index.ts --doc design.goatcanvas.json` | Stdio MCP server for IDEs & CLI agents (requires Node >= 22.18; Chrome/Chromium/Edge or `CHROME_PATH` for `screenshot`) |
 
 ```json
 {
   "mcpServers": {
     "goat-canvas": {
       "command": "node",
-      "args": ["/path/to/goat-canvas/mcp-server/index.ts", "--doc", "/path/to/design.json"]
+      "args": ["/path/to/goat-canvas/mcp-server/index.ts", "--doc", "/path/to/design.goatcanvas.json"]
     }
   }
 }
