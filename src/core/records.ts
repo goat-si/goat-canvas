@@ -86,7 +86,8 @@ export function parseFrame(text: string, dropped: string[] = []): FrameRecord | 
       children: Array.isArray(item.children) ? item.children.filter(isId) : [],
       styles: mergeRecord({}, sanitizeStyles(item.styles as never, dropped, `"${name}"`)),
       attrs: mergeRecord({}, sanitizeAttrs(item.tag, item.attrs as never, dropped, `"${name}"`)),
-      ...(typeof item.text === "string" && !isVoidTag(item.tag) ? { text: cleanText(item.text) } : {}),
+      // A file that was written by hand can hold a number where a text belongs.
+      ...((typeof item.text === "string" || typeof item.text === "number") && !isVoidTag(item.tag) ? { text: cleanText(String(item.text)) } : {}),
       ...(item.hidden === true ? { hidden: true } : {}),
       ...(item.locked === true ? { locked: true } : {}),
       ...parseLinks(item),
@@ -153,10 +154,12 @@ export function mergeTokens(base: TokenMap = {}, mine: TokenMap = {}, theirs: To
 /** The last moment a JavaScript date can show. */
 const LAST_DATE = 8.64e15;
 
+/** More than people write, and few enough for a hostile file. Nothing may be cut that an edit could have stored. */
+const MAX_MESSAGES = 20_000;
 export function parseComment(text: string): CanvasComment | null {
   const raw = parse(text)?.comment;
   if (!isObject(raw) || !isId(raw.id) || !isId(raw.pageId) || !Array.isArray(raw.messages)) return null;
-  const messages = raw.messages.filter((item): item is Raw => isObject(item) && isId(item.id) && typeof item.body === "string").slice(0, 500).map((item) => ({
+  const messages = raw.messages.filter((item): item is Raw => isObject(item) && isId(item.id) && typeof item.body === "string").slice(0, MAX_MESSAGES).map((item) => ({
     id: item.id as string, author: cleanName(typeof item.author === "string" ? item.author : "") || "Unknown", body: cleanText(item.body as string).slice(0, 4000), at: Math.min(LAST_DATE, Math.max(0, number(item.at, 0))),
   }));
   if (messages.length === 0) return null;

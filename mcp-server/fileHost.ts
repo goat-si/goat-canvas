@@ -1,15 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { CANVAS_FILE_FORMAT, exportCanvasFile, parseCanvasFile } from "../src/core/codegen.ts";
 import { addComment, replyToComment, resolveComment } from "../src/core/comments.ts";
 import { diffDocs } from "../src/core/history.ts";
 import { createDoc } from "../src/core/pages.ts";
 import { composeFrames, type FrameRecord, parseComment, parseFrame, parseIndex, serializeComment, serializeFrame, serializeIndex } from "../src/core/records.ts";
 import { createDemoDoc } from "../src/core/seed.ts";
-import type { CanvasDoc } from "../src/core/types.ts";
+import type { CanvasComment, CanvasDoc } from "../src/core/types.ts";
 import type { McpHost } from "../src/mcp/engine.ts";
 import { chromePicture, chromeScreenshot } from "./chromeShot.ts";
 
-/** A canvas document in one JSON file, made of the same records the app stores. */
+/** How files were written up to 0.2.0: the same records that the app stores, each as a text. Such a file keeps its form. */
 interface FileFormat {
   readonly v: 1;
   readonly index: string;
@@ -25,25 +27,60 @@ export function encodeDoc(doc: CanvasDoc): string {
   return `${JSON.stringify(file, null, 1)}\n`;
 }
 
-/** Reads a document file. Every layer passes the sanitizer again. Throws if any part is damaged, so that nothing is overwritten. */
+/** Whether a text is a `.goatcanvas.json` file, as the app exports and imports it. New files are. */
+const isCanvasFile = (file: unknown): boolean => (file as { format?: unknown } | null)?.format === CANVAS_FILE_FORMAT;
+
+/** Some editors begin a file with a mark for the order of its bytes. */
+const readJson = (text: string): unknown => JSON.parse(text.replace(/^\ufeff/, ""));
+type Parts = Readonly<Record<"index" | "frames" | "comments" | "tokens", any>>;
+const sizeOf = (value: unknown) => (typeof value === "object" && value ? Object.keys(value).length : 0);
+/** What of a file did not get into the document. Whoever saved such a document would remove it for good. */
+function lostParts({ index, frames, comments, tokens = index?.tokens }: Parts, doc: CanvasDoc, dropped: readonly string[]): string[] {
+  const pages = new Set(doc.pages.map((page) => page.id));
+  // The app, too, leaves out a comment whose page is gone.
+  const told = ((comments ?? []) as { comment?: { id?: string; pageId?: string; messages?: unknown } }[]).filter((item) => typeof item?.comment?.pageId !== "string" || pages.has(item.comment.pageId));
+  return [
+    ...dropped.filter((line) => / without a valid place$|^stored layer/.test(line)),
+    ...(sizeOf(index?.pages) === doc.pages.length ? [] : ["a page"]),
+    ...(sizeOf(frames) === sizeOf(doc.frames) ? [] : ["an artboard"]),
+    ...(sizeOf(tokens) === sizeOf(doc.tokens) ? [] : ["a design token"]),
+    ...(new Set(told.map((item) => item?.comment?.id)).size === told.length && told.every((item) => sizeOf(item?.comment?.messages) === doc.comments[item?.comment?.id ?? ""]?.messages.length) ? [] : ["a comment"]),
+  ];
+}
+
+/** Reads a document file of either form. Every layer passes the sanitizer again. Throws if any part is damaged, so that nothing is overwritten. */
 export function decodeDoc(text: string): CanvasDoc {
-  const file = JSON.parse(text) as FileFormat;
+  const file = readJson(text) as FileFormat;
+  const isNew = isCanvasFile(file);
+  const { doc, parts, dropped } = isNew ? readCanvasFile(text, file) : readRecords(file);
+  const lost = lostParts(parts, doc, dropped);
+  if (lost.length > 0) throw new Error(`a part of the document is damaged: ${lost.slice(0, 3).join(", ")}`);
+  return doc;
+}
+interface Decoded {
+  readonly doc: CanvasDoc;
+  readonly parts: Parts;
+  readonly dropped: readonly string[];
+}
+function readCanvasFile(text: string, file: unknown): Decoded {
+  const { doc, errors, dropped } = parseCanvasFile(text);
+  if (!doc) throw new Error(errors[0] ?? "not a GOAT Canvas document");
+  return { doc, parts: file as Parts, dropped };
+}
+function readRecords(file: FileFormat): Decoded {
   const index = file?.v === 1 ? parseIndex(file.index) : null;
   if (!index || !Array.isArray(file.frames) || !Array.isArray(file.comments)) throw new Error("not a GOAT Canvas document");
-  let doc: CanvasDoc = { ...createDoc(index.name), pages: index.pages, tokens: index.tokens };
-  const records: FrameRecord[] = [];
-  for (const item of file.frames) {
-    const record = parseFrame(item);
+  const dropped: string[] = [];
+  const records = file.frames.map((item): FrameRecord => {
+    const record = parseFrame(item, dropped);
     if (!record) throw new Error("an artboard in the document is damaged");
-    records.push(record);
-  }
-  doc = composeFrames(doc, records).doc;
-  for (const item of file.comments) {
-    const comment = parseComment(item);
-    if (!comment) throw new Error("a comment in the document is damaged");
-    doc = { ...doc, comments: { ...doc.comments, [comment.id]: comment } };
-  }
-  return doc;
+    if (Object.keys(record.nodes).length < sizeOf((JSON.parse(item) as { nodes?: unknown }).nodes)) dropped.push(`stored layer of "${record.nodes[record.frame.id]!.name}"`);
+    return record;
+  });
+  const comments = file.comments.map((item) => parseComment(item) ?? { id: "", messages: [] }).filter((comment): comment is CanvasComment => comment.id !== "");
+  const empty: CanvasDoc = { ...createDoc(index.name), pages: index.pages, tokens: index.tokens, comments: Object.fromEntries(comments.map((comment) => [comment.id, comment])) };
+  const parts = { index: JSON.parse(file.index), frames: file.frames, comments: file.comments.map((item) => JSON.parse(item) as unknown), tokens: undefined };
+  return { doc: composeFrames(empty, records).doc, parts, dropped };
 }
 
 const LOCK_WAIT_MS = 5000;
@@ -101,22 +138,47 @@ export async function withLock<T>(path: string, work: (held: () => Promise<void>
   }
 }
 
+/** Writes a file so that it is on the disk, and not only on its way there, when this answers. */
+async function writeDurably(path: string, text: string): Promise<void> {
+  const file = await open(path, "w");
+  try {
+    await file.writeFile(text);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+}
+/** Makes a new name in a folder survive a power cut. Some systems cannot do this for folders, and need not. */
+async function syncFolder(path: string): Promise<void> {
+  const folder = await open(path, "r").catch(() => null);
+  await folder?.sync().catch(() => {});
+  await folder?.close();
+}
+
 const isMissing = (error: unknown) => isCode(error, "ENOENT");
 
 /** Opens the document at `path`, or makes one there. Without a path the document lives as long as the process. */
 export async function openFileHost(path: string | null, demo: boolean): Promise<McpHost> {
   let doc = demo ? createDemoDoc() : createDoc();
   let known = "";
+  let isOldForm = false;
   let held = async () => {};
   const save = async (next: CanvasDoc) => {
     if (path) {
       // Written beside the old file and swapped, so that a crash leaves one whole version.
       const draft = `${path}.${randomUUID().slice(0, 8)}.tmp`;
-      const text = encodeDoc(next);
-      await writeFile(draft, text);
+      const text = isOldForm ? encodeDoc(next) : exportCanvasFile(next);
+      // The limits for reading are stricter than those for editing. What could never be opened again must not take the place of what can.
       try {
+        decodeDoc(text);
+      } catch (error) {
+        throw new Error(`the change was not saved, because the file could not be opened again: ${error instanceof Error ? error.message : "it cannot be read"}`);
+      }
+      try {
+        await writeDurably(draft, text);
         await held();
         await rename(draft, path);
+        await syncFolder(dirname(path));
       } finally {
         await rm(draft, { force: true });
       }
@@ -127,7 +189,10 @@ export async function openFileHost(path: string | null, demo: boolean): Promise<
   const refresh = async (file: string) => {
     try {
       const text = await readFile(file, "utf8");
-      if (text !== known) doc = decodeDoc(text);
+      if (text !== known) {
+        doc = decodeDoc(text);
+        isOldForm = !isCanvasFile(readJson(text));
+      }
       known = text;
     } catch (error) {
       if (isMissing(error)) return false;
