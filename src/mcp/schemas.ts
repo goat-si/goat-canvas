@@ -343,6 +343,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
       expectedTokenHash,
       label: { type: "string", maxLength: 120, description: "Name of the undo step" },
+      overrideLocked,
     }, ["ops"]),
   },
   {

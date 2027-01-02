@@ -33,7 +33,7 @@ Other tools: \`import_html\` (HTML+Tailwind), \`patch_tokens\`, \`patch_pages\`,
 
 ## Concurrency & Safety
 - Pass the frame \`rev\` you read as \`expectedRev\` on \`patch_layers\`, \`import_html\`, \`create_component\`, \`instantiate_component\`, and \`patch_pages\` (when deleting pages). When an edit touches multiple artboards (including linked component instances), pass \`{ [artboardId]: rev }\`.
-- Locked layers and artboards, and everything in them, are refused with \`layer_locked\`. If you are meant to change one, unlock it in the same call with \`{op: "toggle", locked: false}\`, or pass \`overrideLocked: true\`.
+- Locked layers and artboards, and everything in them, are refused with \`layer_locked\`. If you are meant to change one, unlock it in the same call with \`{op: "toggle", locked: false}\`, or pass \`overrideLocked: true\`. A new value or name of a token is no edit of the layers that use it.
 - Edits show the person a quiet frame around the artboard for 30 seconds. Before a longer job call \`mark_working({ nodeIds, label })\`, and \`clear_working()\` at the end.
 - Pass \`contentHash.tokens\` as \`expectedTokenHash\` on \`patch_tokens\`.
 - All HTML/CSS inputs pass through a strict sanitizer. Disallowed tags (\`<script>\`, \`<iframe>\`), event handlers (\`on*\`), \`javascript:\` URLs, \`data-*\` attributes, and external \`url()\` values are stripped and listed in \`dropped[]\`. JSX expressions/fragments are rejected with \`jsx_not_supported\`.

@@ -62,6 +62,86 @@ describe("locked layers", () => {
     expect(doc().pages.map((item) => item.id)).toEqual([page]);
   });
 
+  it("keep their place, their link and their component, not only their looks", async () => {
+    const { call, fail, id, doc } = await setup();
+    const [card, plan] = [id("Card"), id("Plan")];
+    const { created: [copy] } = await call("patch_layers", { ops: [{ op: "create_component", nodeId: plan }, { op: "instantiate_component", nodeId: plan, parentId: "demo-mobile" }] });
+    await call("patch_layers", { ops: [{ op: "toggle", nodeIds: [copy, "demo-pricing"], locked: true }, { op: "insert", parentId: "demo-mobile", node: { tag: "p", text: "Last" } }] });
+    const before = doc();
+    const held = (locked: string) => ({ code: "layer_locked", details: { locked: [locked] } });
+    for (const [op, locked] of [
+      [{ op: "move", nodeId: copy, parentId: "demo-mobile", index: 0 }, copy], [{ op: "move", nodeId: "demo-pricing", parentId: "page-1", index: 0 }, "demo-pricing"], [{ op: "set_link", nodeId: copy, linkToArtboardId: "demo-hero" }, copy],
+      [{ op: "set_link", nodeId: card, linkToArtboardId: "demo-hero" }, "demo-pricing"], [{ op: "detach_instance", nodeId: copy }, copy], [{ op: "rename", nodeId: doc().nodes[copy]!.children[0], name: "Other" }, copy],
+    ] as const) expect(await fail("patch_layers", { ops: [op] }), JSON.stringify(op)).toMatchObject(held(locked));
+    expect(doc()).toBe(before);
+    // Others may come and go beside it. A move that changes nothing is none.
+    await call("patch_layers", { ops: [{ op: "insert", parentId: "demo-mobile", index: 0, node: { tag: "p", text: "First" } }, { op: "move", nodeId: "demo-hero", parentId: "page-1", index: 0 }] });
+    const at = doc().nodes["demo-mobile"]!.children.indexOf(copy);
+    await call("patch_layers", { ops: [{ op: "move", nodeId: copy, parentId: "demo-mobile", index: at }] });
+    // A link ends with its target, whoever holds the layer.
+    await call("patch_layers", { ops: [{ op: "set_link", nodeId: copy, linkToArtboardId: "demo-hero" }], overrideLocked: true });
+    await call("patch_layers", { ops: [{ op: "delete", nodeId: "demo-hero" }] });
+    expect(doc().nodes[copy]!.linkToArtboardId).toBeUndefined();
+  });
+
+  it("are open only if a toggle has really unlocked them, by whatever name", async () => {
+    const { call, fail, id, doc } = await setup();
+    const card = id("Card");
+    await call("patch_layers", { ops: [{ op: "toggle", nodeId: card, locked: true }] });
+    // Here the copy is unlocked, and not the card.
+    const gap = { op: "update_style", nodeId: card, styles: { gap: 3 } };
+    expect(await fail("patch_layers", { ops: [{ op: "duplicate", nodeId: card, locked: false }, gap] })).toMatchObject({ code: "layer_locked", details: { locked: [card] } });
+    const { created: [copy] } = await call("patch_layers", { ops: [{ op: "duplicate", nodeId: card, locked: false, name: "Free" }] });
+    expect([doc().nodes[copy]!.locked, doc().nodes[card]!.locked]).toEqual([undefined, true]);
+    await call("patch_layers", { ops: [{ op: "update", nodeId: card, locked: false, styles: { gap: 3 } }, { op: "toggle", nodeId: card, locked: true }] });
+    expect(doc().nodes[card]).toMatchObject({ locked: true, styles: { gap: "3px" } });
+    await call("patch_layers", { ops: [{ op: "rename", nodeId: copy, name: "Free 2", as: "c" }, { op: "toggle", nodeId: "@c", locked: true }] });
+    await call("patch_layers", { ops: [{ op: "toggle", nodeId: copy, locked: false, as: "c" }, { op: "update_style", nodeId: "@c", styles: { gap: 4 } }] });
+    expect(doc().nodes[copy]!.styles.gap).toBe("4px");
+  });
+
+  it("open in the instances with the component, but not where an instance has a lock of its own", async () => {
+    const { call, fail, id, doc } = await setup();
+    const plan = id("Plan");
+    const { created: [one, two] } = await call("patch_layers", { ops: [{ op: "create_component", nodeId: plan }, { op: "instantiate_component", nodeId: plan, parentId: "demo-mobile" }, { op: "instantiate_component", nodeId: plan, parentId: "demo-mobile" }] });
+    await call("patch_layers", { ops: [{ op: "toggle", nodeId: plan, locked: true }] });
+    expect([one, two].map((copy) => doc().nodes[copy]!.locked)).toEqual([true, true]);
+    await call("patch_layers", { ops: [{ op: "toggle", nodeId: plan, locked: false }, { op: "update_style", nodeId: plan, styles: { gap: 5 } }, { op: "toggle", nodeId: plan, locked: true }] });
+    expect([plan, one, two].map((layer) => [doc().nodes[layer]!.styles.gap, doc().nodes[layer]!.locked])).toEqual([["5px", true], ["5px", true], ["5px", true]]);
+    await call("patch_layers", { ops: [{ op: "toggle", nodeId: plan, locked: false }, { op: "toggle", nodeId: two, locked: true }] });
+    expect(await fail("patch_layers", { ops: [{ op: "update_style", nodeId: plan, styles: { gap: 6 } }] })).toMatchObject({ code: "layer_locked", details: { locked: [two] } });
+  });
+
+  it("keep their tokens, whose names and values may change", async () => {
+    const { call, fail, id, doc } = await setup();
+    const card = id("Card");
+    await call("patch_tokens", { ops: [{ op: "upsert", name: "color-a", value: "#111111" }, { op: "upsert", name: "color-b", value: "#222222" }, { op: "upsert", name: "color-same", value: "#111111" }] });
+    await call("patch_layers", { ops: [{ op: "update", nodeId: card, styles: { color: "$color-a" }, locked: true }] });
+    const before = doc();
+    const error = await fail("patch_tokens", { ops: [{ op: "delete", name: "color-a", replaceWith: "color-b" }] });
+    expect(error).toMatchObject({ code: "layer_locked", details: { path: "patch_tokens.ops", locked: [card], hint: expect.stringContaining("overrideLocked: true") } });
+    expect(error.details.hint).not.toContain("toggle");
+    expect(doc()).toBe(before);
+    await call("patch_tokens", { ops: [{ op: "rename", from: "color-a", to: "color-main" }, { op: "upsert", name: "color-main", value: "#333333" }] });
+    expect(doc().nodes[card]!.styles.color).toBe("$color-main");
+    await call("patch_tokens", { ops: [{ op: "upsert", name: "color-same", value: "#333333" }] });
+    await call("patch_tokens", { ops: [{ op: "delete", name: "color-main", replaceWith: "color-same" }] });
+    expect(doc().nodes[card]!.styles.color).toBe("$color-same");
+    await call("patch_tokens", { ops: [{ op: "delete", name: "color-same", replaceWith: "color-b" }], overrideLocked: true });
+    expect(doc().nodes[card]!.styles.color).toBe("$color-b");
+  });
+
+  it("are named with a way out that the tool really has", async () => {
+    const { call, fail, id } = await setup();
+    await call("patch_layers", { ops: [{ op: "toggle", nodeId: "demo-hero", locked: true }, { op: "toggle", nodeId: id("Card"), locked: true }] });
+    for (const [tool, args] of [["arrange_layers", { nodeIds: ["demo-hero", "demo-pricing"], mode: "align-top" }], ["import_html", { parentId: "demo-hero", html: "<p>x</p>" }], ["create_component", { nodeId: id("Card") }]] as const) {
+      const { code, details } = await fail(tool, args);
+      expect([tool, code, details.path]).toEqual([tool, "layer_locked", tool]);
+      expect(details.hint).toContain("with patch_layers and {op");
+      expect(details.hint).not.toContain("overrideLocked");
+    }
+  });
+
   it("do not hold a person", () => {
     const editor = new Editor(createDemoDoc());
     const card = Object.values(editor.state.doc.nodes).find((node) => node.name === "Card")!;
