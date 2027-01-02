@@ -56,13 +56,20 @@ export const chromePicture = (doc: CanvasDoc, request: PictureRequest): Promise<
   if (boxes.some((box) => box === null)) throw nothing();
   const plan = planPicture(boxes as Box[], request);
   const isSheet = boxes.length > 1;
+  const clear = request.transparent === true;
   const tiles = plan.tiles.map((tile, i) => {
     const box = boxes[i]!;
-    const label = isSheet ? `<div class="l" style="left:${tile.x}px;top:${tile.y - LABEL}px;width:${tile.width}px">${i + 1}. ${escapeText(doc.nodes[request.ids[i]!]!.name)}</div>` : "";
-    return `${label}<div class="t" style="left:${tile.x}px;top:${tile.y}px;width:${tile.width}px;height:${tile.height}px"><div class="i" style="left:${-box.x * plan.scale}px;top:${-box.y * plan.scale}px;width:${boards[i]!.width}px;height:${boards[i]!.height}px;transform:scale(${plan.scale})">${exportInlineHtml(doc, boards[i]!.id)}</div></div>`;
+    const [id, board] = [request.ids[i]!, boards[i]!.id];
+    // Everything around the layer keeps its room and is not drawn.
+    // The rules hold only in this tile, because another one can show the same artboard. What the design itself hides stays hidden.
+    const at = (layer: string) => `#t${i} [data-node-id="${layer}"]`;
+    const only = !clear ? "" : id === board ? `<style>${at(id)}{background:transparent!important}</style>`
+      : `<style>${at(board)},${at(board)} *:not(${at(id)},${at(id)} *){visibility:hidden!important}${at(id)}{visibility:visible}</style>`;
+    const label = isSheet ? `<div class="l" style="left:${tile.x}px;top:${tile.y - LABEL}px;width:${tile.width}px">${i + 1}. ${escapeText(doc.nodes[id]!.name)}</div>` : "";
+    return `${label}<div class="t" id="t${i}" style="left:${tile.x}px;top:${tile.y}px;width:${tile.width}px;height:${tile.height}px"><div class="i" style="left:${-box.x * plan.scale}px;top:${-box.y * plan.scale}px;width:${boards[i]!.width}px;height:${boards[i]!.height}px;transform:scale(${plan.scale})">${only}${exportInlineHtml(doc, board, { includeNodeIds: clear })}</div></div>`;
   });
-  const html = page(`body{background:${isSheet ? SHEET_BACKGROUND : "#ffffff"}}.t,.i,.l{position:absolute}.t{overflow:hidden;background:#ffffff}.i{transform-origin:0 0}.l{font:12px/${LABEL}px system-ui,sans-serif;color:#111827;white-space:nowrap;overflow:hidden}`, tiles.join(""));
-  const png = await drawPage(chrome, html, { width: plan.width, height: plan.height, scale: 1 });
+  const html = page(`body{background:${clear ? "transparent" : isSheet ? SHEET_BACKGROUND : "#ffffff"}}.t,.i,.l{position:absolute}.t{overflow:hidden;background:${clear ? "transparent" : "#ffffff"}}.i{transform-origin:0 0}.l{font:12px/${LABEL}px system-ui,sans-serif;color:#111827;white-space:nowrap;overflow:hidden}`, tiles.join(""));
+  const png = await drawPage(chrome, html, { width: plan.width, height: plan.height, scale: 1, clear });
   return { dataUrl: toUrl(png), ...sizeOf(png), scale: plan.scale };
 })());
 

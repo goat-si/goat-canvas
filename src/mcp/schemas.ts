@@ -1,3 +1,4 @@
+import { ARRANGE_MODES } from "../core/arrange.ts";
 import { MAX_IMPORT_HTML_BYTES } from "../core/importHtml.ts";
 import { TOKEN_KINDS } from "../core/tokenStudio.ts";
 import { GUIDE_TOPICS } from "./guides.ts";
@@ -176,7 +177,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     description: "Read the currently selected frame/layer IDs (also attached as composer chips).",
     readOnly: true,
     annotations: READ_ONLY,
-    inputSchema: object({}),
+    inputSchema: object({ full: { type: "boolean", description: "All of them with all fields, whatever the size" } }),
   },
   {
     name: "screenshot",
@@ -193,6 +194,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         properties: { x: { type: "number" }, y: { type: "number" }, width: { type: "number", minimum: 1 }, height: { type: "number", minimum: 1 } },
       },
       pad: { type: "number", minimum: 0, maximum: 2000, description: "Pixels to show around a layer" },
+      background: { type: "string", enum: ["artboard", "transparent"], description: "transparent: only the layer, without what is behind it" },
       unless: text("key of an earlier picture. No picture if it would look the same"),
     }),
   },
@@ -206,6 +208,16 @@ export const TOOLS: readonly ToolDefinition[] = [
       format: { type: "string", enum: ["react", "react-inline", "html", "html-standalone", "theme-css"], default: "react" },
       includeNodeIds: { type: "boolean", default: false, description: "When true, include data-node-id attributes; when false (default), strip internal IDs" },
     }),
+  },
+  {
+    name: "read_asset",
+    description: "Export vector SVG, a clickable prototype of a page, or the whole document, if it has at most 30,000 characters.",
+    readOnly: true,
+    annotations: READ_ONLY,
+    inputSchema: object({
+      id: text("svg: artboard or layer. prototype-html: page or artboard. canvas-json: not needed"),
+      format: { type: "string", enum: ["svg", "prototype-html", "canvas-json"] },
+    }, ["format"]),
   },
   {
     name: "comments",
@@ -240,6 +252,36 @@ export const TOOLS: readonly ToolDefinition[] = [
       index,
       expectedRev,
     }, ["nodeId", "parentId"]),
+  },
+  {
+    name: "list_components",
+    description: "List all components with ID, name, place, number of instances and the names of the texts inside.",
+    readOnly: true,
+    annotations: READ_ONLY,
+    inputSchema: object({}),
+  },
+  {
+    name: "reset_instance_overrides",
+    description: "Give an instance, or one layer in it, back to its component. See read_guide(\"components-and-overrides\").",
+    readOnly: false,
+    annotations: DESTRUCTIVE_MUTATE,
+    inputSchema: object({
+      nodeId: text("Instance, or a layer inside one"),
+      fields: { type: "array", minItems: 1, maxItems: 100, items: { type: "string", minLength: 1, maxLength: 80 }, description: "Only these, such as text, styles.color or styles. Default: all" },
+      expectedRev,
+    }, ["nodeId"]),
+  },
+  {
+    name: "arrange_layers",
+    description: "Align, distribute or tidy up artboards or absolute layers, from where they are drawn.",
+    readOnly: false,
+    annotations: MUTATE,
+    inputSchema: object({
+      nodeIds: batchIds,
+      mode: { type: "string", enum: ARRANGE_MODES },
+      gap: { type: "number", minimum: 0, maximum: 10000, description: "tidy: smallest gap. Default 16" },
+      expectedRev,
+    }, ["nodeIds", "mode"]),
   },
   {
     name: "list_tokens",

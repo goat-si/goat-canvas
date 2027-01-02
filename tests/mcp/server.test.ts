@@ -18,6 +18,11 @@ async function connect(...args: string[]): Promise<Client> {
 }
 const call = async (client: Client, name: string, args: Record<string, unknown> = {}) => (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { type: string; text: string }[]; structuredContent: any };
 
+it("describes every tool in the README and in the contract", async () => {
+  const [readme, contract] = await Promise.all(["README.md", "docs/M0-CONTRACTS.md"].map((path) => readFile(path, "utf8")));
+  for (const { name } of TOOLS) expect([name, readme!.includes(`| \`${name}\` |`), contract!.includes(`\`${name}\``)]).toEqual([name, true, true]);
+});
+
 describe("the stdio server, driven by the official MCP client", () => {
   beforeEach(async () => {
     folder = await mkdtemp(join(tmpdir(), "goat-canvas-test-"));

@@ -101,6 +101,8 @@ export type LayerNodeInput = LayerTreeInput | { readonly html: string } | UseInp
 
 /** Names a layer by what people see instead of by its ID. Every given field has to fit. */
 export interface LayerQuery {
+  /** Exactly this layer. For references in HTML. Operations have `nodeId` for it. */
+  readonly id?: string;
   readonly name?: string;
   readonly text?: string;
   readonly tag?: string;
@@ -147,7 +149,7 @@ export type LayerPatchOp =
  * what an earlier operation of the same batch has named with `as`.
  */
 export interface LoosePatchOp {
-  readonly op: LayerPatchOp["op"] | "update" | "replace" | "arrange";
+  readonly op: LayerPatchOp["op"] | "update" | "replace" | "arrange" | "reset_overrides";
   readonly nodeId?: string;
   /** Instead of `nodeId`, for the same change on several layers. */
   readonly nodeIds?: readonly string[];
@@ -168,6 +170,8 @@ export interface LoosePatchOp {
   readonly name?: string;
   readonly hidden?: boolean;
   readonly locked?: boolean;
+  /** reset_overrides: only these, such as `text`, `styles.color`, or `styles` for all of them. */
+  readonly fields?: readonly string[];
   /** arrange: artboards in a row, and pixels between them. */
   readonly columns?: number;
   readonly gap?: number;

@@ -20,7 +20,8 @@ import type { LoosePatchOp } from "../core/types.ts";
 import { measureFrameLayout } from "../renderer/snapshot.ts";
 import { asManyAsFit, DEFAULT_CHARS, firstThatFits, sizeOf } from "./budget.ts";
 import { getGuide, GUIDE_TOPICS } from "./guides.ts";
-import { foundLayers, listFrames, readBrief, readOutline } from "./reading.ts";
+import { arrangeOps, listComponents, readAsset } from "./parts.ts";
+import { foundLayers, listFrames, listPages, readBrief, readOutline, readSelection } from "./reading.ts";
 import { NAMESPACE, type Schema, TOOLS } from "./schemas.ts";
 
 export type ScreenshotScale = 1 | 2 | 3;
@@ -162,7 +163,7 @@ const NEEDS: Readonly<Record<string, readonly (readonly [field: string, type: "t
   insert: [["parentId", "text"], ["node", "object"]], replace: [["node", "object"]], update_style: [["styles", "object"]], update_text: [["text", "string"]],
   update_attrs: [["attrs", "object"]], rename: [["name", "string"]], instantiate_component: [["parentId", "text"]], move: [["parentId", "text"]],
 };
-const OPS = new Set(["insert", "update", "replace", "arrange", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete", "create_component", "instantiate_component", "detach_instance", "set_link"]);
+const OPS = new Set(["insert", "update", "replace", "arrange", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete", "create_component", "instantiate_component", "detach_instance", "set_link", "reset_overrides"]);
 
 function validateOps(ops: readonly Record<string, unknown>[]): void {
   const nonEmpty = (value: unknown) => typeof value === "string" && value.trim().length > 0;
@@ -300,10 +301,6 @@ function describeFrame(doc: CanvasDoc, id: string) {
   const { x, y, width, height, rev, pageId } = doc.frames[id]!;
   const node = doc.nodes[id]!;
   return { id, name: node.name, pageId, x, y, width, height, rev, layers: subtreeIds(doc.nodes, id).length - 1, hidden: Boolean(node.hidden), locked: Boolean(node.locked) };
-}
-
-function describePages(doc: CanvasDoc, openPageId: string) {
-  return doc.pages.map(({ id, name, frameIds }) => ({ id, name, frames: frameIds.length, open: id === openPageId }));
 }
 
 function tree(doc: CanvasDoc, id: string, depth: number): Record<string, unknown> {
@@ -529,7 +526,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
         allowed: ["all", ...doc.pages.map((page) => page.id)],
       });
     }
-    const head = { ...freshnessMeta(doc, pageId === "all" ? host.getPageId() : pageId), pages: describePages(doc, host.getPageId()) };
+    const head = { ...freshnessMeta(doc, pageId === "all" ? host.getPageId() : pageId), ...listPages(doc, host.getPageId(), full === true) };
     return listFrames(doc, head, pages.flatMap((page) => page.frameIds), pages.length > 1, (id) => describeFrame(doc, id), cursor, full === true);
   },
   read_layers(host, { id, format, depth, styles, drawings, cursor, maxChars }) {
@@ -627,19 +624,29 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
   instantiate_component(host, { nodeId, parentId, index, expectedRev }) {
     return patch(host, [{ op: "instantiate_component", nodeId, parentId, index }], expectedRev, "Create instance");
   },
-  read_selection(host) {
+  list_components(host) {
     const doc = host.getDoc();
-    return {
-      ...freshnessMeta(doc, host.getPageId()),
-      live: host.live,
-      selection: host.getSelection().filter((id) => doc.nodes[id]).map((id) => {
-        const node = doc.nodes[id]!;
-        const frameId = rootOf(doc, id);
-        return { id, kind: id === frameId ? "frame" : "layer", name: node.name, tag: node.tag, ...(node.text ? { text: node.text } : {}), frameId, frameName: doc.nodes[frameId]!.name, rev: doc.frames[frameId]!.rev };
-      }),
-    };
+    return { ...freshnessMeta(doc, host.getPageId()), ...listComponents(doc) };
   },
-  async screenshot(host, { id, ids, scale = 1, maxWidth, region, pad, unless }) {
+  reset_instance_overrides(host, { nodeId, fields, expectedRev }) {
+    return patch(host, [{ op: "reset_overrides", nodeId, ...(fields ? { fields } : {}) }], expectedRev, "Reset instance");
+  },
+  arrange_layers(host, { nodeIds, mode, gap, expectedRev }) {
+    const doc = host.getDoc();
+    for (const id of nodeIds) rootOf(doc, id);
+    const ops = arrangeOps(doc, [...new Set(nodeIds as string[])], mode, gap);
+    if (ops.length > 0) return patch(host, ops, expectedRev, "Arrange layers");
+    checkRev(doc, framesTouchedBy(doc, [{ op: "update", nodeIds }]), expectedRev);
+    return { applied: 0, changed: [], summary: "Everything is already in place" };
+  },
+  read_asset(host, { id, format }) {
+    return readAsset(host.getDoc(), id, format);
+  },
+  read_selection(host, { full }) {
+    const doc = host.getDoc();
+    return readSelection(doc, { ...freshnessMeta(doc, host.getPageId()), live: host.live }, host.getSelection().filter((id) => doc.nodes[id]), full === true);
+  },
+  async screenshot(host, { id, ids, scale = 1, maxWidth, region, pad, background, unless }) {
     const doc = host.getDoc();
     if ((id === undefined) === (ids === undefined)) throw new ToolError("invalid_args", "Give either id or ids", { path: "screenshot.id" });
     const page = doc.pages.find((item) => item.id === id);
@@ -647,14 +654,14 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     if (wanted.length === 0) throw new ToolError("screenshot_failed", `The page ${id} has no artboard to show`);
     for (const item of wanted) rootOf(doc, item);
     if (region && wanted.length > 1) throw new ToolError("invalid_args", "region goes with one artboard or layer", { path: "screenshot.region" });
-    const request: PictureRequest = { ids: wanted, scale, ...(maxWidth !== undefined ? { maxWidth } : {}), ...(region ? { region: region as Box } : {}), ...(pad ? { pad } : {}) };
+    const request: PictureRequest = { ids: wanted, scale, ...(maxWidth !== undefined ? { maxWidth } : {}), ...(region ? { region: region as Box } : {}), ...(pad ? { pad } : {}), ...(background === "transparent" ? { transparent: true } : {}) };
     const keys = pictureKeys(doc, request);
     const known = new Set(typeof unless === "string" ? unless.split(".") : []);
     const isSheet = ids !== undefined || page !== undefined;
     const head = { ...(isSheet ? {} : { id }), key: keys.join(".") };
     const fresh = wanted.filter((_, i) => !known.has(keys[i]!));
     if (fresh.length === 0) return { ...head, unchanged: true };
-    const isWhole = !isSheet && maxWidth === undefined && !region && !pad && Number.isInteger(scale);
+    const isWhole = !isSheet && maxWidth === undefined && !region && !pad && !request.transparent && Number.isInteger(scale);
     try {
       if (isWhole) return { ...head, scale, mimeType: "image/png", ...(await host.screenshot(wanted[0]!, scale as 1 | 2)) };
       const { dataUrl, width, height, scale: drawn } = await host.picture({ ...request, ids: fresh });
@@ -1067,7 +1074,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       changed: liveChanged,
       frames: liveFrames,
       rev: Object.fromEntries(liveFrames.map((id) => [id, current.frames[id]!.rev])),
-      pages: describePages(current, host.getPageId()),
+      ...listPages(current, host.getPageId()),
     };
   },
   async comments(host, { action = "list", commentId, id, body, author = "Agent", pageId, includeResolved = false }) {

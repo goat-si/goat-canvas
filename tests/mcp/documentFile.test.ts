@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { decodeDoc, encodeDoc, openFileHost } from "../../mcp-server/fileHost.ts";
 import { exportCanvasFile, parseCanvasFile } from "../../src/core/codegen.ts";
+import { addComment } from "../../src/core/comments.ts";
 import { createDemoDoc } from "../../src/core/seed.ts";
 import { createEngine } from "../../src/mcp/engine.ts";
 
@@ -48,5 +49,55 @@ describe("document files of the server", () => {
       await expect(openFileHost(path, false)).rejects.toThrow();
       expect(await readFile(path, "utf8")).toBe(text);
     }
+  });
+
+  it("are left alone if a page, a token or an answer in a comment cannot be read, in either form", async () => {
+    const doc = { ...createDemoDoc(), tokens: { "color-ink": "#111111" } };
+    const { doc: told } = addComment(doc, { pageId: "page-1" }, "Someone", "Look", 1);
+    const change = (file: any, what: string) => {
+      const index = typeof file.index === "string" ? JSON.parse(file.index) : file.index;
+      const comment = typeof file.comments[0] === "string" ? JSON.parse(file.comments[0]) : file.comments[0];
+      if (what === "page") index.pages.push({ id: 5, name: "Lost" });
+      if (what === "token") (file.tokens ?? index.tokens)["color-odd"] = { not: "a color" };
+      if (what === "answer") comment.comment.messages.push({ id: "m2", text: "no body" });
+      if (what === "away") comment.comment.pageId = "gone";
+      const isText = typeof file.index === "string";
+      return JSON.stringify({ ...file, index: isText ? JSON.stringify(index) : index, comments: [isText ? JSON.stringify(comment) : comment] });
+    };
+    for (const write of [exportCanvasFile, encodeDoc]) {
+      const whole = write(told);
+      for (const what of ["page", "token", "answer"]) {
+        const text = change(JSON.parse(whole), what);
+        await writeFile(path, text);
+        await expect(openFileHost(path, false), `${write.name} ${what}`).rejects.toThrow(/damaged: a/);
+        expect(await readFile(path, "utf8")).toBe(text);
+      }
+      // The app leaves out a comment whose page is gone, and opens the rest.
+      for (const what of ["nothing", "away"]) {
+        await writeFile(path, change(JSON.parse(whole), what));
+        expect(Object.keys((await openFileHost(path, false)).getDoc().frames)).toHaveLength(3);
+      }
+    }
+  });
+
+  it("are never written in a way that could not be opened again", async () => {
+    await writeFile(path, exportCanvasFile(createDemoDoc()));
+    const engine = createEngine(await openFileHost(path, false));
+    const deep = (levels: number) => `${"<div>".repeat(levels)}<p>x</p>${"</div>".repeat(levels)}`;
+    let parentId = "demo-hero";
+    const before: string[] = [];
+    const grow = async () => {
+      for (let i = 0; i < 40; i += 1) {
+        before[0] = await readFile(path, "utf8");
+        const { created } = (await engine.call("patch_layers", { ops: [{ op: "insert", parentId, node: { html: deep(20) } }] })) as { created: string[] };
+        const { nodes } = decodeDoc(await readFile(path, "utf8"));
+        for (parentId = created[0]!; nodes[parentId]!.tag === "div" && nodes[nodes[parentId]!.children[0]!]!.tag === "div"; ) parentId = nodes[parentId]!.children[0]!;
+      }
+    };
+    await expect(grow()).rejects.toThrow(/was not saved.*nested more than 500 levels/);
+    expect(await readFile(path, "utf8")).toBe(before[0]);
+    expect(await readdir(folder)).toEqual(["design.goatcanvas.json"]);
+    await edit("Pick it");
+    expect(Object.values(decodeDoc(await readFile(path, "utf8")).nodes).some((node) => node.text === "Pick it")).toBe(true);
   });
 });

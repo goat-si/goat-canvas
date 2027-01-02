@@ -3,7 +3,7 @@ import { type Box, cropOf, LABEL, type Picture, type PictureRequest, planPicture
 import { rootIdOf } from "../core/tree.ts";
 import type { CanvasDoc } from "../core/types.ts";
 import { FrameRenderer } from "./frameRenderer.ts";
-import { buildForeignObjectSvg, prepareForPicture } from "./snapshot.ts";
+import { applyTransparentIsolation, buildForeignObjectSvg, prepareForPicture } from "./snapshot.ts";
 
 interface Cut {
   readonly html: string;
@@ -29,6 +29,7 @@ function cutOut(doc: CanvasDoc, id: string, request: PictureRequest): Cut {
     const box = target && target.width > 0 && target.height > 0 ? cropOf(frame, target, request) : null;
     if (!box) throw new Error("A hidden or empty layer has no picture");
     prepareForPicture(doc, frameId, root);
+    if (request.transparent) applyTransparentIsolation(doc, root, frameId, id);
     return { html: new XMLSerializer().serializeToString(root), box, board: frame, label: doc.nodes[id]!.name };
   } finally {
     renderer.host.remove();
@@ -52,9 +53,11 @@ export async function drawPicture(doc: CanvasDoc, request: PictureRequest): Prom
   const context = canvas.getContext("2d");
   if (!context) throw new Error("This browser cannot draw the picture");
   const isSheet = cuts.length > 1;
-  if (isSheet) {
+  if (isSheet && !request.transparent) {
     context.fillStyle = SHEET_BACKGROUND;
     context.fillRect(0, 0, plan.width, plan.height);
+  }
+  if (isSheet) {
     context.font = `12px ${SANS}`;
     context.textBaseline = "middle";
   }
@@ -65,7 +68,7 @@ export async function drawPicture(doc: CanvasDoc, request: PictureRequest): Prom
     const area = { x: Math.min(0, box.x), y: Math.min(0, box.y), right: Math.max(board.width, box.x + box.width), bottom: Math.max(board.height, box.y + box.height) };
     const [width, height] = [(area.right - area.x) * plan.scale, (area.bottom - area.y) * plan.scale];
     const image = await load(buildForeignObjectSvg({
-      frameWidth: board.width, frameHeight: board.height, cropX: area.x, cropY: area.y, cropWidth: area.right - area.x, cropHeight: area.bottom - area.y, scale: plan.scale, bodyHtml: html, outWidth: width, outHeight: height,
+      frameWidth: board.width, frameHeight: board.height, cropX: area.x, cropY: area.y, cropWidth: area.right - area.x, cropHeight: area.bottom - area.y, scale: plan.scale, bodyHtml: html, outWidth: width, outHeight: height, ...(request.transparent ? { background: "transparent" } : {}),
     }));
     context.save();
     context.beginPath();
