@@ -1,33 +1,21 @@
 import { IconButton } from "../components/controls.tsx";
 import { useT } from "../app/locale.ts";
-import { frameOf } from "../core/tree.ts";
 import { saveStatusOf } from "../state/editor.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
-import { innermost } from "./changedLayers.ts";
-
+import { useOutsideChange } from "./outsideChange.ts";
 
 /** Where the designs are kept, what others changed last, and every version that is still set aside. */
 export function SyncStatus() {
-  const { editor, view } = useApp();
+  const { editor } = useApp();
   const t = useT();
   const storage = useEditor((state) => state.storage);
   const status = useEditor(saveStatusOf);
-  const outside = useEditor((state) => state.outside);
   const conflicts = useEditor((state) => state.conflicts);
-  const doc = useEditor((state) => state.doc);
-  const changed = outside ? innermost(doc, outside.ids) : [];
+  const change = useOutsideChange();
   const lost = storage?.kind === "memory";
   const bad = lost || status.state === "error";
   const place = storage?.kind === "goat" ? "GOAT Sync" : lost ? t("No storage") : t("This browser");
   const state = lost ? t("Closing this window loses the work") : { saved: storage?.kind === "goat" ? t("Live, all changes stored") : t("All changes stored"), saving: t("Storing changes"), unsaved: t("Waiting to store"), error: status.detail ?? t("Changes are not stored") }[status.state];
-  const show = () => {
-    // Changes on several pages are shown one page at a time, the first one now.
-    const pageId = frameOf(doc, changed[0]!)?.pageId;
-    if (pageId) editor.openPage(pageId);
-    editor.select(changed.filter((id) => frameOf(doc, id)?.pageId === pageId).slice(0, 50));
-    requestAnimationFrame(() => view.fitSelection());
-    editor.set({ outside: null });
-  };
   return (
     <footer className="sync" data-testid="sync-status">
       {conflicts.length > 0 && (
@@ -44,11 +32,11 @@ export function SyncStatus() {
           </ul>
         </div>
       )}
-      {outside && changed.length > 0 && (
+      {change && (
         <p className="sync-change" role="status">
-          <span>{t("{who} changed {layers}", { who: t(outside.source === "agent" ? "An agent" : "Another window"), layers: t(changed.length === 1 ? "{count} layer" : "{count} layers", { count: changed.length }) })}</span>
-          <button type="button" className="text-button" onClick={show}>{t("Show")}</button>
-          <IconButton icon="close" label="Dismiss change notice" className="is-small" onClick={() => editor.set({ outside: null })} />
+          <span>{change.summary}</span>
+          <button type="button" className="text-button" onClick={change.show}>{t("Show")}</button>
+          <IconButton icon="close" label="Dismiss change notice" className="is-small" onClick={change.dismiss} />
         </p>
       )}
       <p className={`sync-place${bad ? " is-bad" : ""}${status.state === "saved" && !bad ? " is-live" : ""}`}><strong>{place}</strong><span className={status.state === "saved" && !bad ? "sr-only" : undefined}>{state}</span></p>

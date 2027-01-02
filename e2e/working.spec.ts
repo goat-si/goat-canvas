@@ -25,3 +25,35 @@ test("shows where an agent is at work, follows the artboard, and keeps it out of
   expect(refused).toBe("layer_locked");
   await expect(layer(page, button.id)).toHaveText("Choose this");
 });
+
+test("tells what an agent changed in one place: the layers panel, or the canvas without it", async ({ page }) => {
+  await open(page);
+  const [canvas, panel] = [page.getByTestId("agent-toast"), page.locator(".sync-change")];
+  const edit = (text: string) => tool(page, "patch_layers", { ops: [{ op: "update_text", nodeId: button.id, text }] });
+  const button = await find(page, "Choose Team", "button");
+  await edit("One");
+  await expect(panel).toContainText("An agent changed 1 layer");
+  await expect(canvas).toHaveCount(0);
+  await panel.getByRole("button", { name: "Show", exact: true }).click();
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator(`[data-row="${button.id}"]`)).toHaveAttribute("aria-selected", "true");
+
+  await page.getByRole("button", { name: "Hide layers" }).click();
+  await edit("Two");
+  await expect(canvas).toContainText("An agent changed 1 layer");
+  await expect(panel).toHaveCount(0);
+  await canvas.getByRole("button", { name: "Dismiss change notice" }).click();
+  await expect(canvas).toHaveCount(0);
+
+  // In a narrow window the panel is a sheet. Pulled down to its edge it tells nothing.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Show layers" }).click();
+  await edit("Three");
+  await expect(panel).toBeVisible();
+  await expect(canvas).toHaveCount(0);
+  await page.getByTestId("viewport").click({ position: { x: 20, y: 120 } });
+  await expect(page.locator(".workspace")).toHaveAttribute("data-sheet-stage", "peek");
+  await edit("Four");
+  await expect(canvas).toBeVisible();
+  await expect(panel).toBeHidden();
+});
