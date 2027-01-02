@@ -82,7 +82,8 @@ it.each(CASES)("three people and a watcher, late and lost answers (seed $seed, l
     const ids = Object.keys(client.doc.nodes);
     const pick = () => ids[random(ids.length)]!;
     const id = `n${seed}-${i}`;
-    const src = image((random(3) + 1) * 8000);
+    // The large ones are stored next to the artboard, in pieces.
+    const src = image([8000, 16_000, 24_000, 40_000, 64_000][random(5)]!);
     const ops: LayerPatchOp[] = [
       { op: "insert", parentId: pick(), node: { id, tag: "div", name: id } }, { op: "move", nodeId: pick(), parentId: pick(), index: random(3) }, { op: "move", nodeId: pick(), parentId: pick() },
       { op: "rename", nodeId: pick(), name: `Name ${i}` }, { op: "insert", parentId: "page-1", node: { id, tag: "div", name: id } }, { op: "delete", nodeId: pick() },

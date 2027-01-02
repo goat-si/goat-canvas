@@ -1,4 +1,4 @@
-import { isImeKey } from "./interaction/ime.ts";
+import { isImeKey, shortcutKey } from "./interaction/ime.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLocale, useT } from "./app/locale.ts";
 import { ARTBOARDS } from "./components/blocks.ts";
@@ -8,7 +8,7 @@ import { CommandPalette } from "./components/CommandPalette.tsx";
 import { CommentLayer } from "./components/CommentLayer.tsx";
 import { ImportDialog } from "./components/ImportDialog.tsx";
 import { addArtboard } from "./components/insert.ts";
-import { ConflictBar, Dialog, Toasts } from "./components/Notices.tsx";
+import { AgentNotice, ConflictBar, Dialog, Toasts } from "./components/Notices.tsx";
 import { PresentPreview } from "./components/Preview.tsx";
 import { SelectionBar } from "./components/SelectionBar.tsx";
 import { Shortcuts } from "./components/Shortcuts.tsx";
@@ -27,6 +27,22 @@ import "./styles/locale.css";
 export function App({ editor, onRetry }: { editor: Editor; onRetry: () => void }) {
   const locale = useLocale();
   useLayoutEffect(() => { document.documentElement.lang = locale; }, [locale]);
+  useEffect(() => {
+    const root = document.documentElement;
+    const onPointer = () => { root.dataset.inputModality = "pointer"; };
+    const onKey = (event: KeyboardEvent) => {
+      if (isImeKey(event) || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "Tab" || event.key.startsWith("Arrow") || event.key === "Enter" || event.key === " ") {
+        root.dataset.inputModality = "keyboard";
+      }
+    };
+    addEventListener("pointerdown", onPointer, true);
+    addEventListener("keydown", onKey, true);
+    return () => {
+      removeEventListener("pointerdown", onPointer, true);
+      removeEventListener("keydown", onKey, true);
+    };
+  }, []);
   const phase = useSyncExternalStore(editor.subscribe, () => editor.state.phase);
   if (phase.name === "ready") return <Workspace editor={editor} />;
   return <Opening phase={phase} onRetry={onRetry} />;
@@ -50,7 +66,7 @@ function Opening({ phase, onRetry }: { phase: Phase; onRetry: () => void }) {
 /** Lets a field store what was typed. React tells a field that goes away nothing. */
 function finishTyping(): boolean {
   const active = document.activeElement;
-  if (!(active instanceof HTMLElement) || !active.closest(".panel")) return false;
+  if (!(active instanceof HTMLElement) || !active.closest(".panel, .top-bar, .menu")) return false;
   active.blur();
   return true;
 }
@@ -61,7 +77,7 @@ function listenToAppKeys(view: CanvasView): () => void {
   const onKey = (event: KeyboardEvent) => {
     const { modal } = editor.state;
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || isImeKey(event) || editor.state.dialog) return;
-    if (event.key.toLowerCase() === "k") {
+    if (shortcutKey(event) === "k") {
       if (modal && modal !== "palette") return;
       view.text.finish();
       editor.set({ modal: modal === "palette" ? null : "palette" });
@@ -79,25 +95,36 @@ function listenToAppKeys(view: CanvasView): () => void {
 }
 
 /** Follows the width of the window or the dock. */
-function watchWidth(editor: Editor): () => void {
+function watchWidth(editor: Editor, workspace: HTMLElement | null): () => void {
   const narrow = matchMedia(`(max-width: ${NARROW - 1}px)`);
-  const onChange = () => {
+  const sheet = matchMedia(`(max-width: ${SHEET}px)`);
+  const onNarrow = () => {
     finishTyping();
     editor.fitPanels(narrow.matches);
   };
-  narrow.addEventListener("change", onChange);
-  return () => narrow.removeEventListener("change", onChange);
+  const onSheet = () => {
+    workspace?.style.removeProperty("--sheet");
+    if (workspace) delete workspace.dataset.sheetDragging;
+  };
+  narrow.addEventListener("change", onNarrow);
+  sheet.addEventListener("change", onSheet);
+  return () => {
+    narrow.removeEventListener("change", onNarrow);
+    sheet.removeEventListener("change", onSheet);
+  };
 }
 
 function Workspace({ editor }: { editor: Editor }) {
   const t = useT();
+  const sheetStage = useSyncExternalStore(editor.subscribe, () => editor.state.sheetStage);
+  const workspace = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<CanvasView | null>(null);
   useEffect(() => {
     const next = new CanvasView(editor, viewport.current!, world.current!, overlay.current!);
-    const stops = [listenToAppKeys(next), listenToKeyboard(next), watchWidth(editor)];
+    const stops = [listenToAppKeys(next), listenToKeyboard(next), watchWidth(editor, workspace.current)];
     setView(next);
     return () => {
       for (const stop of stops) stop();
@@ -107,7 +134,7 @@ function Workspace({ editor }: { editor: Editor }) {
   }, [editor]);
   const app = useMemo(() => (view ? { editor, view } : null), [editor, view]);
   return (
-    <div className="workspace">
+    <div ref={workspace} className="workspace" data-sheet-stage={sheetStage}>
       {app && <AppProvider value={app}><TopBar /><Panels /></AppProvider>}
       <main className="stage" data-canvas="">
         <div ref={viewport} className="viewport" tabIndex={0} role="application" aria-label={t("Canvas. Use the layer list to reach every layer by keyboard")} data-testid="viewport">
@@ -118,7 +145,10 @@ function Workspace({ editor }: { editor: Editor }) {
           <AppProvider value={app}>
             <CanvasState />
             <Minimap />
-            <ConflictBar />
+            <div className="stage-notices">
+              <ConflictBar />
+              <AgentNotice />
+            </div>
             <CommentLayer />
             <SelectionBar />
             <CanvasTools />

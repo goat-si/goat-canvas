@@ -1,6 +1,7 @@
 import { CONFLICT_PREFIX } from "../core/records.ts";
 import { lookOf, parseConflictKey } from "./conflicts.ts";
-import { type CanvasStorage, errorCode } from "./types.ts";
+import type { Reader } from "./frameAssets.ts";
+import { errorCode } from "./types.ts";
 
 /** Marks the copy of the other side's version, which belongs to the same artboard as ours. */
 export const THEIRS = "#theirs";
@@ -36,13 +37,13 @@ function stampOf(look: string): number {
  * A copy too many is better than one too few.
  */
 export class ConflictCopies {
-  private readonly storage: CanvasStorage;
+  private readonly storage: Reader;
   private readonly send: (key: string, value: string | null, expectedRev: number | undefined) => Promise<number>;
   private readonly open = new Map<string, Copy>();
   /** Keys of writes from here that got no clear answer. */
   private readonly unclear = new Set<string>();
 
-  constructor(storage: CanvasStorage, send: ConflictCopies["send"]) {
+  constructor(storage: Reader, send: ConflictCopies["send"]) {
     this.storage = storage;
     this.send = send;
   }

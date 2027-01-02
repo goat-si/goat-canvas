@@ -15,6 +15,7 @@ export interface HistoryEntry {
   readonly frames: ReadonlyMap<string, Pair<ArtboardFrame>>;
   readonly pages: readonly [readonly CanvasPage[], readonly CanvasPage[]] | null;
   readonly tokens: Pair<TokenMap> | null;
+  readonly name?: readonly [string, string] | null;
 }
 
 function pairs<T>(before: Readonly<Record<string, T>>, after: Readonly<Record<string, T>>, same: (a: T, b: T) => boolean): Map<string, Pair<T>> {
@@ -42,7 +43,8 @@ export function diffDocs(before: CanvasDoc, after: CanvasDoc, label: string): Hi
   }
   const pages = before.pages === after.pages ? null : ([before.pages, after.pages] as const);
   const tokens = before.tokens === after.tokens ? null : ([before.tokens, after.tokens] as const);
-  return nodes.size + frames.size > 0 || pages || tokens ? { label, nodes, frames, pages, tokens } : null;
+  const name = before.name === after.name ? null : ([before.name, after.name] as const);
+  return nodes.size + frames.size > 0 || pages || tokens || name ? { label, nodes, frames, pages, tokens, ...(name ? { name } : {}) } : null;
 }
 
 /** Per key: goes back to `to` where the current value is still `from`, and keeps what someone else wrote since. */
@@ -101,7 +103,9 @@ export function repairTree(doc: CanvasDoc): CanvasDoc {
   const reachable = new Set(Object.keys(frames).flatMap((id) => subtreeIds(nodes, id)));
   for (const id in nodes) if (!reachable.has(id)) delete nodes[id];
   const first = doc.pages[0]?.id;
-  for (const id in frames) if (first && !doc.pages.some((page) => page.id === frames[id]!.pageId)) frames[id] = { ...frames[id]!, pageId: first };
+  // Its page is gone. It stays where the list has it, also when the pages get another order.
+  const listed = (id: string) => doc.pages.find((page) => page.frameIds.includes(id))?.id ?? first!;
+  for (const id in frames) if (first && !doc.pages.some((page) => page.id === frames[id]!.pageId)) frames[id] = { ...frames[id]!, pageId: listed(id) };
   const pages = doc.pages.map((page) => {
     // What the page does not name comes last, from left to right, so that everyone sees the same order.
     const mine = Object.values(frames).filter((frame) => frame.pageId === page.id).sort((a, b) => a.x - b.x || (a.id < b.id ? -1 : 1)).map((frame) => frame.id);
@@ -198,7 +202,12 @@ export function replay(doc: CanvasDoc, entry: HistoryEntry, direction: "back" | 
       }
     }
   }
-  const repaired = repairTree({ ...doc, nodes, frames, pages, tokens });
+  let name = doc.name;
+  if (entry.name) {
+    const [to, from] = direction === "back" ? entry.name : ([entry.name[1], entry.name[0]] as const);
+    name = doc.name === from ? to : doc.name;
+  }
+  const repaired = repairTree({ ...doc, name, nodes, frames, pages, tokens });
   // The box that a layer goes back to can hold text by now. Everyone else shows that as a layer next to it.
   splitTexts(repaired.nodes as Record<string, LayerNode>);
   const removed = new Set([...entry.nodes].filter(([, pair]) => order(pair)[0] === undefined).map(([id]) => id));
@@ -303,7 +312,7 @@ export function rebaseHistory(history: History, replaced: Replaced, doc: CanvasD
   }
   if (others.size > 0) past.push({ label: "Edit made elsewhere", nodes: others, frames: new Map(), pages: null, tokens: null });
   // Where the others have set the same value, nothing is left to undo.
-  const counts = (entry: HistoryEntry) => !rewritten.has(entry) || entry.frames.size > 0 || entry.pages !== null || entry.tokens !== null || [...entry.nodes.values()].some(([a, b]) => !a || !b || !sameNode(a, b));
+  const counts = (entry: HistoryEntry) => !rewritten.has(entry) || entry.frames.size > 0 || entry.pages !== null || entry.tokens !== null || Boolean(entry.name) || [...entry.nodes.values()].some(([a, b]) => !a || !b || !sameNode(a, b));
   return { past: past.filter(counts).slice(-LIMIT), future: history.future };
 }
 

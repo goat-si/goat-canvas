@@ -173,8 +173,8 @@ describe("a conflict copy", () => {
     for (let round = 0; round < 8; round += 1) {
       const cells = new MemoryCells();
       const [one, two, three] = [await openPage(cells, "one", limit), await openPage(cells, "two", limit), await openPage(cells, "three", limit)];
-      const src = `data:image/png;base64,${"A".repeat(40_000)}`;
-      one.editor.edit([{ op: "insert", parentId: "hero", node: { id: "big", tag: "img", attrs: { src } } }, { op: "update_text", nodeId: "title", text: "Mine" }], "Mine");
+      const src = `data:image/png;base64,${"A".repeat(20_000)}`;
+      one.editor.edit([...["big", "big2"].map((id) => ({ op: "insert", parentId: "hero", node: { id, tag: "img", attrs: { src } } }) as const), { op: "update_text", nodeId: "title", text: "Mine" }], "Mine");
       two.editor.edit([{ op: "update_text", nodeId: "title", text: "Theirs" }], "Theirs");
       await finish(two.sync.flush());
       await vi.advanceTimersByTimeAsync(3000);
@@ -247,8 +247,8 @@ describe("a conflict copy", () => {
     } });
     const cells = new MemoryCells();
     const [mine, theirs] = [await openPage(cells, "mine", limit), await openPage(cells, "theirs", limit)];
-    const src = `data:image/png;base64,${"A".repeat(40_000)}`;
-    mine.editor.edit([{ op: "insert", parentId: "hero", node: { id: "big", tag: "img", attrs: { src } } }, text("Mine")], "Mine");
+    const src = `data:image/png;base64,${"A".repeat(20_000)}`;
+    mine.editor.edit([...["big", "big2"].map((id) => ({ op: "insert", parentId: "hero", node: { id, tag: "img", attrs: { src } } }) as const), text("Mine")], "Mine");
     theirs.editor.edit([rename("Theirs")], "Theirs");
     await finish(theirs.sync.flush());
     await vi.advanceTimersByTimeAsync(3000);

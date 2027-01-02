@@ -27,7 +27,7 @@
 .token-add .button { min-height: 28px; padding-inline: 12px; }
 .token-contrast { flex-wrap: wrap; gap: 4px 10px; }
 .token-contrast strong { color: var(--ink); }
-@media (pointer: coarse), (max-width: 420px) {
+@media (pointer: coarse) {
   .token-add :is(input, select), .token-row input { font-size: 16px; height: 44px; }
   .token-bindings .button { min-height: 44px; min-width: 44px; padding-inline: 9px; }
 }

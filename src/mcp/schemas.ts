@@ -1,46 +1,98 @@
-/** The JSON Schema subset these tools need. `checkArgs` in engine.ts enforces it. */
+import { MAX_IMPORT_HTML_BYTES } from "../core/importHtml.ts";
+import { TOKEN_KINDS } from "../core/tokenStudio.ts";
+import { GUIDE_TOPICS } from "./guides.ts";
+
+export type SchemaPrimitive = "object" | "string" | "number" | "integer" | "boolean" | "array" | "null";
+
+/** The JSON Schema subset these tools need. `check` in engine.ts enforces every field. */
 export interface Schema {
-  readonly type?: "object" | "string" | "number" | "integer" | "boolean" | "array" | readonly ["string", "null"];
+  readonly type?: SchemaPrimitive | readonly SchemaPrimitive[];
   readonly description?: string;
   readonly properties?: Readonly<Record<string, Schema>>;
   readonly required?: readonly string[];
   readonly items?: Schema;
   readonly minItems?: number;
+  readonly maxItems?: number;
   readonly minLength?: number;
+  readonly maxLength?: number;
   readonly enum?: readonly (string | number)[];
   readonly minimum?: number;
   readonly maximum?: number;
-  readonly additionalProperties?: boolean;
+  /** `false` rejects unknown keys; a `Schema` validates every map entry value as a typed record map. */
+  readonly additionalProperties?: boolean | Schema;
   readonly default?: string | number | boolean;
 }
+
+/** Standard MCP 2025-11-25 / SDK 1.32 tool annotations. */
+export interface ToolAnnotations {
+  readonly readOnlyHint: boolean;
+  readonly destructiveHint: boolean;
+  readonly idempotentHint: boolean;
+  readonly openWorldHint: boolean;
+}
+
 export interface ToolDefinition {
   readonly name: string;
   readonly description: string;
   readonly readOnly: boolean;
+  readonly annotations: ToolAnnotations;
   readonly inputSchema: Schema;
 }
 
 export const NAMESPACE = "app.goat_canvas";
 const text = (description: string): Schema => ({ type: "string", description });
-const object = (properties: Record<string, Schema>, required: readonly string[] = []): Schema => ({ type: "object", properties, ...(required.length > 0 ? { required } : {}), additionalProperties: false });
+const object = (properties: Record<string, Schema>, required: readonly string[] = []): Schema => ({
+  type: "object",
+  properties,
+  ...(required.length > 0 ? { required } : {}),
+  additionalProperties: false,
+});
+const recordMap = (valueSchema: Schema, description: string): Schema => ({
+  type: "object",
+  description,
+  additionalProperties: valueSchema,
+});
 const target = text("Artboard or layer ID");
 
 const expectedRev: Schema = {
   description: "The rev you read, or {artboardId: rev} for every existing source, destination and affected instance artboard. A stale rev applies nothing and answers conflict",
 };
+const expectedTokenHash: Schema = text("Optional contentHash.tokens from list_tokens or list_frames for optimistic concurrency control");
 const index: Schema = { type: "integer", description: "Place among the parent's children, counted without the moved layer" };
+const batchIds: Schema = {
+  type: "array",
+  minItems: 1,
+  maxItems: 100,
+  items: { type: "string", minLength: 1, maxLength: 128, description: "Artboard or layer ID" },
+  description: "1 to 100 artboard or layer IDs to inspect",
+};
+
+const READ_ONLY: ToolAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const MUTATE: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+const DESTRUCTIVE_MUTATE: ToolAnnotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 
 export const TOOLS: readonly ToolDefinition[] = [
   {
-    name: "list_frames",
-    description: "List artboard frames on the current or specified page.",
+    name: "read_guide",
+    description: "Read curated GOAT Canvas authoring guides on demand by topic (start with \"canvas-instructions\").",
     readOnly: true,
+    annotations: READ_ONLY,
+    inputSchema: object({
+      topic: { type: "string", enum: GUIDE_TOPICS, description: "Guide topic name" },
+    }, ["topic"]),
+  },
+  {
+    name: "list_frames",
+    description: "List artboard frames on the current or specified page with document freshness metadata.",
+    readOnly: true,
+    annotations: READ_ONLY,
     inputSchema: object({ pageId: text("Page ID. Default: the open page. Use \"all\" for every page") }),
   },
   {
     name: "read_layers",
     description: "Read the layer tree or sanitized HTML of a frame or layer.",
     readOnly: true,
+    annotations: READ_ONLY,
     inputSchema: object({
       id: target,
       format: { type: "string", enum: ["tree", "html"], default: "tree" },
@@ -49,27 +101,32 @@ export const TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "find_layers",
-    description: "Search layers by text, tag, or name across frames.",
+    description: "Search layers by text, tag, or resolved CSS styles across frames with per-frame counts.",
     readOnly: true,
+    annotations: READ_ONLY,
     inputSchema: object({
-      query: text("Words to find in the name or text, upper and lower case alike"),
-      tag: text("Only this tag, such as button"),
+      query: { type: "string", maxLength: 500, description: "Words to find in the name or text, upper and lower case alike" },
+      tag: { type: "string", maxLength: 64, description: "Only this tag, such as button" },
+      styleFilters: recordMap({ type: ["string", "number"] }, "Resolved CSS property-value pairs to match (e.g. {\"background-color\": \"#ffffff\"})"),
       frameId: text("Only inside this artboard"),
       limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
     }),
   },
   {
     name: "patch_layers",
-    description: "Apply layer patch operations as one undo step. Each artboard is saved on its own, as a whole or not at all, and the answer names the outcome of each.",
+    description: "Call read_guide(\"canvas-instructions\") first for schema/layout rules. Apply layer patches as one undo step, with expectedRev. Each artboard is saved on its own, as a whole or not at all, and the answer names the outcome of each.",
     readOnly: false,
+    annotations: DESTRUCTIVE_MUTATE,
     inputSchema: object({
       ops: {
         type: "array",
         minItems: 1,
+        maxItems: 500,
         description: "Applied in order as one undo step. If one is invalid, none is applied",
         items: {
           type: "object",
           required: ["op"],
+          additionalProperties: false,
           properties: {
             op: { type: "string", enum: ["insert", "update_style", "update_text", "update_attrs", "rename", "toggle", "move", "duplicate", "delete", "create_component", "instantiate_component", "detach_instance", "set_link"] },
             nodeId: text("Layer or artboard ID. Every op except insert needs it"),
@@ -77,9 +134,11 @@ export const TOOLS: readonly ToolDefinition[] = [
             index,
             linkToArtboardId: { type: ["string", "null"], description: "set_link: destination artboard ID, or null to remove the link" },
             transition: { type: "string", enum: ["instant", "fade", "slide"], description: "set_link: navigation effect (default instant)" },
-            node: { type: "object", description: "insert: {html} with inline styles, or {id?, tag, name?, text?, styles?, attrs?, children?}. An id that you choose gets a random ending in the open app. Go on with the IDs from the answer (ids, createdIds)" },
-            styles: { type: "object", description: "update_style: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size" },
-            attrs: { type: "object", description: "update_attrs: attributes. null removes one" },
+            node: { type: "object", description: "insert: {html} with inline styles (or HTML+Tailwind when parseTailwind is true), or {id?, tag, name?, text?, styles?, attrs?, children?}. An id that you choose gets a random ending in the open app. Go on with the IDs from the answer (ids, createdIds)" },
+            parseTailwind: { type: "boolean", description: "insert: parse Tailwind utility classes and CSS vars in plain HTML (JSX expressions are refused)" },
+            viewportWidth: { type: "number", minimum: 1, maximum: 20000, description: "insert with parseTailwind: viewport width in px for responsive breakpoint classes" },
+            styles: recordMap({ type: ["string", "number", "null"] }, "update_style: CSS properties in kebab-case. null removes one. On an artboard left, top, width and height set its place and size"),
+            attrs: recordMap({ type: ["string", "number", "boolean", "null"] }, "update_attrs: attributes. null removes one"),
             text: text("update_text"),
             name: text("rename"),
             hidden: { type: "boolean", description: "toggle" },
@@ -88,31 +147,39 @@ export const TOOLS: readonly ToolDefinition[] = [
         },
       },
       expectedRev,
-      label: text("Name of the undo step"),
+      label: { type: "string", maxLength: 120, description: "Name of the undo step" },
     }, ["ops"]),
   },
   {
     name: "read_selection",
     description: "Read the currently selected frame/layer IDs (also attached as composer chips).",
     readOnly: true,
+    annotations: READ_ONLY,
     inputSchema: object({}),
   },
   {
     name: "screenshot",
     description: "Render a PNG data URL snapshot of a frame or layer at 1x, 2x, or 3x scale.",
     readOnly: true,
+    annotations: READ_ONLY,
     inputSchema: object({ id: target, scale: { type: "integer", enum: [1, 2, 3], default: 1 } }, ["id"]),
   },
   {
     name: "read_code",
-    description: "Export clean React+Tailwind or inline-CSS HTML for a frame or layer.",
+    description: "Export React+Tailwind, React inline-style, HTML fragment, standalone HTML, or Tailwind @theme CSS.",
     readOnly: true,
-    inputSchema: object({ id: target, format: { type: "string", enum: ["react", "html"], default: "react" } }, ["id"]),
+    annotations: READ_ONLY,
+    inputSchema: object({
+      id: text("Artboard or layer ID (optional when format is \"theme-css\")"),
+      format: { type: "string", enum: ["react", "react-inline", "html", "html-standalone", "theme-css"], default: "react" },
+      includeNodeIds: { type: "boolean", default: false, description: "When true, include data-node-id attributes; when false (default), strip internal IDs" },
+    }),
   },
   {
     name: "comments",
     description: "List, add, reply to, or resolve canvas comment pins.",
     readOnly: false,
+    annotations: MUTATE,
     inputSchema: object({
       action: { type: "string", enum: ["list", "add", "reply", "resolve", "reopen"], default: "list" },
       commentId: text("reply, resolve, reopen"),
@@ -125,18 +192,133 @@ export const TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "create_component",
-    description: "Make a layer or artboard a reusable component. Its ID becomes the master ID.",
+    description: "Promote a layer or artboard to a master component. See read_guide(\"components-and-overrides\") for rules.",
     readOnly: false,
+    annotations: MUTATE,
     inputSchema: object({ nodeId: target, expectedRev }, ["nodeId"]),
   },
   {
     name: "instantiate_component",
-    description: "Insert a linked instance of a master. Edit its layers to override text, fill or visibility. Returns the new ID in createdIds.",
+    description: "Insert a linked component instance; edit layers to override. See read_guide(\"components-and-overrides\").",
     readOnly: false,
+    annotations: MUTATE,
     inputSchema: object({
       nodeId: text("Master component ID"),
       parentId: text("Destination container ID, or a page ID for a new artboard instance"),
-      index, expectedRev,
+      index,
+      expectedRev,
     }, ["nodeId", "parentId"]),
+  },
+  {
+    name: "list_tokens",
+    description: "List document design tokens (Color, Spacing, Radius, Font) as JSON, :root CSS, or Tailwind @theme CSS.",
+    readOnly: true,
+    annotations: READ_ONLY,
+    inputSchema: object({
+      prefix: { type: "string", maxLength: 64, description: "Optional token name prefix filter (e.g. \"color-\")" },
+      format: { type: "string", enum: ["json", "css", "tailwind"], default: "json" },
+      includeUsage: { type: "boolean", default: false, description: "Include usage counts and referencing layer/token IDs" },
+    }),
+  },
+  {
+    name: "patch_tokens",
+    description: "Upsert, rename, or delete design tokens (Color/Spacing/Radius/Font). See read_guide(\"tokens-and-themes\"). One undo step. The token list and each artboard that changes are saved on their own, and the answer names the outcome of each.",
+    readOnly: false,
+    annotations: DESTRUCTIVE_MUTATE,
+    inputSchema: object({
+      ops: {
+        type: "array",
+        minItems: 1,
+        maxItems: 500,
+        description: "Applied in order as one undo step. If one is invalid, none is applied",
+        items: {
+          type: "object",
+          required: ["op"],
+          additionalProperties: false,
+          properties: {
+            op: { type: "string", enum: ["upsert", "rename", "delete"] },
+            name: { type: "string", minLength: 1, maxLength: 68, description: "upsert, delete: canonical token name (optional $ or -- prefix)" },
+            value: { type: ["string", "number"], description: "upsert: CSS value or $token / var(--token) reference" },
+            kind: { type: "string", enum: TOKEN_KINDS, description: "upsert, rename: optional token kind (Color, Spacing, Radius, Font) to ensure canonical prefix" },
+            from: { type: "string", minLength: 1, maxLength: 68, description: "rename: existing canonical token name" },
+            to: { type: "string", minLength: 1, maxLength: 68, description: "rename: new canonical token name" },
+            replaceWith: { type: "string", minLength: 1, maxLength: 68, description: "delete: optional replacement token name to rebind references before deleting an in-use token" },
+          },
+        },
+      },
+      expectedTokenHash,
+      label: { type: "string", maxLength: 120, description: "Name of the undo step" },
+    }, ["ops"]),
+  },
+  {
+    name: "import_html",
+    description: "Import sanitized HTML+Tailwind (<=512 KiB, no JSX expressions). See read_guide(\"tailwind-and-export\").",
+    readOnly: false,
+    annotations: MUTATE,
+    inputSchema: object({
+      parentId: text("Destination container layer ID or page ID"),
+      html: { type: "string", minLength: 1, maxLength: MAX_IMPORT_HTML_BYTES, description: "Plain HTML+Tailwind snippet (<=512 KiB; JSX expressions/fragments are rejected)" },
+      index,
+      viewportWidth: { type: "number", minimum: 1, maximum: 20000, description: "Viewport width in px for responsive Tailwind prefixes (defaults to target artboard width)" },
+      expectedRev,
+      label: { type: "string", maxLength: 120, description: "Name of the undo step" },
+    }, ["parentId", "html"]),
+  },
+  {
+    name: "read_styles",
+    description: "Read effective cascaded styles for 1 to 100 layers with all $token references expanded.",
+    readOnly: true,
+    annotations: READ_ONLY,
+    inputSchema: object({
+      ids: batchIds,
+      properties: { type: "array", minItems: 1, maxItems: 200, items: { type: "string", minLength: 1, maxLength: 80 }, description: "Optional list of CSS property names to include" },
+    }, ["ids"]),
+  },
+  {
+    name: "measure_layers",
+    description: "Measure live or estimated layout bounds, textContent, component metadata, and rev for 1 to 100 layers.",
+    readOnly: true,
+    annotations: READ_ONLY,
+    inputSchema: object({
+      ids: batchIds,
+    }, ["ids"]),
+  },
+  {
+    name: "list_fonts",
+    description: "List loaded browser fonts, built-in stacks, and document-used font families, reporting missing families non-fatally.",
+    readOnly: true,
+    annotations: READ_ONLY,
+    inputSchema: object({
+      familyNames: { type: "array", maxItems: 100, items: { type: "string", minLength: 1, maxLength: 120 }, description: "Optional font family names to check availability for" },
+    }),
+  },
+  {
+    name: "patch_pages",
+    description: "Create, rename, reorder, or delete canvas pages. See read_guide(\"layout-and-typography\") for guards. One undo step. Deleting a page deletes its artboards one by one, and the answer names the outcome of each.",
+    readOnly: false,
+    annotations: DESTRUCTIVE_MUTATE,
+    inputSchema: object({
+      ops: {
+        type: "array",
+        minItems: 1,
+        maxItems: 100,
+        description: "Applied in order as one undo step. If one is invalid, none is applied",
+        items: {
+          type: "object",
+          required: ["op"],
+          additionalProperties: false,
+          properties: {
+            op: { type: "string", enum: ["create", "rename", "reorder", "delete"] },
+            pageId: { type: "string", minLength: 1, maxLength: 128, description: "rename, delete: existing page ID" },
+            name: { type: "string", minLength: 1, maxLength: 120, description: "create, rename: page display name" },
+            index: { type: "integer", minimum: 0, description: "create: optional 0-based page position" },
+            pageIds: { type: "array", minItems: 1, maxItems: 500, items: { type: "string", minLength: 1, maxLength: 128 }, description: "reorder: complete permutation of all existing page IDs" },
+            force: { type: "boolean", description: "delete: required (true) to delete a page that still holds artboards" },
+          },
+        },
+      },
+      expectedRev,
+      label: { type: "string", maxLength: 120, description: "Name of the undo step" },
+    }, ["ops"]),
   },
 ];

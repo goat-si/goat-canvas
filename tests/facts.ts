@@ -24,6 +24,8 @@ export interface Fact {
   readonly pair?: readonly [string, string];
   /** The layer of which it says that it stands where it was put in its list. */
   readonly place?: string;
+  /** The list of that place, and the layers that it was moved past. */
+  readonly passed?: { readonly list: string; readonly ids: readonly string[] };
   /** The artboard from which a layer was deleted, and the layer that it was in. */
   readonly from?: string;
   readonly within?: string;
@@ -56,7 +58,7 @@ const inOrder = (list: readonly string[], [first, second]: readonly [string, str
  */
 export function factsOf(before: CanvasDoc, after: CanvasDoc, moved?: string): Fact[] {
   const facts: Fact[] = [];
-  const add = (id: string, name: string, holds: Fact["holds"], more: Pick<Fact, "pair" | "place" | "from" | "within"> = {}) => void facts.push({ id, name, holds, ...more });
+  const add = (id: string, name: string, holds: Fact["holds"], more: Pick<Fact, "pair" | "place" | "passed" | "from" | "within"> = {}) => void facts.push({ id, name, holds, ...more });
   for (const id in { ...before.nodes, ...after.nodes }) {
     const [was, now] = [before.nodes[id], after.nodes[id]];
     if (was === now) continue;
@@ -93,7 +95,12 @@ export function factsOf(before: CanvasDoc, after: CanvasDoc, moved?: string): Fa
   if (moved && list && after.nodes[moved]?.parentId === list && !after.nodes[moved]!.sourceId) {
     // Someone else can take it out of the list at the same moment. Then this place has to be in a copy.
     const pairs = turned(before.nodes[list]!.children, after.nodes[list]!.children).filter((pair) => pair.includes(moved));
-    if (pairs.length > 0) add(moved, `place ${moved} in ${list}`, ({ nodes }) => nodes[moved]?.parentId === list && pairs.some((pair) => inOrder(nodes[list]!.children, pair)), { place: moved });
+    // It also stands where it was put if it is still right behind or right before the same layer, whatever someone else has done with the
+    // others. Where it was before, it had other neighbours on both sides.
+    const beside = (children: readonly string[]) => [-1, 1].map((step) => children[children.indexOf(moved) + step]);
+    const neighbours = beside(after.nodes[list]!.children);
+    const isBeside = (children: readonly string[]) => beside(children).some((id, side) => id !== undefined && id === neighbours[side]);
+    if (pairs.length > 0) add(moved, `place ${moved} in ${list}`, ({ nodes }) => nodes[moved]?.parentId === list && (isBeside(nodes[list]!.children) || pairs.some((pair) => inOrder(nodes[list]!.children, pair))), { place: moved, passed: { list, ids: pairs.flatMap((pair) => pair.filter((id) => id !== moved)) } });
   }
   for (const id in after.frames) {
     const [was, now] = [before.frames[id], after.frames[id]!];
@@ -120,6 +127,9 @@ export const stillOpen = (facts: readonly Fact[], before: CanvasDoc, after: Canv
   // Whoever takes one of two layers out of a list ends the order that they had there.
   const together = (doc: CanvasDoc) => !fact.pair || (doc.nodes[fact.id] ?? doc.pages.map(({ frameIds }) => ({ children: frameIds })).find(({ children }) => fact.pair!.every((id) => children.includes(id))))?.children.filter((id) => fact.pair!.includes(id)).length === 2;
   if (fact.holds(before) && together(before) && !together(after)) return false;
+  // So does whoever moves a layer past others and then takes all of those out.
+  const isPast = (doc: CanvasDoc) => fact.passed?.ids.some((id) => doc.nodes[fact.passed!.list]?.children.includes(id));
+  if (fact.passed && fact.holds(before) && isPast(before) && !isPast(after)) return false;
   // The deletion of a whole artboard gives way to someone else's edit in it. Then everything in it comes back.
   if (fact.from && before.frames[fact.from] && !after.frames[fact.from]) return false;
   // Whoever deletes the group around a deleted layer has gone further. The deletion of the group counts from then on.

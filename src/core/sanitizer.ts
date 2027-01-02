@@ -285,7 +285,7 @@ const URL_REF = /url\(\s*(["']?)#([\w-]+)\1\s*\)/g;
 export function scopeValue(name: string, value: string, scope: string): string {
   if (name === "id" || name === "for") return `${scope}-${value}`;
   if (name === "href") return value.startsWith("#") && value.length > 1 ? `#${scope}-${value.slice(1)}` : value;
-  if (name === "aria-labelledby" || name === "aria-describedby" || name === "aria-controls") {
+  if (name === "aria-labelledby" || name === "aria-describedby" || name === "aria-controls" || name === "aria-owns" || name === "aria-activedescendant") {
     return value.split(/\s+/).map((id) => `${scope}-${id}`).join(" ");
   }
   return value.includes("url(") ? value.replace(URL_REF, (_all, _quote, id) => `url(#${scope}-${id})`) : value;

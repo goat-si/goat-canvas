@@ -11,6 +11,8 @@ export interface Sent {
   readonly rev: number;
   /** Someone has built on it before this window heard that it was stored. `value` holds their work as well, and it is not for this window to write over. */
   readonly isShared?: boolean;
+  /** The page list in between: it has the new design tokens already, and something of it still has to follow the artboards. */
+  readonly isStage?: boolean;
 }
 /** What is left of a change in a record that others can have changed since. */
 export interface Trace {
@@ -65,6 +67,10 @@ export function traceOf(key: string, { was, value }: Pick<Sent, "was" | "value">
         if (!before) found.push(Boolean(after));
         else if (before.name !== page.name) found.push(after?.name === page.name);
       }
+      const ids = (list: typeof a) => list.pages.map(({ id }) => id);
+      for (const id of ids(a)) if (!ids(b).includes(id)) found.push(!ids(c).includes(id));
+      const pages = hasOrder(ids(a), ids(b), ids(c));
+      if (pages !== null) found.push(pages);
       const names = new Set([...Object.keys(a.tokens ?? {}), ...Object.keys(b.tokens ?? {})]);
       for (const name of names) if (a.tokens?.[name] !== b.tokens?.[name]) found.push(c.tokens?.[name] === b.tokens?.[name]);
       // Which artboards there are is decided by their own records. Only their order is a matter of the list.

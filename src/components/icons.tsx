@@ -57,6 +57,7 @@ const PATHS = {
   link: <path d="M6.500 9.500 9.500 6.500M7 4.500l1.500-1.500a2.830 2.830 0 0 1 4 4L11 8.500M9 11.500 7.500 13a2.830 2.830 0 0 1-4-4L5 7.500" />,
   map: <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" /><path d="M5 6h4v4H5zM12 6v1" /></>,
   fit: <path d="M2.500 5.500v-3h3M10.500 2.500h3v3M13.500 10.500v3h-3M5.500 13.500h-3v-3" />,
+  more: <><circle cx="3.25" cy="8" r="1.15" fill="currentColor" stroke="none" /><circle cx="8" cy="8" r="1.15" fill="currentColor" stroke="none" /><circle cx="12.75" cy="8" r="1.15" fill="currentColor" stroke="none" /></>,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof PATHS;

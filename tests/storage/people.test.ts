@@ -380,3 +380,35 @@ describe("a page that goes away while someone types in a layer", () => {
     expect(mine.editor.state.doc.nodes.title).toBeUndefined();
   });
 });
+
+it("an edit of a layer that came back without the earlier ones does not pass for one of them", async () => {
+  const cells = new MemoryCells();
+  let isDeaf = false;
+  // Ben hears late that the artboard is gone, and Cy has missed everything that Ann has done in it.
+  const without = (drop: (op: string) => boolean) => (storage: CanvasStorage): CanvasStorage => ({ ...storage, onChange: (callback) => storage.onChange((event) => void (drop(event.op) || callback(event))) });
+  const ann = await openPage(cells, "ann");
+  const ben = await openPage(cells, "ben", without((op) => op === "delete"));
+  const cy = await openPage(cells, "cy", without(() => isDeaf));
+  const note = (title: string) => [{ op: "update_attrs", nodeId: "title", attrs: { title } }] as const;
+  isDeaf = true;
+  for (const words of ["first", "second"]) {
+    ann.editor.edit(note(words), "Ann");
+    await finish(ann.sync.flush());
+  }
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(ben.editor.state.doc.nodes.title!.attrs.title).toBe("second");
+  ann.editor.edit([{ op: "delete", nodeId: "hero" }], "Ann");
+  await finish(ann.sync.flush());
+  cy.editor.edit([{ op: "move", nodeId: "title", parentId: "side" }], "Cy");
+  await finish(cy.sync.flush());
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(ann.editor.state.doc.nodes.title).toMatchObject({ parentId: "side" });
+  expect(ann.editor.state.doc.nodes.title!.attrs.title).toBeUndefined();
+  ann.editor.edit(note("by Ann"), "Ann");
+  ben.editor.edit(note("by Ben"), "Ben");
+  await finish(ann.sync.flush());
+  await finish(ben.sync.flush());
+  await vi.advanceTimersByTimeAsync(5000);
+  const everything = [...cells.cells.values()].map(({ value }) => value ?? "").join();
+  for (const words of ["by Ann", "by Ben"]) expect(everything).toContain(words);
+});

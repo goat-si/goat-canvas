@@ -6,11 +6,13 @@ import {
   COMMENT_PREFIX, dropFrame, FRAME_PREFIX, type FrameRecord, INDEX_KEY, type IndexRecord, mergePageLists, mergeTokens, parseComment, parseFrame, parseIndex,
   serializeComment, serializeFrame, serializeIndex, versionIn,
 } from "../core/records.ts";
-import { MAX_TOKENS } from "../core/tokens.ts";
+import { MAX_TOKENS, removedTokens } from "../core/tokens.ts";
 import { orderBack, rootIdOf, sameNode, shallowEqual, subtreeIds } from "../core/tree.ts";
-import { changedFields, createAgent, createAuthor, isAgents, lastAuthor, losesOrder, lostEdits, mergeVersions, read, same, sameEdits } from "../core/versions.ts";
+import { changedFields, createAgent, createAuthor, includesEdits, isAgents, lastAuthor, losesOrder, lostEdits, mergeVersions, read, same, sameEdits } from "../core/versions.ts";
 import type { CanvasDoc, CanvasPage, LayerNode } from "../core/types.ts";
+import { ASSET_PREFIX } from "./assets.ts";
 import { ConflictCopies, THEIRS, withTimeout } from "./conflictCopies.ts";
+import { FrameAssets, OutOfBudget } from "./frameAssets.ts";
 import { completeRestore } from "./restore.ts";
 import { lookOf, type RestoreConflictResult } from "./conflicts.ts";
 import { followLayers, isNamedByText, isUnedited, joinEdits } from "./join.ts";
@@ -68,8 +70,6 @@ const UNCLEAR = "unclear";
 /** The local version of an artboard for a conflict copy: what a person sees, without guests. */
 const serializeOwn = (doc: CanvasDoc, key: string) => serializeFrame(doc, key.slice(FRAME_PREFIX.length));
 
-const byteLength = (text: string) => new TextEncoder().encode(text).length;
-
 /**
  * Keeps the document and the storage in step. All storage work runs one after another, so an echo of our own write is
  * looked at only after its revision is known.
@@ -102,13 +102,19 @@ export class DocSync {
   private stopListening: () => void = () => {};
   /** The newest change of each key that still has to be looked at. */
   private readonly news = new Map<string, StorageChange>();
+  private readonly assets: FrameAssets;
   private readonly copies: ConflictCopies;
   private readonly drafts = new WeakMap<object, ConflictCopies>();
   private author = createAuthor();
   /** All names that the person has had in this window. */
   private readonly authors = new Set([this.author]);
   /** Agents in this window edit under a name of their own, so that their edits never pass for the person's. */
-  private readonly agent = createAgent();
+  private agent = createAgent();
+  /**
+   * The layers as this window has stored them, with the notes of its edits. Someone who has not seen those can bring back a layer that was
+   * deleted here. Its next edit would be counted from there, and under the same name others would take it for one that they know.
+   */
+  private readonly given = { person: new Map<string, LayerNode>(), agent: new Map<string, LayerNode>() };
   /** The calls of agents, one after the other. They do not wait in the queue of the person's saves, nor those behind them. */
   private agents: Promise<unknown> = Promise.resolve();
   /** The call that is writing now. What the person does meanwhile in the same artboards is saved when that is on screen. */
@@ -136,14 +142,15 @@ export class DocSync {
   /** Whether a save has dropped the second stored version of a layer. What came from it is still on screen. */
   private dropped = false;
   /** Writes of agents that nobody knows the outcome of. When one of them turns up it gets its undo step. */
-  private unknown: readonly { readonly key: string; readonly sent: Sent; readonly at: number; readonly publish: () => void }[] = [];
+  private unknown: readonly { readonly key: string; readonly sent: Sent; readonly by: string; readonly at: number; readonly publish: () => void }[] = [];
   /** Calls that were answered before they had ended. */
   private readonly late = new Set<AgentWrite<unknown>>();
 
   constructor(storage: CanvasStorage, host: SyncHost) {
     this.storage = storage;
     this.host = host;
-    this.copies = new ConflictCopies(storage, (key, value, rev) => this.write(key, value, rev));
+    this.assets = new FrameAssets(storage);
+    this.copies = new ConflictCopies(this.assets.reader, (key, value, rev) => this.write(key, value, rev));
   }
 
   /** Reads everything. Throws when the storage cannot be read, and then nothing may be written either. */
@@ -152,6 +159,7 @@ export class DocSync {
     this.stopListening();
     this.stopListening = this.storage.onChange((event) => {
       if (this.storage.sharedWritesPerMinute !== undefined) this.allWrites.push(Date.now());
+      if (event.key.startsWith(ASSET_PREFIX)) return;
       this.lastWrites.set(event.key, event);
       if (this.confirmed.get(event.key) === event.rev) this.ownSource = event.source;
       if (!event.key.startsWith("canvas/")) return;
@@ -162,7 +170,7 @@ export class DocSync {
       }
       if (this.started) void this.enqueue(() => this.readNews());
     });
-    const loaded = await readDocument(this.storage, sample?.() ?? null);
+    const loaded = await readDocument(this.storage, sample?.() ?? null, this.assets.reader);
     this.unfinished = new Set(loaded.unfinished);
     this.isFirst = loaded.result.empty;
     this.slots = loaded.slots;
@@ -238,7 +246,7 @@ export class DocSync {
       if (value === null || (last?.value === value && Date.now() - last.at < LEAVING_MS)) continue;
       this.leftWith.set(key, { value, at: Date.now() });
       void this.enqueue(async () => {
-        const copies = new ConflictCopies(this.storage, (copy, data, rev) => this.write(copy, data, rev));
+        const copies = new ConflictCopies(this.assets.reader, (copy, data, rev) => this.write(copy, data, rev));
         await copies.write(key, value, true);
         this.host.onConflict({ copyKey: copies.keyOf(key), copyRev: copies.revOf(key), frameId: key.slice(FRAME_PREFIX.length), name: this.nameOf(doc, key) });
       });
@@ -270,11 +278,13 @@ export class DocSync {
     const key = FRAME_PREFIX + frameId;
     const work = this.chain.then(async () => {
       if (this.stopped || !this.started) throw new Error("Storage is closed");
-      if (byteLength(value) > this.storage.maxValueBytes) throw new Error("The artboard is too large");
+      if (this.assets.isTooLarge(value)) throw new Error("The artboard is too large");
       if (this.waitForBudget() > 0) throw new Error("Write limit reached. Try again in a minute");
-      const drafts = this.drafts.get(ticket) ?? new ConflictCopies(this.storage, (copy, data, rev) => this.write(copy, data, rev));
+      const drafts = this.drafts.get(ticket) ?? new ConflictCopies(this.assets.reader, (copy, data, rev) => this.write(copy, data, rev));
       this.drafts.set(ticket, drafts);
-      await drafts.write(key, value, true);
+      await drafts.write(key, value, true).catch((error) => {
+        throw error instanceof OutOfBudget ? new Error("Write limit reached. Try again in a minute") : error;
+      });
       this.host.onConflict({ copyKey: drafts.keyOf(key), copyRev: drafts.revOf(key), frameId, name: this.nameOf(doc, key) });
     });
     // The caller retains and reports failed drafts. Later saves must not inherit the rejection.
@@ -369,14 +379,19 @@ export class DocSync {
    * was faster. Answers in time, also when the storage does not. Rejects with what `prepare` throws if the change cannot be made.
    */
   transact<T>(prepare: Prepare<T>): Promise<AgentWrite<T>> {
-    const write = (from: Stored) => new AgentWrite<T>({
-      storage: this.storage, author: this.agent, isSpent: () => this.isSpent(),
-      isDeletedByOthers: (key, rev) => {
-        const last = this.lastWrites.get(key);
-        return last?.op === "delete" && last.rev > rev && this.ownSource !== null && last.source !== this.ownSource;
-      },
-      write: (key, value, rev) => this.write(key, value, rev),
-    }, from, prepare);
+    const write = (from: Stored) => {
+      if (this.isForgotten("agent", from.doc)) this.agent = createAgent();
+      return new AgentWrite<T>({
+        storage: this.assets.reader, author: this.agent, isSpent: () => this.isSpent(),
+        isTooLarge: (value) => this.assets.isTooLarge(value),
+        upload: (value, isOpen) => this.upload(value, () => Number(!isOpen() || this.isSpent())),
+        isDeletedByOthers: (key, rev) => {
+          const last = this.lastWrites.get(key);
+          return last?.op === "delete" && last.rev > rev && this.ownSource !== null && last.source !== this.ownSource;
+        },
+        write: (key, value, rev) => this.write(key, value, rev),
+      }, from, prepare);
+    };
     let run: AgentWrite<T> | null = null;
     let isLate = false;
     const work = async (): Promise<AgentWrite<T>> => {
@@ -443,6 +458,7 @@ export class DocSync {
 
   /** Brings what an agent has stored, and what it has met on the way, to the screen. The window takes it like a change from elsewhere. */
   private async show<T>(run: AgentWrite<T>): Promise<void> {
+    for (const [key, { value }] of run.sent) if (run.outcomes.get(key) !== "conflict") this.noteGiven("agent", key, value);
     const isShown = () => {
       if (this.running === run) this.running = null;
     };
@@ -451,6 +467,7 @@ export class DocSync {
     if (keys.length + this.news.size > 0) await this.enqueue(async () => {
       // Not before its turn, or news that waits already would show the artboards of this call one after the other.
       isShown();
+      this.showTokens(run);
       await this.showStored(run);
       // What is shown now need not be read again. The person's next save would have to wait for that.
       for (const key of keys) if (!run.isShown(key, this.slots.get(key))) this.askAgain(key);
@@ -466,16 +483,37 @@ export class DocSync {
       const step = run.stepOf(only);
       if (step) run.change!.publish(step, run.change!.changed.filter((id) => this.host.getDoc().nodes[id]));
     };
+    // What has arrived after all, and the caller has no answer yet, belongs to the same step.
+    let isLater = false;
+    for (const [key, outcome] of run.outcomes) {
+      if (outcome !== "unknown" || !holdsAll(key, run.sent.get(key)!, this.slots.get(key)?.value ?? null, run.author)) continue;
+      run.arrived(key);
+      isLater = true;
+    }
+    if (isLater && [...run.outcomes.values()].every((outcome) => outcome === "stored")) {
+      run.code = undefined;
+      await run.checkUses().catch(() => undefined);
+    }
     publish([...run.outcomes].filter(([, outcome]) => outcome === "stored").map(([key]) => key));
     const unknown = [...run.outcomes].filter(([, outcome]) => outcome === "unknown");
-    this.unknown = [...this.unknown, ...unknown.map(([key]) => ({ key, sent: run.sent.get(key)!, at: Date.now(), publish: () => publish([key]) }))].slice(-20);
-    for (const [key] of unknown) {
-      const sent = run.sent.get(key);
-      this.turnedUp(key, this.slots.get(key)?.value ?? null);
-      // It has arrived after all, and the caller has no answer yet.
-      if (!this.unknown.some((item) => item.sent === sent)) run.outcomes.set(key, "stored");
-    }
-    if ([...run.outcomes.values()].every((outcome) => outcome === "stored") && unknown.length > 0) run.code = undefined;
+    this.unknown = [...this.unknown, ...unknown.map(([key]) => ({ key, sent: run.sent.get(key)!, by: run.author, at: Date.now(), publish: () => publish([key]) }))].slice(-20);
+  }
+
+  /** Shows the design tokens of a call together with its artboards, or those would be without colours until the page list is read. */
+  private showTokens<T>(run: AgentWrite<T>): void {
+    const sent = run.sent.get(INDEX_KEY);
+    const index = sent?.value && run.outcomes.get(INDEX_KEY) === "stored" ? parseIndex(sent.value) : null;
+    const known = this.slots.get(INDEX_KEY)?.value ?? null;
+    if (!sent || !index || !this.index || known !== (run.listed ? run.listed.was : sent.was) || this.isOutdated(INDEX_KEY, sent)) return;
+    if (this.indexNeedsSave(surveyOf(this.host.getDoc(), this.slots)) || shallowEqual(index.tokens ?? {}, this.index.tokens ?? {}) || this.retiresShown(index)) return;
+    this.take(INDEX_KEY, sent.value, sent.rev);
+  }
+
+  /** Whether a page list lacks design tokens that an artboard still uses whose newer version waits until the person has finished typing. */
+  private retiresShown(index: IndexRecord): boolean {
+    const gone = new Set(removedTokens(this.index?.tokens, index.tokens));
+    const { nodes, frames } = this.host.getDoc();
+    return gone.size > 0 && [...this.held].map((key) => key.slice(FRAME_PREFIX.length)).some((id) => frames[id] && subtreeIds(nodes, id).some((layer) => nodeTokens(nodes[layer]!, this.index?.tokens).some((name) => gone.has(name))));
   }
 
   /** Whether the storage has told of a newer version than the one that a call has stored. */
@@ -536,9 +574,23 @@ export class DocSync {
     this.host.adopt({ ...made, nodes, frames }, []);
   }
 
+  private noteGiven(who: "person" | "agent", key: string, value: string | null): void {
+    const record = value !== null && key.startsWith(FRAME_PREFIX) ? parseFrame(value) : null;
+    for (const node of Object.values(record?.nodes ?? {})) if (node.edits) this.given[who].set(node.id, node);
+  }
+
+  /** Whether `next` shows a layer without an edit that this window has stored in it, made by someone who did not know of that. */
+  private isForgotten(who: "person" | "agent", next: CanvasDoc): boolean {
+    const given = this.given[who];
+    const { nodes } = this.host.getDoc();
+    const isLost = Object.values(next.nodes).some((node) => (who === "agent" || node !== nodes[node.id]) && given.has(node.id) && !includesEdits(given.get(node.id)!, node, this[who === "agent" ? "agent" : "author"]));
+    if (isLost) given.clear();
+    return isLost;
+  }
+
   /** `value` is what this window shows of `key` from now on. */
   private turnedUp(key: string, value: string | null): void {
-    const found = this.unknown.filter((item) => item.key === key && holdsAll(key, item.sent, value, this.agent));
+    const found = this.unknown.filter((item) => item.key === key && holdsAll(key, item.sent, value, item.by));
     if (found.length === 0) return;
     this.unknown = this.unknown.filter((item) => !found.includes(item));
     for (const { publish } of found) publish();
@@ -565,6 +617,11 @@ export class DocSync {
   }
 
   private fail(error: unknown): void {
+    if (error instanceof OutOfBudget) {
+      this.host.onStatus({ state: "unsaved", detail: "Saving again in a moment" });
+      this.pause(error.delay);
+      return;
+    }
     const code = errorCode(error);
     this.host.onStatus({ state: "error", detail: PROBLEMS[code] ?? `Not saved (${code})` });
     this.pause(RETRY_MS);
@@ -579,7 +636,7 @@ export class DocSync {
     else if ([...this.held].some(isEdited)) this.host.onStatus({ state: "unsaved", detail: "Saving when you finish typing" });
     else {
       // Whatever it waits for, an artboard that differs from the stored one is not saved.
-      const keys = new Set([...Object.keys(survey.doc.frames).map((id) => FRAME_PREFIX + id), ...[...this.slots.keys()].filter((key) => key.startsWith(FRAME_PREFIX)), ...(this.running?.sent.keys() ?? [])]);
+      const keys = new Set([...Object.keys(survey.doc.frames).map((id) => FRAME_PREFIX + id), ...[...this.slots.keys()].filter((key) => key.startsWith(FRAME_PREFIX)), ...[...(this.running?.sent.keys() ?? [])].filter((key) => key.startsWith(FRAME_PREFIX))]);
       this.host.onStatus([...keys].some(isEdited) ? { state: "unsaved" } : { state: "saved" });
     }
   }
@@ -709,7 +766,18 @@ export class DocSync {
     return this.waitForBudget() > 0 || this.writes.length >= writesPerMinute - Math.min(KEPT_IN_WINDOW, writesPerMinute / 4) || this.isCrowded();
   }
 
+  /** Stores the images of `value` that are not there yet. An artboard must not refer to one that is missing. */
+  private async upload(value: string, delay = () => this.waitForBudget()): Promise<void> {
+    const missing = this.assets.missing(value);
+    if (missing.length > 0) await this.assets.upload(missing, async (key, chunk) => {
+      this.writes.push(Date.now());
+      return (await withTimeout(this.storage.set(key, chunk))).rev;
+    }, delay);
+  }
+
   private async write(key: string, value: string | null, expectedRev: number | undefined): Promise<number> {
+    // A page that goes away gets nothing done after a wait, so there is none without a reason.
+    if (value !== null && this.assets.missing(value).length > 0) await this.upload(value);
     this.writes.push(Date.now());
     // The host would keep a copy of every refused write, also of one that merges or that is equal. `meet` decides about copies.
     const options = expectedRev === undefined ? undefined : { expectedRev, keepConflict: false };
@@ -718,7 +786,7 @@ export class DocSync {
       if (!deleted && expectedRev !== undefined) throw conflictError();
       return 0;
     }
-    const { rev } = await withTimeout(this.storage.set(key, value, options));
+    const { rev } = await withTimeout(this.storage.set(key, this.assets.wire(value), options));
     this.confirmed.set(key, rev);
     const last = this.lastWrites.get(key);
     if (last?.rev === rev) this.ownSource = last.source;
@@ -753,12 +821,16 @@ export class DocSync {
       }
       const value = this.valueOf(doc, key, survey);
       const slot = this.slots.get(key) ?? { rev: 0, value: null, ref: null };
-      if (value !== null && byteLength(value) > this.storage.maxValueBytes) {
+      if (value !== null && this.assets.isTooLarge(value)) {
         this.refuse(key, survey);
         continue;
       }
       if (!isLeaving && (await this.learnSources(key, survey))) continue;
+      // Only from here on the record itself can have arrived although there was no answer.
+      let isSent = false;
       try {
+        if (value !== null && this.assets.missing(value).length > 0) await this.upload(value);
+        isSent = true;
         const rev = await this.write(key, value, slot.rev);
         this.noteMoves(key, value);
         this.dropped ||= Object.keys(slot.record?.nodes ?? {}).some((layer) => FRAME_PREFIX + (survey.homes.get(layer) ?? "") !== key && survey.homes.has(layer));
@@ -768,7 +840,7 @@ export class DocSync {
         if (code === "conflict") await this.conflict(survey, key, value, ref);
         else if (code === "value_too_large") this.refuse(key, survey);
         else {
-          if (value !== null && !REFUSALS.has(code)) this.slots.set(key, { ...slot, unclear: [...(slot.unclear ?? []), value].slice(-4) });
+          if (value !== null && isSent && !REFUSALS.has(code)) this.slots.set(key, { ...slot, unclear: [...(slot.unclear ?? []), value].slice(-4) });
           if (!FULL.has(code)) throw error;
           full.add(key);
           problem = error;
@@ -794,7 +866,7 @@ export class DocSync {
     const fresh = subtreeIds(doc.nodes, frameId).filter((id) => !stored[id]);
     for (const [other, slot] of [...this.slots]) {
       if (other === key || !fresh.some((id) => slot.record?.nodes[id])) continue;
-      const there = await withTimeout(this.storage.getWithRev(other));
+      const there = await withTimeout(this.assets.reader.getWithRev(other));
       if ((there?.rev ?? 0) === slot.rev || this.held.has(other) || this.isBusy(other)) continue;
       const survey = surveyOf(this.host.getDoc(), this.slots);
       const ref = this.recordOf(survey.doc, other);
@@ -807,6 +879,7 @@ export class DocSync {
 
   /** `value` is stored under `key` now and was sent by the person's own save. Notes the layers that it has moved there. */
   private noteMoves(key: string, value: string | null): void {
+    this.noteGiven("person", key, value);
     const record = value !== null && key.startsWith(FRAME_PREFIX) ? parseFrame(value) : null;
     const old = this.slots.get(key)?.record;
     for (const { id, moves = 0, parentId } of Object.values(record?.nodes ?? {})) {
@@ -852,7 +925,7 @@ export class DocSync {
   /** Someone else wrote `key` first. `survey` is of the document that `mine` was made from. */
   private async conflict(survey: Survey, key: string, mine: string | null, ref: unknown): Promise<void> {
     const { doc } = survey;
-    const remote = await withTimeout(this.storage.getWithRev(key));
+    const remote = await withTimeout(this.assets.reader.getWithRev(key));
     const theirs = remote?.value ?? null;
     const known = this.slots.get(key);
     if (remote && known && theirs === known.value) {
@@ -1081,7 +1154,7 @@ export class DocSync {
       const doc = this.host.getDoc();
       const { built, replaced } = aside.length === 0 ? this.follow(this.compose(entries), entries) : { built: this.compose(entries) };
       const wanted = new Map([...new Set([...aside, ...this.atRisk(built.doc)])].map((key) => [key, serializeOwn(doc, key)] as const));
-      const large = [...wanted].filter(([, value]) => value !== null && byteLength(value) > this.storage.maxValueBytes).map(([key]) => key);
+      const large = [...wanted].filter(([, value]) => value !== null && this.assets.isTooLarge(value)).map(([key]) => key);
       if (large.length > 0) return large;
       const hidden = theirFrame !== null && Object.values(theirFrame.nodes).some((node) => built.doc.nodes[node.id] !== undefined && lostEdits(node, built.doc.nodes[node.id]!).length > 0);
       if (hidden) wanted.set(entries[0]!.key + THEIRS, theirs);
@@ -1189,7 +1262,7 @@ export class DocSync {
   private async clearUp(): Promise<void> {
     for (const [key, { unclear }] of [...this.slots]) {
       if (!unclear || !key.startsWith(FRAME_PREFIX) || ![...this.news.keys()].some((other) => other !== key)) continue;
-      const there = await withTimeout(this.storage.getWithRev(key));
+      const there = await withTimeout(this.assets.reader.getWithRev(key));
       if (!there || !this.slots.get(key)?.unclear?.includes(there.value)) continue;
       this.noteMoves(key, there.value);
       this.settleSlot(key, there.value, there.rev, null, null);
@@ -1214,7 +1287,7 @@ export class DocSync {
     const { key } = event;
     const slot = this.slots.get(key);
     if (slot && this.storage.optimistic && event.op === "set" && event.source !== UNCLEAR && event.rev <= slot.rev) return true;
-    const remote = await withTimeout(this.storage.getWithRev(key));
+    const remote = await withTimeout(this.assets.reader.getWithRev(key));
     const value = remote?.value ?? null;
     if (value === (slot?.value ?? null)) {
       if (slot && remote) slot.rev = remote.rev;
@@ -1242,6 +1315,10 @@ export class DocSync {
         if (this.pending().includes(key)) this.schedule(0);
         return !this.held.has(key);
       }
+      if (index && this.retiresShown(index)) {
+        this.held.add(key);
+        return false;
+      }
       if (index && this.holds(key, this.withPages(index))) return false;
       if (key.startsWith(FRAME_PREFIX) && this.holds(key, this.compose([{ key, value, rev: 0 }]).doc)) return false;
       this.take(key, value, remote?.rev ?? 0);
@@ -1268,7 +1345,7 @@ export class DocSync {
   private async learnPageOf(value: string): Promise<void> {
     const pageId = parseFrame(value)?.frame.pageId;
     if (!pageId || this.host.getDoc().pages.some((page) => page.id === pageId)) return;
-    const stored = await withTimeout(this.storage.getWithRev(INDEX_KEY));
+    const stored = await withTimeout(this.assets.reader.getWithRev(INDEX_KEY));
     if (stored) this.mergeRecord(INDEX_KEY, stored.value, stored.rev);
   }
 
@@ -1277,7 +1354,7 @@ export class DocSync {
     for (const id of parseIndex(list)?.pages.flatMap((page) => page.frameIds) ?? []) {
       const key = FRAME_PREFIX + id;
       if (this.slots.has(key) || this.host.getDoc().frames[id]) continue;
-      const there = await withTimeout(this.storage.getWithRev(key));
+      const there = await withTimeout(this.assets.reader.getWithRev(key));
       if (there && parseFrame(there.value)) await this.receive({ key, rev: there.rev, op: "set", source: "list" });
     }
   }
@@ -1318,7 +1395,11 @@ export class DocSync {
     for (const { record } of slots.values()) if (record) this.unfinished.delete(record.frame.id);
     // A conflicting frame may win with references to a name being retired.
     const tokens = doc.tokens === this.indexRef?.tokens ? doc.tokens : retainTokens(doc.tokens, this.index?.tokens, [doc.nodes]);
-    this.host.adopt(tokens === doc.tokens ? doc : { ...doc, tokens }, changed, replaced);
+    if (this.isForgotten("person", doc)) {
+      this.author = createAuthor();
+      this.authors.add(this.author);
+    }
+    this.host.adopt({ ...doc, tokens, author: this.author }, changed, replaced);
     if (problem) this.host.onStatus({ state: "error", detail: problem });
   }
 

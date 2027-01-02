@@ -1,8 +1,12 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useT } from "../app/locale.ts";
+import { frameOf } from "../core/tree.ts";
 import { copyText } from "../interaction/clipboard.ts";
+import { innermost } from "../panels/changedLayers.ts";
 import { useApp, useEditor } from "../state/useEditor.ts";
 import { IconButton } from "./controls.tsx";
+
+const AGENT_TOAST_MS = 4000;
 
 export function Toasts() {
   const { editor } = useApp();
@@ -24,11 +28,73 @@ export function Toasts() {
   );
 }
 
+/** Dismissible 4-second notice for agent or remote edits, visible on canvas chrome even when Layers is closed. */
+export function AgentNotice() {
+  const { editor, view } = useApp();
+  const t = useT();
+  const outside = useEditor((state) => state.outside);
+  const doc = useEditor((state) => state.doc);
+  const [hidden, setHidden] = useState<typeof outside>(null);
+  const [paused, setPaused] = useState(false);
+
+  useEffect(() => {
+    setHidden(null);
+    setPaused(false);
+  }, [outside]);
+
+  useEffect(() => {
+    if (!outside || hidden === outside || paused) return;
+    const timer = setTimeout(() => setHidden(outside), AGENT_TOAST_MS);
+    return () => clearTimeout(timer);
+  }, [outside, hidden, paused]);
+
+  const changed = outside ? innermost(doc, outside.ids) : [];
+  if (!outside || hidden === outside || changed.length === 0) return null;
+
+  const focusChanged = () => {
+    const pageId = frameOf(doc, changed[0]!)?.pageId;
+    if (pageId) editor.openPage(pageId);
+    editor.select(changed.filter((id) => frameOf(doc, id)?.pageId === pageId).slice(0, 50));
+    requestAnimationFrame(() => view.fitSelection());
+    editor.set({ outside: null });
+  };
+
+  const summary = t("{who} changed {layers}", {
+    who: t(outside.source === "agent" ? "An agent" : "Another window"),
+    layers: t(changed.length === 1 ? "{count} layer" : "{count} layers", { count: changed.length }),
+  });
+
+  return (
+    <div
+      className="agent-toast"
+      role="status"
+      aria-live="polite"
+      data-testid="agent-toast"
+      onPointerEnter={() => setPaused(true)}
+      onPointerLeave={() => setPaused(false)}
+    >
+      <button type="button" className="agent-toast-focus" aria-label={t("Focus changed layers")} onClick={focusChanged}>
+        <span className="agent-toast-dot" aria-hidden="true" />
+        <span>{summary}</span>
+        <strong>{t("Show")}</strong>
+      </button>
+      <IconButton icon="close" label={t("Dismiss change notice")} className="is-small" onClick={() => editor.set({ outside: null })} />
+    </div>
+  );
+}
+
 export function ConflictBar() {
   const t = useT();
   const { editor } = useApp();
   const conflicts = useEditor((state) => state.conflicts);
   const draft = useEditor((state) => state.drafts[0]);
+  const status = useEditor((state) => state.status);
+  const [dismissedDetail, setDismissedDetail] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (status.state === "saved") setDismissedDetail(null);
+  }, [status.state]);
+
   if (draft) return (
     <div className="conflict-bar" role="alert" data-testid="draft-conflict">
       {draft.error ? <>
@@ -39,12 +105,21 @@ export function ConflictBar() {
     </div>
   );
   const notice = conflicts[0];
-  if (!notice) return null;
-  return (
+  if (notice) return (
     <div className="conflict-bar" role="alert" data-testid="conflict">
       <p><strong>{t('"{name}" has a saved conflict copy.', { name: notice.name })}</strong> {t("Restore it to compare both versions.")}</p>
       <button type="button" className="button is-solid" onClick={() => void editor.resolveConflict(notice, "restore")}>{t("Put mine next to it")}</button>
       <button type="button" className="button" onClick={() => void editor.resolveConflict(notice, "discard")}>{t("Discard copy")}</button>
+    </div>
+  );
+  const errorKey = status.state === "error" ? (status.detail ?? "Changes are not stored") : null;
+  if (!errorKey || dismissedDetail === errorKey) return null;
+  const retryable = Boolean(editor.sync) && !errorKey.includes("too large to save");
+  return (
+    <div className="conflict-bar is-error" role="alert" data-testid="save-error-bar">
+      <p><strong>{t("Not saved")}</strong> {t(errorKey)}</p>
+      {retryable && <button type="button" className="button is-solid" onClick={() => void editor.sync?.flush()}>{t("Retry")}</button>}
+      <IconButton icon="close" label={t("Dismiss")} className="is-small" onClick={() => setDismissedDetail(errorKey)} />
     </div>
   );
 }

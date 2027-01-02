@@ -1,5 +1,5 @@
 import { COMMENT_PREFIX, FRAME_PREFIX, INDEX_KEY } from "../core/records.ts";
-import { subtreeIds } from "../core/tree.ts";
+import { shallowEqual, subtreeIds } from "../core/tree.ts";
 import type { CanvasDoc, LayerNode } from "../core/types.ts";
 import { type Slot, surveyOf } from "./syncRecords.ts";
 
@@ -100,7 +100,7 @@ export function writeOrder(before: CanvasDoc, next: CanvasDoc, slots: ReadonlyMa
   const comments = Object.keys({ ...before.comments, ...next.comments }).filter((id) => before.comments[id] !== next.comments[id]).map((id) => COMMENT_PREFIX + id);
   const sorted = sortKeys(keys, edges, (key) => !next.frames[key.slice(FRAME_PREFIX.length)]);
   // The page list can name an artboard that is gone, and an artboard that it does not name comes last in its page.
-  return [...sorted, ...comments, ...(before.pages === next.pages ? [] : [INDEX_KEY])];
+  return [...sorted, ...comments, ...(before.pages === next.pages && before.name === next.name && shallowEqual(before.tokens ?? {}, next.tokens ?? {}) ? [] : [INDEX_KEY])];
 }
 
 /** All windows sort alike, so that two that write the same artboards meet at the first one, where nothing is stored yet. */

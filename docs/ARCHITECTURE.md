@@ -248,11 +248,11 @@ On a host without revisions nothing would stop the two from overlapping. There t
 
 | Answer | Meaning |
 |---|---|
-| result | Every artboard is stored. `artboards` and `rev` name them. A `warning` names an artboard of the change into which someone else has just put a link or an instance that leads to something the change has deleted |
+| result | Every artboard is stored. `artboards` and `rev` name them. A `warning` names an artboard of the change into which someone else has just put a link, an instance or a design token that needs something the change has deleted |
 | `conflict` | Nothing was applied. `currentRev` names the present revisions, `null` for an artboard that is gone |
 | `split_needed` | Nothing was applied. The artboards need each other, and the answer says how to split the change |
 | `not_saved` | Nothing was applied. `reason` says why the storage did not take it |
-| `partly_saved` | Some artboards are stored. `artboards` holds the outcome of each, `pageList` that of the page list |
+| `partly_saved` | Some artboards are stored. `artboards` holds the outcome of each, `pageList` that of the page list, and `designTokens` that of the token list. `partly_stored` there means that the new names are saved and the old ones are still there as well |
 | `unconfirmed` | At least one outcome is `unknown`. `artboards` holds the others. Read before sending it again |
 
 A conflict is more than a stale `expectedRev`. Operations that fitted what the window showed when the call came, but not
@@ -277,6 +277,23 @@ page list after them. For some changes there is no such order. They are refused 
 
 Everything within one artboard works in one call, and so do several new artboards that do not need each other.
 
+**Design tokens and pages.** `patch_tokens` and `patch_pages` are stored in the same way. The token list and the page list are one record,
+`canvas/index`. A change that gives a token another name writes it twice: first with the new name next to the old one, then the artboards,
+and without the old name at the end. So no stored artboard uses a name that is not in the list. If the call stops in between, the
+answer names the old tokens, and `delete` with `replaceWith` finishes the work. If two agents set the same token or page name to different values,
+or if someone has just begun to use a token that the change removes, the answer is `conflict`. `expectedTokenHash` stands for the whole token list. A page is
+removed after its artboards, and not if someone else has just put an artboard there. `expectedRev` stands for artboards only, so names of pages
+and tokens are compared with what the agent could have read even then. An agent cannot use a token that is on the screen and not stored, because a
+person has just made it or someone has removed it. A token is not removed while an artboard that uses it cannot be read. Whoever removes a token looks for its uses after that,
+and whoever uses one looks for it after that. So at least one of two agents hears of the other, in a conflict or in a `warning`. If the storage does
+not answer that last look, a `warning` says that it is not known.
+
+**Images.** An image of 32 KB or more is stored next to the artboard, in pieces under `canvas/asset/`. `FrameAssets`
+(`src/storage/frameAssets.ts`) takes artboards apart before they are written and puts them together after they are read. The rest of
+the storage code sees whole artboards only. All pieces are stored before the artboard that refers to them, and each one counts against
+the writes of the minute. If those run out, the pieces that are there stay, and the next try goes on from there. Once an agent has its
+answer, no further piece is sent. An artboard of which a piece is missing or damaged counts as unreadable, so that nobody saves it without the image.
+
 A layer that moves to another artboard is stored there first. Until the old artboard is stored as well, both hold it. It is shown
 once, in the new artboard, where its count of moves is higher. If the window vanishes in between, it stays like that, and the next
 save of the old artboard takes the layer out. A layer that only goes along with the group around it gives way to someone who has moved
@@ -292,7 +309,7 @@ still hears "applied" before anything is stored. Open windows have to be loaded 
 
 `tests/mcp/records.random.test.ts` lets three agents and a person change the same few artboards at the same moment, with refused and
 lost writes, and now and then a window vanishes. After each round the storage is compared with the answers, artboard by artboard
-(`RECORD_SEEDS`). `tests/mcp/agents.random.test.ts` lets three agents and two people work on a storage with late, lost and refused
+(`RECORD_SEEDS`). `tests/mcp/lists.random.test.ts` does the same for design tokens, pages and large images (`LIST_SEEDS`). `tests/mcp/agents.random.test.ts` lets three agents and two people work on a storage with late, lost and refused
 answers (`AGENT_SEEDS`).
 
 ## Bundle

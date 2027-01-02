@@ -19,4 +19,4 @@
   .templates header { padding: 8px 6px 8px 14px; gap: 6px; }
   .template-languages button { padding-inline: 8px; }
 }
-@media (pointer: coarse), (max-width: 420px) { .template-languages button { min-height: 44px; } }
+@media (pointer: coarse) { .template-languages button { min-height: 44px; } }

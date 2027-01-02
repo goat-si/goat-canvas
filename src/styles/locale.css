@@ -1,26 +1,7 @@
-.locale-switch {
-  min-width: 38px;
-  height: 28px;
-  padding: 0 7px;
-  border: var(--hairline-width) solid var(--line-strong);
-  border-radius: var(--radius);
-  background: var(--raised);
-  box-shadow: var(--shadow-key);
-  color: var(--ink-2);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-}
-.locale-switch:hover { border-color: var(--ink-3); color: var(--ink); }
-.locale-switch:active { box-shadow: var(--shadow-well); }
-@media (pointer: coarse), (max-width: 420px) {
-  .locale-switch { min-width: 44px; height: 44px; padding: 0 4px; }
-}
-
 /* Studio typography stays outside the artboards' shadow roots. */
 #app :is(button, input, select, label, h1, h2, h3, .field-label, .field-short, .box-name, .count,
   .token-kind, .token-contrast, .present-foot, .present-counter, .present-title small, .palette-row, .palette-row small,
-  .save-status, .sync, .sync span, .sync strong, .inspector-head p, .row-actions, .shortcut-row dt):lang(ko) {
+  .save-status, .doc-name, .doc-name-input, .agent-toast, .sync, .sync span, .sync strong, .inspector-head p, .row-actions, .shortcut-row dt):lang(ko) {
   font-weight: 600; letter-spacing: normal;
 }
 #app :is(button, select, label, .field-label, .field-short):lang(ko) { word-break: keep-all; }

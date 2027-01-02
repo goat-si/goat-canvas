@@ -1,3 +1,4 @@
+import { namedTokens, removedTokens, setTokens, type TokenMap } from "./tokens.ts";
 import { changedNodes, sameList } from "./tree.ts";
 import type { CanvasDoc, LayerNode } from "./types.ts";
 import { changedFields } from "./versions.ts";
@@ -41,6 +42,40 @@ function movedTwice(theirs: Span, ours: Span, id: string): string | undefined {
   const set = movedItems(old, now);
   if (set.length === 0 || sameList(next.filter((item) => now.includes(item)), now.filter((item) => next.includes(item)))) return undefined;
   return movedItems(was, next).find((item) => set.includes(item));
+}
+
+/** The tokens of which `after` has a new use in a layer. `tokens` are all that count as one. */
+export function newUses([before, after]: Span, tokens: TokenMap | undefined): string[] {
+  return [...new Set(changedNodes(before.nodes, after.nodes).flatMap((id) => {
+    const known = uses(before.nodes[id], tokens);
+    return uses(after.nodes[id], tokens).filter((name) => !known.includes(name));
+  }))];
+}
+
+const uses = (node: LayerNode | undefined, tokens: TokenMap = {}) => (node ? namedTokens(node).filter((name) => Object.hasOwn(tokens, name)) : []);
+
+/**
+ * A token or a page that both sides have changed, or a token that ours removes while theirs has begun to use it. With `knowsTokens` ours was
+ * made with knowledge of all their tokens.
+ */
+export function listClash(theirs: Span, ours: Span, knowsTokens = false): Clash | null {
+  const [old, now, was, next] = [...theirs, ...ours] as [CanvasDoc, CanvasDoc, CanvasDoc, CanvasDoc];
+  if (was.tokens !== next.tokens) {
+    const removed = removedTokens(was.tokens, next.tokens);
+    if (!knowsTokens) for (const name of [...setTokens(was.tokens, next.tokens), ...removed]) {
+      if (old.tokens?.[name] !== now.tokens?.[name] && now.tokens?.[name] !== next.tokens?.[name]) return { id: name, name: "$" + name, fields: ["token"] };
+    }
+    if (removed.length > 0) for (const id of changedNodes(old.nodes, now.nodes)) {
+      const known = new Set([...uses(old.nodes[id], was.tokens), ...uses(was.nodes[id], was.tokens)]);
+      const name = uses(now.nodes[id], was.tokens).find((token) => removed.includes(token) && !known.has(token));
+      if (name) return { id: name, name: "$" + name, fields: ["deleted"] };
+    }
+  }
+  if (was.pages !== next.pages) for (const page of was.pages) {
+    const [before, after, mine] = [old, now, next].map(({ pages }) => pages.find(({ id }) => id === page.id));
+    if (before && after && before.name !== after.name && mine?.name !== page.name && mine?.name !== after.name) return { id: page.id, name: after.name, fields: [mine ? "name" : "deleted"] };
+  }
+  return null;
 }
 
 /**
@@ -93,5 +128,9 @@ export function findClash(theirs: Span, ours: Span): Clash | null {
     if (!now) return clash(id, ["deleted"]);
     if (was.resolved !== next.resolved && old.resolved !== now.resolved && next.resolved !== now.resolved) return clash(id, ["resolved"]);
   }
-  return null;
+  for (const id in ours[0].comments) {
+    const [old, now] = [theirs[0].comments[id], theirs[1].comments[id]];
+    if (!ours[1].comments[id] && now && JSON.stringify(old) !== JSON.stringify(now)) return clash(id, ["deleted"]);
+  }
+  return listClash(theirs, ours);
 }

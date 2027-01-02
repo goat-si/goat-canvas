@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { FrameLocator, Page } from "@playwright/test";
+import { TOOLS } from "../src/mcp/schemas.ts";
 import { expect, test } from "./support.ts";
 
 /** The policy a GOAT app frame runs under. */
@@ -96,7 +97,7 @@ test("runs in GOAT's sandbox: an agent's patch shows at once, pulses and is stor
   const app = await embed(page, BRIDGE);
   await expect(app.getByTestId("save-status")).toHaveAttribute("data-storage", "goat");
   await expect(app.getByTestId("save-status")).toHaveText("Saved");
-  await expect.poll(() => page.evaluate(() => (window as any).host.registered)).toEqual(["list_frames", "read_layers", "find_layers", "patch_layers", "read_selection", "screenshot", "read_code", "comments", "create_component", "instantiate_component"]);
+  await expect.poll(() => page.evaluate(() => (window as any).host.registered)).toEqual(TOOLS.map((tool) => tool.name));
   const { value: found } = await call(page, "find_layers", { query: "Choose Team", tag: "button" });
   const { id, rev } = found.layers[0];
   const result = await call(page, "patch_layers", { expectedRev: rev, ops: [{ op: "update_text", nodeId: id, text: "Agent was here" }, { op: "update_style", nodeId: id, styles: { background: "#0b6b45" } }] });
@@ -104,7 +105,23 @@ test("runs in GOAT's sandbox: an agent's patch shows at once, pulses and is stor
   await expect(app.locator(`[data-layer-id="${id}"]`)).toHaveText("Agent was here");
   await expect(app.getByTestId("pulse")).toHaveAttribute("data-pulse-for", id);
   await expect.poll(() => page.evaluate(() => (window as any).host.cells.get("canvas/frame/demo-pricing").value)).toContain("Agent was here");
-  expect(await call(page, "patch_layers", { expectedRev: rev, ops: [{ op: "delete", nodeId: id }] })).toMatchObject({ ok: false, code: "conflict" });
+  expect(await call(page, "patch_layers", { expectedRev: rev, ops: [{ op: "delete", nodeId: id }] })).toMatchObject({
+    ok: false,
+    code: "conflict",
+    message: expect.stringContaining('"currentRev"'),
+  });
+  const fonts = await call(page, "list_fonts", { familyNames: ["sans-serif", "Definitely Missing Font 123"] });
+  expect(fonts).toMatchObject({ ok: true, value: { missing: ["Definitely Missing Font 123"] } });
+  const measured = await call(page, "measure_layers", { ids: [id] });
+  expect(measured.ok).toBe(true);
+  expect(measured.value.measured).toBe(true);
+  expect(measured.value.nodes[0].bounds.width).toBeGreaterThan(0);
+  // Hide parent and verify descendant reports bounds: null instead of stale off-screen coordinates.
+  const parentId = measured.value.nodes[0].parentId as string;
+  await call(page, "patch_layers", { ops: [{ op: "toggle", nodeId: parentId, hidden: true }] });
+  const hiddenMeasured = await call(page, "measure_layers", { ids: [id] });
+  expect(hiddenMeasured.value.nodes[0].bounds).toBeNull();
+  await call(page, "patch_layers", { ops: [{ op: "toggle", nodeId: parentId, hidden: false }] });
   const shot = await call(page, "screenshot", { id: "demo-pricing" });
   expect(shot.value).toMatchObject({ width: 1280, height: 600, mimeType: "image/png" });
 });
@@ -199,7 +216,7 @@ test("routes guarded component tools and the separate Present and Chat shortcuts
 test("sends the selected layer to the chat as a chip", async ({ page }) => {
   const app = await embed(page, BRIDGE);
   await app.locator("[data-layer-id]", { hasText: /^Choose Team$/ }).click();
-  await app.getByRole("button", { name: "Send to GOAT Chat" }).first().click();
+  await app.getByRole("button", { name: "Add to chat" }).first().click();
   await expect(app.getByTestId("toast")).toContainText('"Choose plan" added to your message');
   const [chip] = await page.evaluate(() => (window as any).host.chips);
   expect(chip).toMatchObject({ appId: "goat-canvas", kind: "layer", label: "Choose plan", meta: { frameId: "demo-pricing", frameName: "Pricing card", tag: "button", text: "Choose Team", rev: 1 } });
@@ -213,7 +230,7 @@ test("says that nothing is saved without a bridge, and offers copies by hand", a
   await app.getByRole("button", { name: "Save PNG" }).click();
   await expect(app.getByRole("dialog").getByRole("img")).toBeVisible();
   await app.getByRole("dialog").getByRole("button", { name: "Close" }).click();
-  await app.getByRole("button", { name: "Send to GOAT Chat" }).first().click();
+  await app.getByRole("button", { name: "Add to chat" }).first().click();
   await expect(app.getByTestId("toast").or(app.getByRole("dialog"))).toContainText(/copied for chat|Select the text/);
 });
 test("offers the current theme as selectable CSS when the host denies clipboard and downloads", async ({ page }) => {
@@ -265,3 +282,33 @@ for (const [how, leave] of Object.entries(LEAVING)) {
     await expect.poll(stored).toContain("Typed inside GOAT");
   });
 }
+
+test.describe("embedded coarse-pointer touch topbar", () => {
+  test.use({ viewport: { width: 390, height: 820 }, hasTouch: true, isMobile: true });
+  test("keeps 52px topbar height with zero clipped buttons on embedded touch devices", async ({ page }) => {
+    const app = await embed(page, BRIDGE);
+    await expect(app.getByTestId("save-status")).toHaveText("Saved");
+    const metrics = await app.locator(".top-bar").evaluate((bar) => {
+      const barRect = bar.getBoundingClientRect();
+      const buttons = [...bar.querySelectorAll("button")].filter((el) => {
+        if (el.closest(".menu")) return false;
+        const s = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return s.display !== "none" && r.width > 0 && r.height > 0;
+      });
+      const minTop = Math.min(...buttons.map((b) => b.getBoundingClientRect().top));
+      const maxBottom = Math.max(...buttons.map((b) => b.getBoundingClientRect().bottom));
+      return {
+        embedded: document.documentElement.dataset.embedded,
+        barHeight: Math.round(barRect.height),
+        minTop: Math.round(minTop),
+        maxBottom: Math.round(maxBottom),
+        barBottom: Math.round(barRect.bottom),
+      };
+    });
+    expect(metrics.embedded).toBe("true");
+    expect(metrics.barHeight).toBe(52);
+    expect(metrics.minTop).toBeGreaterThanOrEqual(0);
+    expect(metrics.maxBottom).toBeLessThanOrEqual(metrics.barBottom + 1);
+  });
+});

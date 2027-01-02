@@ -1,6 +1,8 @@
+import { newUses } from "../core/clash.ts";
 import { nextFrameRevision } from "../core/frameRevision.ts";
 import { diffDocs, type HistoryEntry, repairTree } from "../core/history.ts";
 import { COMMENT_PREFIX, FRAME_PREFIX, INDEX_KEY, type IndexRecord, parseComment, parseFrame, parseIndex, serializeComment, serializeFrame, serializeIndex } from "../core/records.ts";
+import { MAX_TOKENS, namedTokens, removedTokens, setTokens, type TokenMap } from "../core/tokens.ts";
 import { orderBack, sameNode, shallowEqual, subtreeIds } from "../core/tree.ts";
 import type { CanvasDoc, LayerNode } from "../core/types.ts";
 import { sameEdits } from "../core/versions.ts";
@@ -8,7 +10,8 @@ import { withTimeout } from "./conflictCopies.ts";
 import { writeOrder } from "./order.ts";
 import { composeUpdate, type Entry, followFrames, inIndexOrder, type Slot, surveyOf } from "./syncRecords.ts";
 import { holdsAll, type Sent } from "./trace.ts";
-import { type CanvasStorage, errorCode } from "./types.ts";
+import type { Reader } from "./frameAssets.ts";
+import { errorCode } from "./types.ts";
 
 /**
  * What has become of one record of a change. `conflict`: someone else was faster, and nothing of the change is in it. `unknown`: it was
@@ -63,7 +66,11 @@ const RESEND_MS = 200;
 export const REFUSALS: ReadonlySet<string> = new Set(["value_too_large", "quota_exceeded", "disk_space_low", "rate_limited"]);
 
 export interface Access {
-  readonly storage: CanvasStorage;
+  readonly storage: Reader;
+  /** Whether the storage does not take this record. */
+  isTooLarge(value: string): boolean;
+  /** Stores what has to be there before the record: large images. Stops when `isOpen` says so, or when the writes are used up. */
+  upload(value: string, isOpen: () => boolean): Promise<void>;
   /** Writes one record, or deletes it with null. Rejects with a conflict if `rev` is not its revision any more. */
   write(key: string, value: string | null, rev: number): Promise<number>;
   /** Whether the writes of this minute are used up. */
@@ -75,6 +82,38 @@ export interface Access {
 }
 
 const idOf = (key: string) => key.slice((key.startsWith(COMMENT_PREFIX) ? COMMENT_PREFIX : FRAME_PREFIX).length);
+
+/** An artboard that cannot be read uses a design token that the change removes. */
+export class Unreadable extends Error {
+  readonly frameId: string;
+  readonly tokens: readonly string[];
+  constructor(frameId: string, tokens: readonly string[]) {
+    super("unreadable");
+    this.frameId = frameId;
+    this.tokens = tokens;
+  }
+}
+/** Whether the text of a record that cannot be read names one of these design tokens. */
+function mentions(value: string, tokens: readonly string[]): boolean {
+  try {
+    const { nodes } = JSON.parse(value.slice(value.indexOf("{"))) as { nodes: readonly LayerNode[] };
+    return nodes.some(({ styles, attrs }) => namedTokens({ styles, attrs }).some((name) => tokens.includes(name)));
+  } catch {
+    // Nobody can tell where in the text it stands.
+    return [...value.matchAll(/\$([\w-]+)/g)].some(([, name]) => tokens.includes(name!));
+  }
+}
+
+/** `there` without what has led from `before` to `own`. What others have set since stays. */
+function withoutOwn(before: TokenMap = {}, own: TokenMap = {}, there: TokenMap = {}): TokenMap {
+  const tokens: Record<string, string> = { ...there };
+  for (const name of setTokens(before, own)) {
+    if (there[name] !== own[name]) continue;
+    if (Object.hasOwn(before, name)) tokens[name] = before[name]!;
+    else delete tokens[name];
+  }
+  return tokens;
+}
 
 /** Whether both documents show the same in this record. Revisions do not count, and with `anywhere` neither does the place on the page. */
 function isSame(a: CanvasDoc, b: CanvasDoc, key: string, anywhere = false): boolean {
@@ -104,6 +143,13 @@ export class AgentWrite<T> {
   readonly seen = new Set<string>();
   /** Artboards of this change into which someone else has put a link or an instance that leads to what the change has deleted. */
   readonly cut = new Set<string>();
+  /** Design tokens that the change uses and that someone else has removed meanwhile. */
+  readonly gone = new Set<string>();
+  /**
+   * The page list as this call has stored it while artboards still had to follow. It has the new design tokens of the change and also
+   * those that the change removes, because stored artboards use them until each has let go of them.
+   */
+  listed: Sent | null = null;
   change: Change<T> | null = null;
   /** Why the storage has not taken a record. */
   code: string | undefined;
@@ -120,11 +166,18 @@ export class AgentWrite<T> {
   private losses = 0;
   private isOpen = true;
   private isDone = false;
+  /** Whether it is known that what the change refers to is still there, and that nobody needs what it has taken away. */
+  isChecked = false;
 
   constructor(access: Access, base: Stored, prepare: Prepare<T>) {
     this.access = access;
     this.base = base;
     this.prepare = prepare;
+  }
+
+  /** The name under which the edits are noted. */
+  get author(): string {
+    return this.access.author;
   }
 
   /** The caller is answered now. Nothing more is sent, and what is on its way is unknown. */
@@ -145,6 +198,20 @@ export class AgentWrite<T> {
     return (slot?.rev ?? 0) === (this.base.slots.get(key)?.rev ?? 0);
   }
 
+  /** Whether this page list lacks something of the change that follows the artboards. */
+  private isStage(value: string): boolean {
+    const [there, last] = [parseIndex(value), parseIndex(this.listOf(this.change!.doc, true))];
+    const pages = (list: IndexRecord | null) => JSON.stringify(list?.pages);
+    return pages(there) !== pages(last) || there?.name !== last?.name || !shallowEqual(there?.tokens ?? {}, last?.tokens ?? {});
+  }
+
+  /** A record that was unknown has turned up in the storage. */
+  arrived(key: string): void {
+    const sent = this.sent.get(key);
+    if (sent?.isStage) this.listed = sent;
+    this.outcomes.set(key, sent?.isStage ? "not_tried" : "stored");
+  }
+
   /** The step that leads back from these records of the change. */
   stepOf(keys: readonly string[]): HistoryEntry | null {
     const { change, base } = this;
@@ -152,9 +219,12 @@ export class AgentWrite<T> {
     const ids = new Set(keys.filter((key) => key.startsWith(FRAME_PREFIX)).map(idOf));
     // A layer that came from another artboard goes back there, also if it was never taken out of it.
     const layers = new Set([base.doc, change.doc].flatMap((doc) => [...ids].filter((id) => doc.frames[id]).flatMap((id) => subtreeIds(doc.nodes, id))));
+    const isListed = keys.includes(INDEX_KEY) && !this.sent.get(INDEX_KEY)?.isStage;
+    const tokens = isListed ? change.doc.tokens : this.listed || keys.includes(INDEX_KEY) ? { ...base.doc.tokens, ...change.doc.tokens } : base.doc.tokens;
     const only = (doc: CanvasDoc): CanvasDoc => ({
       ...doc, frames: Object.fromEntries(Object.entries(doc.frames).filter(([id]) => ids.has(id))), nodes: Object.fromEntries(Object.entries(doc.nodes).filter(([id]) => layers.has(id))),
-      pages: keys.includes(INDEX_KEY) ? doc.pages : base.doc.pages,
+      pages: isListed ? doc.pages : base.doc.pages, name: isListed ? doc.name : base.doc.name,
+      tokens: doc === base.doc || shallowEqual(base.doc.tokens ?? {}, tokens ?? {}) ? base.doc.tokens : tokens,
     });
     return diffDocs(only(base.doc), only(change.doc), change.label);
   }
@@ -164,9 +234,9 @@ export class AgentWrite<T> {
     if (this.base.behind.length > 0) await this.refresh(this.base.behind);
     await this.make();
     while (this.isOpen) {
-      const key = this.plan.find((item) => this.outcomes.get(item) !== "stored");
+      const key = this.next();
       if (this.sent.size === 0 && (await this.hasNews(key))) {
-        if (await this.again(key ?? this.change!.uses[0]!)) continue;
+        if (await this.again(key ?? this.change!.uses[0] ?? INDEX_KEY)) continue;
         return;
       }
       if (!key) {
@@ -184,7 +254,16 @@ export class AgentWrite<T> {
 
   private settle(key: string, outcome: Outcome): void {
     this.outcomes.set(key, outcome);
-    if (outcome !== "stored" && outcome !== "unknown") this.sent.delete(key);
+    if (outcome === "stored" || outcome === "unknown") return;
+    if (key === INDEX_KEY && this.listed) this.sent.set(key, this.listed);
+    else this.sent.delete(key);
+  }
+
+  /** New design tokens are stored before the artboards that use them. Everything else in the page list follows the artboards. */
+  private next(): string | undefined {
+    const open = this.plan.filter((item) => this.outcomes.get(item) !== "stored");
+    const isEarly = open.length > 1 && open.includes(INDEX_KEY) && !this.listed && setTokens(this.base.doc.tokens, this.change!.doc.tokens).length > 0;
+    return isEarly ? INDEX_KEY : open[0];
   }
 
   private read(key: string) {
@@ -213,6 +292,8 @@ export class AgentWrite<T> {
       const sent = this.sent.get(key);
       this.outcomes.set(key, sent ? "stored" : "not_tried");
       if (sent) this.land(key, sent);
+      // It is written once more when the artboards are through.
+      if (key === INDEX_KEY && this.listed && this.isStage(this.listed.value!)) this.outcomes.set(key, "not_tried");
     }
   }
 
@@ -247,6 +328,16 @@ export class AgentWrite<T> {
     for (const [other, { record }] of this.base.slots) {
       if (record && Object.keys(record.nodes).some((id) => homes.has(id) && homes.get(id) !== record.frame.id && wanted.has(FRAME_PREFIX + homes.get(id)!))) wanted.add(other);
     }
+    // A layer that uses a token stands in the way of its removal, wherever it is.
+    const removed = removedTokens(this.base.doc.tokens, this.change!.doc.tokens);
+    if (removed.length > 0) await Promise.all((await withTimeout(this.access.storage.keys(FRAME_PREFIX))).map(async (other) => {
+      const there = await this.read(other);
+      if (!there || parseFrame(there.value)) wanted.add(other);
+      // An image of it is missing, for example. Nobody can give it the new name, and without the old one it would lose what it shows.
+      else if (mentions(there.value, removed)) throw new Rejected(new Unreadable(idOf(other), removed));
+    }));
+    // A change of the page list that turns out to be none was still made for the list as this window knows it.
+    if (wanted.size === 0) wanted.add(INDEX_KEY);
     if (wanted.size === 1 && key && wanted.has(key)) return false;
     return this.refresh([...wanted]);
   }
@@ -254,7 +345,7 @@ export class AgentWrite<T> {
   /** Takes the newest version of these records into `base`. Answers false if it has them already, or if one of them cannot be read. */
   private async refresh(keys: readonly string[]): Promise<boolean> {
     const found = new Map(await Promise.all(keys.map(async (key) => [key, await this.read(key)] as const)));
-    for (const [key, there] of found) if ((there?.rev ?? 0) === (this.base.slots.get(key)?.rev ?? 0)) found.delete(key);
+    for (const [key, there] of found) if ((there?.rev ?? 0) === ((key === INDEX_KEY && this.listed?.rev) || (this.base.slots.get(key)?.rev ?? 0))) found.delete(key);
     if (found.size === 0) return false;
     const records = [...found].map(([key, there]) => (key.startsWith(FRAME_PREFIX) && there ? parseFrame(there.value) : null));
     // An artboard can arrive before the page list that names its page.
@@ -264,8 +355,15 @@ export class AgentWrite<T> {
     let { doc, index } = this.base;
     const list = found.get(INDEX_KEY);
     if (list) {
-      const newer = parseIndex(list.value);
-      if (!newer) return false;
+      const there = parseIndex(list.value);
+      if (!there) return false;
+      // What this call has stored in it before is not news. The change is made on the list without that.
+      const own = this.listed && parseIndex(this.listed.value!);
+      const newer = own ? { ...there, tokens: withoutOwn(index?.tokens, own.tokens, there.tokens) } : there;
+      if (this.listed) {
+        this.listed = { ...this.listed, value: list.value, rev: list.rev };
+        this.sent.set(INDEX_KEY, this.listed);
+      }
       const next = inIndexOrder(repairTree({ ...doc, name: newer.name, pages: newer.pages, tokens: newer.tokens }), newer, true);
       followFrames(slots, doc, next);
       [doc, index] = [next, newer];
@@ -302,15 +400,17 @@ export class AgentWrite<T> {
   }
 
   /** The stored page list with the pages of `doc`. Names, tokens, and artboards that this window cannot show stay as they are. */
-  private listOf(doc: CanvasDoc): string {
+  private listOf(doc: CanvasDoc, isLast = this.plan.every((key) => key === INDEX_KEY || this.outcomes.get(key) === "stored")): string {
     const { index, heard, slots, doc: before } = this.base;
-    const pages = doc.pages.map((page) => {
+    const pages = (isLast ? doc : before).pages.map((page) => {
       const listed = index?.pages.find(({ id }) => id === page.id)?.frameIds ?? [];
       const unknown = listed.filter((id) => !before.frames[id] && !page.frameIds.includes(id) && (slots.has(FRAME_PREFIX + id) || !heard.has(FRAME_PREFIX + id)));
       if (unknown.length === 0) return page;
       return { ...page, frameIds: orderBack(page.frameIds, listed.filter((id) => page.frameIds.includes(id)), listed.filter((id) => page.frameIds.includes(id) || unknown.includes(id))) };
     });
-    return serializeIndex({ name: index?.name ?? doc.name, tokens: index ? index.tokens : doc.tokens, pages, deletedFrames: index?.deletedFrames ?? [], deletedAt: index?.deletedAt ?? {} });
+    const tokens = doc.tokens === before.tokens && index ? index.tokens : isLast ? doc.tokens : { ...before.tokens, ...doc.tokens };
+    const name = doc.name === before.name && index ? index.name : doc.name;
+    return serializeIndex({ name, tokens, pages, deletedFrames: index?.deletedFrames ?? [], deletedAt: index?.deletedAt ?? {} });
   }
 
   private land(key: string, { value, rev }: Sent): void {
@@ -323,22 +423,57 @@ export class AgentWrite<T> {
     this.slots.set(key, { rev, value, ref: record ? doc.frames[record.frame.id] : key === INDEX_KEY ? doc.pages : doc.comments[idOf(key)], ...(record ? { record } : {}) });
   }
 
+  /** Stores the images of a record. A piece that was sent twice does no harm. Answers why it was not possible. */
+  private async upload(value: string): Promise<string | undefined> {
+    for (let sends = 1; ; sends += 1) {
+      try {
+        await this.access.upload(value, () => this.isOpen);
+        return undefined;
+      } catch (error) {
+        const code = errorCode(error);
+        if (REFUSALS.has(code) || sends >= SENDS || !this.isOpen) return code;
+      }
+      await new Promise((resolve) => setTimeout(resolve, RESEND_MS));
+    }
+  }
+
   /** One record. `newer` says that someone else has changed it, and that nothing of this change is in it. */
   private async store(key: string): Promise<Outcome | "newer"> {
     const { access } = this;
     const slot = this.slots.get(key);
     const rev = slot?.rev ?? 0;
-    const sent: Sent = { was: slot?.value ?? null, value: this.valueOf(key), rev };
+    // While a name is changed in the artboards the old one is kept, so for that time there are more of them.
+    if (key === INDEX_KEY && new Set([this.base.doc, this.change!.doc].flatMap(({ tokens }) => Object.keys(tokens ?? {}))).size > MAX_TOKENS && this.outcomes.size > 1) {
+      this.code = "too_many_tokens";
+      return "refused";
+    }
+    const next = this.valueOf(key);
+    const sent: Sent = { was: slot?.value ?? null, value: next, rev, ...(key === INDEX_KEY && this.isStage(next!) ? { isStage: true } : {}) };
     const { value } = sent;
-    if (value !== null && new TextEncoder().encode(value).length > access.storage.maxValueBytes) this.code = "value_too_large";
+    if (key === INDEX_KEY && this.listed && value === sent.was) {
+      this.outcomes.set(key, "stored");
+      return "stored";
+    }
+    if (value !== null && access.isTooLarge(value)) this.code = "value_too_large";
     else if (access.isSpent()) this.code = "rate_limited";
     else this.code = undefined;
     if (this.code) return "refused";
+    if (value !== null) {
+      const code = await this.upload(value);
+      // The record itself was not sent, so nothing of it can be stored.
+      if (!this.isOpen) return "not_tried";
+      this.code = code;
+      if (code) return REFUSALS.has(code) ? "refused" : "not_tried";
+    }
     const landed = (at: number, now = value): Outcome => {
       this.sent.set(key, { ...sent, value: now, rev: at, ...(now === value ? {} : { isShared: true }) });
       this.outcomes.set(key, "stored");
       this.land(key, this.sent.get(key)!);
       this.code = undefined;
+      if (key === INDEX_KEY && this.plan.some((item) => item !== key && this.outcomes.get(item) !== "stored")) {
+        this.listed = this.sent.get(key)!;
+        if (sent.isStage) this.outcomes.set(key, "not_tried");
+      }
       return "stored";
     };
     // Until there is an answer it is unknown, also for a caller who is answered meanwhile.
@@ -400,8 +535,18 @@ export class AgentWrite<T> {
    * something was deleted here, someone can have taken a layer of it to another artboard, or have put a link or an instance there that
    * leads to it. The answer names those artboards, because nothing else tells that the two changes do not fit together.
    */
-  private async checkUses(): Promise<void> {
+  async checkUses(): Promise<void> {
     this.isDone = true;
+    let isSure = true;
+    const unsure = <T>(value: T) => () => {
+      isSure = false;
+      return value;
+    };
+    await this.lookAround(unsure);
+    this.isChecked = isSure;
+  }
+
+  private async lookAround(unsure: <T>(value: T) => () => T): Promise<void> {
     if (this.sent.size === 0) return;
     const { doc, uses } = this.change!;
     const before = this.base.doc;
@@ -409,25 +554,35 @@ export class AgentWrite<T> {
     /** Whether a layer leads to an artboard or a component that this change has taken away. */
     const isCut = ({ linkToArtboardId: link, instanceOf: master }: LayerNode) =>
       Boolean((link && before.frames[link] && !doc.frames[link]) || (master && before.nodes[master]?.component && !doc.nodes[master]?.component));
-    if (deleted.length > 0) {
-      const keys = (await withTimeout(this.access.storage.keys(FRAME_PREFIX)).catch(() => [])).filter((key) => doc.frames[idOf(key)] || !this.outcomes.has(key));
+    const names = new Set(removedTokens(before.tokens, doc.tokens));
+    if (deleted.length > 0 || names.size > 0) {
+      const keys = (await withTimeout(this.access.storage.keys(FRAME_PREFIX)).catch(unsure<string[]>([]))).filter((key) => doc.frames[idOf(key)] || !this.outcomes.has(key));
       await Promise.all(keys.map(async (key) => {
-        const there = await this.read(key).catch(() => null);
+        const there = await this.read(key).catch(unsure(null));
         const sent = this.sent.get(key);
         if ((there?.rev ?? 0) === (sent?.rev ?? this.base.slots.get(key)?.rev ?? 0)) return;
-        const nodes = (there && parseFrame(there.value)?.nodes) ?? {};
-        const leadsNowhere = Object.values(nodes).some(isCut);
+        const record = there && parseFrame(there.value);
+        const nodes = record?.nodes ?? {};
+        const leadsNowhere = (there && !record && mentions(there.value, [...names])) || Object.values(nodes).some((node) => isCut(node) || (names.size > 0 && namedTokens(node).some((name) => names.has(name))));
         if (!leadsNowhere && (sent || !deleted.some(({ id, moves = 0 }) => nodes[id] && (nodes[id].moves ?? 0) > moves))) return;
         this.seen.add(key);
-        if (sent) this.cut.add(key);
+        if (sent || names.size > 0) this.cut.add(key);
         else this.outcomes.set(key, "conflict");
       }));
+    }
+    // Whoever removes a token looks for its uses after that, and whoever uses one looks for it after that. So one of the two sees the other.
+    const used = newUses([before, doc], doc.tokens);
+    if (used.length > 0) {
+      const there = await this.read(INDEX_KEY).catch(unsure(null));
+      const list = there && parseIndex(there.value);
+      if (list) for (const name of used) if (!Object.hasOwn(list.tokens ?? {}, name)) this.gone.add(name);
+      if (this.gone.size > 0) this.seen.add(INDEX_KEY);
     }
     const written = [...this.outcomes.keys()].map(idOf).filter((id) => doc.frames[id]);
     const masters = new Set(written.flatMap((id) => subtreeIds(doc.nodes, id)).flatMap((id) => doc.nodes[id]!.instanceOf ?? []));
     const others = uses.filter((key) => key.startsWith(FRAME_PREFIX) && !this.outcomes.has(key));
     await Promise.all(others.map(async (key) => {
-      const there = await this.read(key).catch(() => undefined);
+      const there = await this.read(key).catch(unsure(undefined));
       if (there === undefined) return;
       const nodes = there ? parseFrame(there.value)?.nodes : undefined;
       if (nodes && !Object.keys(this.base.slots.get(key)?.record?.nodes ?? {}).some((id) => masters.has(id) && !nodes[id]?.component)) return;

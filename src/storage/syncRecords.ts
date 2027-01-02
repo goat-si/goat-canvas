@@ -6,6 +6,7 @@ import { resolveTokenValue, tokenAttribute, type TokenMap, usedTokens } from "..
 import type { CanvasComment, CanvasDoc, LayerNode } from "../core/types.ts";
 import { isOnlyCarried, knowsEdit, knowsMore, lostEdits } from "../core/versions.ts";
 import { withTimeout } from "./conflictCopies.ts";
+import { FrameAssets, type Reader } from "./frameAssets.ts";
 import type { CanvasStorage } from "./types.ts";
 
 export interface Slot {
@@ -83,13 +84,13 @@ export function tokenConflict(base: TokenMap = {}, mine: TokenMap = {}, theirs: 
 }
 
 /** `sample` is the design that a first visit begins with. */
-export async function readDocument(storage: CanvasStorage, sample: CanvasDoc | null = null) {
+export async function readDocument(storage: CanvasStorage, sample: CanvasDoc | null = null, reader: Reader = new FrameAssets(storage).reader) {
   const slots = new Map<string, Slot>();
   const unreadable = new Map<string, string[]>();
   const problems: string[] = [];
-  const keys = await withTimeout(storage.keys("canvas/"));
+  const keys = await withTimeout(reader.keys("canvas/"));
   if (keys.length === 0) return { slots, unreadable, index: null, indexRef: null, unfinished: Object.keys(sample?.frames ?? {}), result: { doc: createDoc(), empty: true, problems } };
-  const values = new Map(await Promise.all(keys.map(async (key) => [key, await withTimeout(storage.getWithRev(key))] as const)));
+  const values = new Map(await Promise.all(keys.map(async (key) => [key, await withTimeout(reader.getWithRev(key))] as const)));
   const storedIndex = values.get(INDEX_KEY);
   const index = storedIndex ? parseIndex(storedIndex.value) : null;
   if (storedIndex && !index) {

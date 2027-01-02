@@ -71,7 +71,8 @@ for (const width of [1440, 420, 390]) {
       await page.mouse.move(1, 1);
       await expect(page.getByTestId("pulse")).toHaveCount(0);
       await checkControls(page);
-      await page.getByTestId("locale-switch").click();
+      await page.getByTestId("canvas-menu").click();
+      await page.getByTestId("locale-ko").click();
       await expect(page.locator("html")).toHaveAttribute("lang", "ko");
       await expect(page.getByRole("heading", { name: "토큰", exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "색상점 추가" })).toBeVisible();
@@ -85,7 +86,12 @@ for (const width of [1440, 420, 390]) {
       await expect(page.getByTestId("save-status")).toHaveText("저장됨");
       await checkControls(page);
       await page.screenshot({ path: info.outputPath(`gradient-${width}-${colorScheme}.png`), animations: "disabled" });
-      await page.getByRole("button", { name: "프레젠테이션", exact: true }).click();
+      if (compact) {
+        await page.getByTestId("canvas-menu").click();
+        await page.getByTestId("menu-present").click();
+      } else {
+        await page.getByRole("button", { name: "프레젠테이션", exact: true }).click();
+      }
       const dialog = page.getByRole("dialog", { name: "프레젠테이션 미리보기" });
       await expect(dialog.getByRole("button", { name: "맞춤" })).toBeInViewport({ ratio: 1 });
       await expect(dialog.getByRole("button", { name: "링크 표시" })).toBeInViewport({ ratio: 1 });
@@ -121,7 +127,8 @@ test("shows contrast, current bindings and editable token values together", asyn
   await page.mouse.move(1, 1);
   await checkControls(page);
   await page.screenshot({ path: info.outputPath("tokens-1440-light.png"), animations: "disabled" });
-  await page.getByTestId("locale-switch").click();
+  await page.getByTestId("canvas-menu").click();
+  await page.getByTestId("locale-ko").click();
   await expect(page.locator(".token-contrast")).toContainText("대비");
   await expect(page.locator(".token-contrast")).toContainText("AA 통과");
   await expect(brand.getByRole("button", { name: "채우기" })).toHaveAttribute("aria-pressed", "true");
