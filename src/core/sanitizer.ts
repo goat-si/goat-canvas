@@ -1,4 +1,5 @@
 import { mergeRecord, oneLine, parseDeclarations, RASTER_DATA_URL, rejectCssValue, sanitizeStyles } from "./css.ts";
+import { isQuery } from "./find.ts";
 import { type HtmlChild, type HtmlElement, parseHtml, svgCase, USE_TAG, VOID_TAGS } from "./html.ts";
 import { isId } from "./ids.ts";
 import type { AttrInput, LayerNodeInput, LayerQuery, LayerTreeInput, UseEdit, UseInput } from "./types.ts";
@@ -180,9 +181,18 @@ interface Budget {
 /** Whether this input can hold references to layers. */
 export const mayUse = (input: LayerNodeInput): boolean => ("html" in input ? typeof input.html === "string" && input.html.toLowerCase().includes(USE_TAG) : JSON.stringify(input).includes('"use"') || JSON.stringify(input).includes(USE_TAG));
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+/** What a tree from outside says about a reference. It has passed no schema. */
+function checkUse({ use, name, styles, set = [] }: UseInput): void {
+  if (!isQuery(use)) throw new UseError("use takes an ID or name, or {name?, text?, tag?, like?, in?, nth?}");
+  if ((name !== undefined && typeof name !== "string") || (styles !== undefined && !isRecord(styles))) throw new UseError("beside use, name takes a text and styles an object");
+  const isEdit = (edit: unknown) => isRecord(edit) && isQuery(edit.find) && (edit.text === undefined || typeof edit.text === "string") && (edit.styles === undefined || isRecord(edit.styles)) && (edit.hidden === undefined || typeof edit.hidden === "boolean");
+  if (!Array.isArray(set) || !set.every(isEdit)) throw new UseError("set is a list of {find, text?, styles?, hidden?}");
+}
+
 /** `<use-layer name="Row" in="Inbox" style="..."><set name="Title" style="...">New words</set></use-layer>` */
 export function readUse(element: HtmlElement): UseInput {
-  const query = ({ id, name, text, tag, in: scope, nth }: Record<string, string>): string | LayerQuery => (id ? id : {
+  const query = ({ id, name, text, tag, in: scope, nth }: Record<string, string>): string | LayerQuery => (id ? { id } : {
     ...(name ? { name } : {}), ...(text ? { text } : {}), ...(tag ? { tag } : {}), ...(scope ? { in: scope } : {}), ...(nth ? { nth: Number(nth) } : {}),
   });
   const inside = element.children.filter((child) => typeof child !== "string" || child.trim() !== "");
@@ -206,10 +216,9 @@ function cleanTree(input: LayerTreeInput | UseInput, dropped: string[], budget: 
       return null;
     }
     // An import has been through here once already. Then the reference is inside a checked layer.
-    const use = typeof input.use === "object" && "use" in input.use ? (input.use as UseInput) : input;
-    const { set = [] } = use;
-    if (!Array.isArray(set) || set.some((edit) => !edit || typeof edit !== "object" || edit.find === undefined)) throw new UseError("set is a list of {find, text?, styles?, hidden?}");
-    budget.nodes += 1 + set.length;
+    const use = isRecord(input.use) && "use" in input.use ? (input.use as unknown as UseInput) : input;
+    checkUse(use);
+    budget.nodes += 1 + (use.set?.length ?? 0);
     return { tag: "div", name: "", styles: {}, attrs: {}, children: [], use };
   }
   const rawTag = typeof input.tag === "string" ? input.tag.trim() : input.text !== undefined && !input.children ? "p" : "div";

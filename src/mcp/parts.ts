@@ -1,9 +1,9 @@
 import { type ArrangeMode, dominantAxis, tidyShifts } from "../core/arrange.ts";
 import { exportCanvasFile } from "../core/codegen.ts";
 import { pathOf } from "../core/find.ts";
-import { type AlignMode, alignLayerPatches, hasOwnPlace, layerRect, moveLayerPatches, type Rect } from "../core/geometry.ts";
+import { type AlignMode, alignLayerPatches, areaAround, hasOwnPlace, isUpright, layerRect, moveLayerPatches, type Rect } from "../core/geometry.ts";
 import { exportPrototypeHtml } from "../core/prototypeExport.ts";
-import { rootIdOf, subtreeIds } from "../core/tree.ts";
+import { rootIdOf, subtreeIds, topMost } from "../core/tree.ts";
 import type { CanvasDoc, LayerPatchOp } from "../core/types.ts";
 import { exportFrameSvg, measureFrameLayout } from "../renderer/snapshot.ts";
 import { asManyAsFit } from "./budget.ts";
@@ -38,16 +38,21 @@ export function arrangeOps(doc: CanvasDoc, ids: readonly string[], mode: Arrange
   if (fixed.length > 0) {
     throw new ToolError("invalid_target", "Only artboards and layers with position: absolute have a place of their own. Others follow their parent: change its gap, justify-content or align-items", { nodeIds: fixed.slice(0, 20) });
   }
+  const chosen = topMost(doc, ids);
   const measured: Record<string, Rect> = {};
-  for (const frameId of new Set(ids.map((id) => rootIdOf(doc, id)!))) {
+  for (const frameId of new Set(chosen.map((id) => rootIdOf(doc, id)!))) {
     const frame = doc.frames[frameId]!;
-    for (const [id, rect] of measureFrameLayout(doc, frameId).rects) if (id !== frameId) measured[id] = { ...rect, x: rect.x + frame.x, y: rect.y + frame.y };
+    const layout = measureFrameLayout(doc, frameId);
+    // An estimate is good enough to describe a layer, and not to move one.
+    if (layout.measured) for (const [id, rect] of layout.rects) if (id !== frameId) measured[id] = { ...rect, x: rect.x + frame.x, y: rect.y + frame.y };
   }
-  if (mode !== "tidy") return alignLayerPatches(doc, ids, MODES[mode]!, { measured });
-  const items = ids.flatMap((id) => {
-    const rect = layerRect(doc, id, { measured });
-    return rect ? [{ id, rect }] : [];
-  });
+  const rects = new Map(chosen.map((id) => [id, isUpright(doc, id) ? layerRect(doc, id, { measured }) : null]));
+  const lost = chosen.filter((id) => !rects.get(id) || (chosen.length === 1 && !doc.frames[id] && mode !== "tidy" && !areaAround(doc, id, { measured })));
+  if (lost.length > 0) {
+    throw new ToolError("invalid_target", "The place of some layers is not known: they are hidden, stand in a turned or scaled box, or have no left, top, width and height in px while nothing is drawn. Nothing was applied", { nodeIds: lost.slice(0, 20) });
+  }
+  if (mode !== "tidy") return alignLayerPatches(doc, chosen, MODES[mode]!, { measured });
+  const items = chosen.map((id) => ({ id, rect: rects.get(id)! }));
   return moveLayerPatches(doc, tidyShifts(items, dominantAxis(items), gap), { measured });
 }
 
@@ -77,5 +82,6 @@ export function readAsset(doc: CanvasDoc, id: string | undefined, format: "svg" 
     throw new ToolError("asset_too_large", `The ${format} export has ${content.length} characters, more than ${MAX_ASSET}. Export a smaller part, or ask the person to save it with Export in the app`, { chars: content.length, maxChars: MAX_ASSET });
   }
   const mimeType = { svg: "image/svg+xml", "prototype-html": "text/html", "canvas-json": "application/json" }[format];
-  return { ...(id !== undefined ? { id } : {}), format, mimeType, chars: content.length, content };
+  const isEstimated = format === "svg" && !measureFrameLayout(doc, rootIdOf(doc, id!)!).measured;
+  return { ...(id !== undefined ? { id } : {}), format, mimeType, chars: content.length, ...(isEstimated ? { estimated: true, hint: "Nothing is drawn here, so places and sizes are estimated. Use the open app or screenshot for exact ones" } : {}), content };
 }

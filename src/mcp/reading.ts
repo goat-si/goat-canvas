@@ -1,6 +1,7 @@
 import { exportBriefHtml } from "../core/codegen.ts";
 import { pathOf } from "../core/find.ts";
 import { outline } from "../core/outline.ts";
+import { rootIdOf } from "../core/tree.ts";
 import type { CanvasDoc, LayerNode } from "../core/types.ts";
 import { asManyAsFit, DEFAULT_CHARS, firstThatFits, sizeOf } from "./budget.ts";
 import { ToolError } from "./engine.ts";
@@ -43,6 +44,34 @@ export function readBrief(doc: CanvasDoc, head: Answer, id: string, maxChars: nu
 }
 
 const number = (value: number) => Math.round(value * 100) / 100;
+
+/** What the pages of a document may take of an answer that is about something else. */
+const PAGES_CHARS = 1200;
+export function listPages(doc: CanvasDoc, openPageId: string, full = false): Answer {
+  const pages = doc.pages.map(({ id, name, frameIds }) => ({ id, name, frames: frameIds.length, open: id === openPageId }));
+  // The open page first, so that it is there whatever the number of pages.
+  const order = [...pages.filter((page) => page.open), ...pages.filter((page) => !page.open)];
+  return full || sizeOf(pages) <= PAGES_CHARS ? { pages } : asManyAsFit(order, (shown) => ({
+    pageLines: shown.map((page) => `${page.id} (${page.frames})${page.open ? " open" : ""} ${clip(page.name, 40)}`).join("\n"), pagesTotal: pages.length,
+  }), PAGES_CHARS);
+}
+
+export function readSelection(doc: CanvasDoc, head: Answer, ids: readonly string[], full: boolean): Answer {
+  const rows = ids.map((id) => {
+    const node = doc.nodes[id]!;
+    const frameId = rootIdOf(doc, id)!;
+    return { id, kind: id === frameId ? "frame" : "layer", name: node.name, tag: node.tag, ...(node.text ? { text: node.text } : {}), frameId, frameName: doc.nodes[frameId]!.name, rev: doc.frames[frameId]!.rev };
+  });
+  const whole = () => ({ ...head, selection: rows });
+  if (full) return whole();
+  const total = rows.length;
+  return firstThatFits([whole,
+    () => ({ ...head, selection: rows.map(({ text, ...row }) => ({ ...row, name: clip(row.name, 60), frameName: clip(row.frameName, 40), ...(text ? { text: clip(text, 80) } : {}) })), total, truncated: true, hint: "Names and texts are cut. full: true gives everything" }),
+    () => asManyAsFit(rows, (shown) => ({
+      ...head, lines: shown.map((row) => `${row.id} ${row.tag} in ${row.frameId} ${clip(row.name, 40)}`).join("\n"), total, truncated: true, hint: `${shown.length < total ? "Not all of them. " : ""}full: true gives them as selection`,
+    })),
+  ]);
+}
 
 export function listFrames(doc: CanvasDoc, head: Answer, ids: readonly string[], manyPages: boolean, describe: (id: string) => Answer, cursor: string | undefined, full: boolean): Answer {
   const start = cursor === undefined ? 0 : ids.indexOf(cursor);

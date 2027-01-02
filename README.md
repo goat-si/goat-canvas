@@ -3,7 +3,7 @@
 Clean-room MIT HTML/CSS visual UI design canvas — runs standalone in any modern browser or inside **GOAT** (`minGoatVersion: 0.1.5`) as a Level 1 sandboxed app with optimistic revision sync, composer chips, and Everywhere ACP/MCP tools.
 
 - **Real HTML & CSS artboards.** Every artboard renders inside its own Shadow DOM root and exports cleanly to React + Tailwind or inline-CSS HTML.
-- **People and agents edit together.** 18 typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, draw, export code, and comment live with visual pulse feedback. Reads that name no size answer in at most 4,000 characters. Only code exports are always whole.
+- **People and agents edit together.** 18 typed `app.goat_canvas.*` MCP tools let agents inspect, search, patch, draw, export code, and comment live with visual pulse feedback. Reads that name no size answer in at most 4,000 characters. Exports of code, and of tokens as CSS, are always whole.
 - **Conflict recovery.** Optimistic revisioning (`expectedRev`, `0` on first create) with `keepConflict: true` preserves competing HTTP 409 writes under `conflict/<key>/<ms>` for one-click side-by-side restore or dismissal.
 - **Zero network, single-file bundle.** `vite build` inlines all JS/CSS into a single `dist/index.html` (< 2 MiB, well under GOAT's 32 MiB cap) that runs under strict CSP (`default-src 'none'`).
 
@@ -52,7 +52,7 @@ All 18 tools share one engine (`src/mcp/engine.ts`) and schema registry (`src/mc
 | `read_layers` | `true` | Read a page, artboard or layer. Large ones come as an `outline`, one line a layer | `id`, `format?` (`"outline"\|"brief"\|"tree"\|"html"`), `depth?` (`0–48`), `styles?`, `drawings?`, `maxChars?`, `cursor?` |
 | `find_layers` | `true` | Search layers by text/name, tag, same drawing, or resolved CSS styles with `byFrame` breakdown | `query?`, `tag?`, `like?`, `styleFilters?`, `frameId?`, `limit?` (`1–200`) |
 | `patch_layers` | `false` | Atomically apply patch ops as one undo step with optimistic `expectedRev` | `ops[]` ([16 operations](docs/M0-CONTRACTS.md#contract-3-layer-model--atomic-patch-ops-goat-canvas), optional `parseTailwind` on `insert`), `expectedRev?`, `label?` |
-| `read_selection` | `true` | Read currently selected frame/layer IDs (composer chips) | *(none)* |
+| `read_selection` | `true` | Read currently selected frame/layer IDs (composer chips) | `full?` |
 | `screenshot` | `true` | Draw a layer, an artboard, a part of it, or several on one sheet as PNG | `id` or `ids[]`, `scale?` (`0.1–3`), `maxWidth?`, `region?`, `pad?`, `unless?` |
 | `read_code` | `true` | Export React+Tailwind, React inline-style, HTML fragment, standalone HTML, or `@theme` CSS | `id?`, `format?` (`"react"\|"react-inline"\|"html"\|"html-standalone"\|"theme-css"`), `includeNodeIds?` |
 | `comments` | `false` | List, add, reply to, resolve, or reopen canvas comment pins | `action?` (`"list"\|"add"\|"reply"\|"resolve"\|"reopen"`), `id?`, `commentId?`, `body?`, `author?`, `pageId?`, `includeResolved?` |

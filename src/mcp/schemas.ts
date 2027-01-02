@@ -198,7 +198,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     description: "Read the currently selected frame/layer IDs (also attached as composer chips).",
     readOnly: true,
     annotations: READ_ONLY,
-    inputSchema: object({}),
+    inputSchema: object({ full: { type: "boolean", description: "All of them with all fields, whatever the size" } }),
   },
   {
     name: "screenshot",

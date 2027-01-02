@@ -503,7 +503,12 @@
         },
         "inputSchema": {
           "type": "object",
-          "properties": {},
+          "properties": {
+            "full": {
+              "type": "boolean",
+              "description": "All of them with all fields, whatever the size"
+            }
+          },
           "additionalProperties": false
         }
       },

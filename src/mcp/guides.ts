@@ -55,7 +55,7 @@ All of this is one \`patch_layers\` call: one undo step, all ops or none. Use ID
 
 ## Edit without reading
 \`{"op":"update","find":"Pay now","text":"Pay later","styles":{"color":"#0b6b45"}}\`
-- \`find\` is a whole name or text, or an object: \`{"name":"Title","in":"Checkout","tag":"h1"}\`. \`in\` takes the name or ID of an artboard or page, or the ID of a layer.
+- \`find\` is a whole name or text, or an object: \`{"name":"Title","in":"Checkout","tag":"h1"}\`. \`in\` takes the name or ID of an artboard or page, or the ID of a layer, and means what is inside it, not the artboard or layer itself.
 - Several matches are refused and listed with IDs. \`"all":true\` changes every match on one page. Instances follow their component and are left out.
 - \`nth\` counts matches inside one artboard or layer (\`in\`) and needs \`expectedRev\`. Names and \`nth\` mean the layers as they were before the call.
 - \`{"op":"update","find":"14 days","old":"14","text":"30"}\` exchanges a part of a text. Only then a part of it is enough to find it.
@@ -80,7 +80,8 @@ With changes inside the copy, by name, text or the ID in the original:
 \`like\` finds the same drawing in any size or color. Outlines mark drawings without a name, such as \`svg@e8b8\`: the same mark is the same drawing. A replaced layer keeps its place, link and state, and its ID if the tag is the same.
 
 ## Rewrite a part
-\`read_layers({ id, format: "brief" })\` gives short HTML in which drawings and components are references. Change it and send it back with replace. Leave \`canvas-id\` and the references where they are: they keep links, states and components with their layers. \`notes\` in the answer says what got lost.
+\`read_layers({ id, format: "brief" })\` gives short HTML in which drawings and components are references. Change it and send it back with replace. Leave \`canvas-id\` and the references where they are: they keep links, states and components with their layers. \`notes\` in the answer says what got lost. An artboard itself cannot be replaced, only the layers inside it.
+A box around a layer: \`{"op":"replace","nodeId":"<ID>","node":{"html":"<div style=\\"padding:16px\\"><use-layer id=\\"<the same ID>\\"/></div>"}}\`. Layers of the replaced part that the new HTML names move there with all they have.
 
 ## Many artboards
 \`{"op":"arrange","parentId":"<page ID>","columns":4,"gap":80}\` puts all artboards of a page in rows. With \`nodeIds\` it takes some, in this order. \`patch_pages\` makes and renames pages.`,

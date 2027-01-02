@@ -247,6 +247,11 @@ export function moveLayerPatches(doc: CanvasDoc, moves: readonly { readonly id: 
     return Object.keys(styles).length > 0 ? [{ op: "update_style", nodeId: id, styles }] : [];
   });
 }
+/** The box that a layer on its own lines up with, or null when its place cannot be told. */
+export function areaAround(doc: CanvasDoc, id: string, options: GeometryOptions = {}): Rect | null {
+  const holder = Object.hasOwn(doc.nodes, id) ? holderOf(doc, id) : null;
+  return holder && layerRect(doc, holder.id, options);
+}
 /** Artboards and absolute layers have a place of their own. Everything else follows the layout of its parent. */
 export const hasOwnPlace = (doc: CanvasDoc, id: string): boolean => Object.hasOwn(doc.nodes, id) && isFree(doc, id);
 
@@ -268,7 +273,7 @@ function crossAlign(rects: readonly Rect[], axis: Axis): string {
 /** Whether a transform only moves its layer, so that a measured place already holds all of it. */
 const onlyShifts = (styles: StyleMap) => MOVED.every((name) => isNone(styles[name]) || name === "translate" || (name === "scale" && /^1( 1)*$/.test(styles[name]!)) || (name === "rotate" && /^0(deg)?$/.test(styles[name]!)) || (name === "transform" && /^(translate(X|Y|Z|3d)?\([^()]*\) ?)+$/i.test(styles[name]!)));
 /** Inside a turned or scaled box, distances on the canvas are not the distances of its layers. */
-const isUpright = (doc: CanvasDoc, id: string) => ancestorsOf(doc, id).every((node) => onlyShifts(node.styles));
+export const isUpright = (doc: CanvasDoc, id: string) => ancestorsOf(doc, id).every((node) => onlyShifts(node.styles));
 
 const inPx = (rect: Rect, axis: Axis): StyleInput => ({ [SIZE[axis]]: `${round(rect[SIZE[axis]])}px` });
 
