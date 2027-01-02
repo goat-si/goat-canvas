@@ -14,14 +14,14 @@ import { resolveStyleTokens, resolveTokenValue, tokensToCss } from "../core/toke
 import { listStudioTokens, patchTokenOps, TOKEN_KINDS, tokenContentHash, TokenPatchError, type TokenPatchOp, tokenUsage, tokenUsageDetails } from "../core/tokenStudio.ts";
 import { ancestorsOf, rootIdOf, subtreeIds } from "../core/tree.ts";
 import type { CanvasComment, CanvasDoc, LayerPatchOp, PatchResult } from "../core/types.ts";
-import { findLayers } from "../core/find.ts";
+import { holdsContent, layersIn, matchLayers } from "../core/find.ts";
 import { type Box, type Picture, pictureKeys, type PictureRequest } from "../core/picture.ts";
 import type { LoosePatchOp } from "../core/types.ts";
 import { measureFrameLayout } from "../renderer/snapshot.ts";
 import { asManyAsFit, DEFAULT_CHARS, firstThatFits, sizeOf } from "./budget.ts";
 import { getGuide, GUIDE_TOPICS } from "./guides.ts";
 import { arrangeOps, listComponents, readAsset } from "./parts.ts";
-import { capped, foundLayers, listFrames, readBrief, readOutline } from "./reading.ts";
+import { foundLayers, listFrames, readBrief, readOutline } from "./reading.ts";
 import { NAMESPACE, type Schema, TOOLS } from "./schemas.ts";
 
 export type ScreenshotScale = 1 | 2 | 3;
@@ -31,8 +31,8 @@ export interface McpHost {
   /** True when a person has the canvas open, so that there is a selection. */
   readonly live: boolean;
   getDoc(): CanvasDoc;
-  /** Draws parts, smaller pictures and sheets. Without it only whole pictures of one layer are possible. */
-  picture?(request: PictureRequest): Promise<Picture>;
+  /** Draws parts, smaller pictures and sheets. */
+  picture(request: PictureRequest): Promise<Picture>;
   getPageId(): string;
   getSelection(): readonly string[];
   /** Publish the exact result that passed all revision checks, inside the same exclusive call. */
@@ -184,6 +184,7 @@ function validateOps(ops: readonly Record<string, unknown>[]): void {
     if (op !== "insert" && raw.find === undefined && raw.nodeIds === undefined && !(op === "arrange" && nonEmpty(raw.parentId))) requireField("nodeId", nonEmpty(raw.nodeId), "a non-empty string. Or use find or nodeIds");
     if (raw.old !== undefined) requireField("old", nonEmpty(raw.old) && typeof raw.text === "string" && (op === "update" || op === "update_text"), "a part of the old text, with text as its new words");
     for (const [field, type] of NEEDS[op] ?? []) {
+      if (op === "insert" && field === "parentId" && raw.find !== undefined) continue;
       if (type === "object") requireField(field, isPlainObject(raw[field]), "an object");
       else if (type === "string") requireField(field, typeof raw[field] === "string", "a string");
       else requireField(field, nonEmpty(raw[field]), "a non-empty string");
@@ -381,32 +382,44 @@ const SHORT_COPY = 30;
 const MANY = 20;
 
 /** What the next edit needs to know about the layers that `find` and `duplicate` have led to. */
-function receipts(ops: readonly LoosePatchOp[], { found = [], copies = [] }: PatchResult) {
+function receipts(before: CanvasDoc, ops: readonly LoosePatchOp[], { doc, found = [], copies = [], notes = [] }: PatchResult) {
+  const shown = (op: number, ids: readonly string[], similar: number | undefined) => {
+    const [id] = ids as [string];
+    const at = doc.nodes[id] ? doc : before;
+    const names = ids.length === 1 && at.nodes[id] ? { name: at.nodes[id].name.slice(0, 60), in: at.nodes[rootIdOf(at, id)!]!.name.slice(0, 60) } : {};
+    return {
+      op, ...(ids.length === 1 ? { id, ...names, ...(at === doc ? {} : { removed: true }) } : { ids: ids.slice(0, MANY), total: ids.length }),
+      ...(similar ? { similar, hint: "similar layers have the words only as a part of their name or text and were left out" } : {}),
+    };
+  };
   const isCopy = (op: number) => ops[op]?.op === "duplicate" || ops[op]?.op === "instantiate_component";
-  const wanted = copies.filter(({ op, ids }) => isCopy(op) && (ids.size <= SHORT_COPY || ops[op]?.copiedIds === true));
+  const wanted = copies.filter(({ op, ids }) => isCopy(op) && (ids.size <= SHORT_COPY || ops[op]?.copiedIds === true))
+    .map(({ op, ids }) => ({ op, ids: Object.fromEntries([...ids].filter(([, copy]) => doc.nodes[copy])) }));
   return {
-    ...(found.length > 0 ? { found: found.slice(0, MANY).map(({ op, ids }) => ({ op, ...capped("ids", ids) })), ...(found.length > MANY ? { foundTotal: found.length } : {}) } : {}),
-    ...(wanted.length > 0 ? { copiedIds: Object.assign({}, ...wanted.map(({ ids }) => Object.fromEntries(ids))) as Record<string, string> } : {}),
+    ...(found.length > 0 ? { found: found.slice(0, MANY).map(({ op, ids, similar }) => shown(op, ids, similar)), ...(found.length > MANY ? { foundTotal: found.length } : {}) } : {}),
+    // One copy is a plain map. Several can have the same originals.
+    ...(wanted.length === 1 ? { copiedIds: wanted[0]!.ids } : wanted.length > 1 ? { copiedIds: wanted } : {}),
+    ...(notes.length > 0 ? { notes: notes.slice(0, MANY) } : {}),
   };
 }
 
-async function patch(host: McpHost, ops: readonly (LayerPatchOp | LoosePatchOp)[], expectedRev: unknown, label: string) {
+async function patch(host: McpHost, ops: readonly (LayerPatchOp | LoosePatchOp)[], expectedRev: unknown, label: string, references = false) {
   validateOps(ops as unknown as readonly Record<string, unknown>[]);
   const before = host.getDoc();
   const direct = framesTouchedBy(before, ops);
   checkRev(before, direct, expectedRev);
   try {
     const result = applyLayerPatches(before, ops, {
-      parseTailwindHtml: (html, options) => importHtml(html, options),
+      parseTailwindHtml: (html, options) => importHtml(html, options), references,
     });
     const { doc, created, changed, dropped, frames } = result;
     // The operands include deleted artboards and unchanged masters. Propagation can
     // also change an existing artboard that wasn't named anywhere in the request.
-    const indirect = frames.filter((id) => before.frames[id] && !direct.includes(id));
+    const indirect = [...frames, ...Object.keys(before.frames).filter((id) => !doc.frames[id])].filter((id) => before.frames[id] && !direct.includes(id));
     if (indirect.length) checkRev(before, [...direct, ...indirect], expectedRev);
     await host.commit(result, label);
     return {
-      applied: ops.length, created, createdIds: created, ...capped("changed", changed), ...capped("dropped", dropped), frames, ...receipts(ops as readonly LoosePatchOp[], result),
+      applied: ops.length, created, createdIds: created, ...(changed.length > MANY ? { changedTotal: changed.length } : { changed }), dropped: dropped.slice(0, MANY), ...(dropped.length > MANY ? { droppedTotal: dropped.length } : {}), frames, ...receipts(before, ops as readonly LoosePatchOp[], result),
       rev: Object.fromEntries(frames.map((id) => [id, doc.frames[id]!.rev])),
       summary: `Applied ${ops.length} op${ops.length === 1 ? "" : "s"} (${created.length} created, ${dropped.length} dropped)`,
     };
@@ -508,7 +521,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     }
     return { topic: guide.topic, title: guide.title, topics: [...GUIDE_TOPICS], content: guide.content };
   },
-  list_frames(host, { pageId = host.getPageId(), cursor }) {
+  list_frames(host, { pageId = host.getPageId(), cursor, full }) {
     const doc = host.getDoc();
     const pages = pageId === "all" ? doc.pages : doc.pages.filter((page) => page.id === pageId);
     if (pages.length === 0) {
@@ -518,7 +531,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       });
     }
     const head = { ...freshnessMeta(doc, pageId === "all" ? host.getPageId() : pageId), pages: describePages(doc, host.getPageId()) };
-    return listFrames(doc, head, pages.flatMap((page) => page.frameIds), (id) => describeFrame(doc, id), cursor);
+    return listFrames(doc, head, pages.flatMap((page) => page.frameIds), pages.length > 1, (id) => describeFrame(doc, id), cursor, full === true);
   },
   read_layers(host, { id, format, depth, styles, drawings, cursor, maxChars }) {
     const doc = host.getDoc();
@@ -553,7 +566,10 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
   find_layers(host, { query = "", tag, like, styleFilters, frameId, limit }) {
     const doc = host.getDoc();
     if (frameId !== undefined && !(isId(frameId) && doc.frames[frameId])) throw new ToolError("not_found", `No artboard ${frameId}`, { frameId });
-    if (like !== undefined) rootOf(doc, like);
+    if (like !== undefined) {
+      rootOf(doc, like);
+      if (!holdsContent(doc.nodes[like]!)) throw new ToolError("invalid_target", `Layer ${like} holds nothing that other layers could hold too`, { like });
+    }
     const needle = String(query).trim().toLowerCase();
     const cleanTag = tag !== undefined ? String(tag).trim().toLowerCase() : "";
     const filterEntries: [string, string | number][] = styleFilters
@@ -565,7 +581,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
         hint: "Specify query, tag, like, or non-empty styleFilters.",
       });
     }
-    const alike = like === undefined ? null : new Set(findLayers(doc, { like }).map((node) => node.id));
+    const alike = like === undefined ? null : new Set(matchLayers(doc, layersIn(doc, doc.pages.flatMap((page) => page.frameIds)), { like }).map((node) => node.id));
     const frames = frameId ? [frameId] : doc.pages.flatMap((page) => page.frameIds);
     const found = frames.flatMap((frame) => subtreeIds(doc.nodes, frame).map((id) => ({ frame, node: doc.nodes[id]! })))
       .filter(({ node }) => {
@@ -583,7 +599,14 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     return foundLayers(doc, found, needle, limit);
   },
   patch_layers(host, { ops, expectedRev, label }) {
-    return patch(host, ops, expectedRev, label ? String(label).slice(0, 120) : "Agent edit");
+    (ops as readonly LoosePatchOp[]).forEach((op, opIndex) => {
+      // Somebody can put a row on top of a list. Counting is only safe in a list that is as the caller has read it.
+      const { nth, in: where } = typeof op.find === "object" && op.find ? op.find : {};
+      if (nth !== undefined && expectedRev === undefined && !where?.startsWith("@")) {
+        throw new ToolError("invalid_args", `patch_layers.ops[${opIndex}]: find.nth needs expectedRev, so that it counts the layers you have read`, { path: "patch_layers.expectedRev", opIndex });
+      }
+    });
+    return patch(host, ops, expectedRev, label ? String(label).slice(0, 120) : "Agent edit", true);
   },
   import_html(host, { parentId, html, index, viewportWidth, expectedRev, label }) {
     validateImportHtmlSource(String(html), "import_html.html");
@@ -653,7 +676,6 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     const isWhole = !isSheet && maxWidth === undefined && !region && !pad && !request.transparent && Number.isInteger(scale);
     try {
       if (isWhole) return { ...head, scale, mimeType: "image/png", ...(await host.screenshot(wanted[0]!, scale as 1 | 2)) };
-      if (!host.picture) throw new ToolError("not_supported", "This host can only draw whole layers at scale 1, 2 or 3");
       const { dataUrl, width, height, scale: drawn } = await host.picture({ ...request, ids: fresh });
       const left = page && page.frameIds.length > MAX_SHEET ? { truncated: true, total: page.frameIds.length, hint: `A sheet holds ${MAX_SHEET} artboards. Pass the others as ids` } : {};
       return {
@@ -774,7 +796,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       rev: Object.fromEntries(settled.frames.map((id) => [id, doc.frames[id]!.rev])),
       count: Object.keys(doc.tokens ?? {}).length,
       contentHash: { tokens: tokenContentHash(doc.tokens) },
-      ...(sizeOf(doc.tokens ?? {}) <= DEFAULT_CHARS / 2 ? { tokens: doc.tokens ?? {} } : {}),
+      ...(sizeOf(doc.tokens ?? {}) <= DEFAULT_CHARS / 2 ? { tokens: doc.tokens ?? {} } : { hint: "Too many tokens to repeat them here. Use list_tokens" }),
     };
   },
   read_styles(host, { ids, properties }) {
@@ -931,7 +953,7 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       requested.push({ family, available, source });
     }
 
-    return {
+    const answer = {
       runtimeFontsAvailable: hasDocumentFonts,
       loadedFamilies: [...loadedFonts].sort(),
       builtinStacks: BUILTIN_FONT_STACKS,
@@ -940,6 +962,12 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
       ...(checkList.length > 0 ? { requested } : {}),
       missing,
     };
+    const families = answer.documentFamilies.map(({ family, count }) => ({ family, count }));
+    return firstThatFits([
+      () => answer,
+      () => ({ ...answer, documentFamilies: families, truncated: true, hint: "Without the IDs of the layers. Find them with find_layers and styleFilters" }),
+      () => ({ ...answer, loadedFamilies: answer.loadedFamilies.slice(0, 40), documentFamilies: families.slice(0, 20), truncated: true, hint: "Pass familyNames to check the ones you mean" }),
+    ]);
   },
   async patch_pages(host, { ops, expectedRev, label }) {
     validatePageOps(ops);
@@ -1062,7 +1090,10 @@ const handlers: Record<string, (host: McpHost, args: Args) => unknown> = {
     };
   },
   async comments(host, { action = "list", commentId, id, body, author = "Agent", pageId, includeResolved = false }) {
-    if (action === "list") return { comments: visibleComments(host.getDoc(), pageId).filter((comment) => includeResolved || !comment.resolved).map(describeComment) };
+    if (action === "list") {
+      const all = visibleComments(host.getDoc(), pageId).filter((comment) => includeResolved || !comment.resolved).map(describeComment);
+      return asManyAsFit(all, (shown) => (shown.length === all.length ? { comments: shown } : { comments: shown, total: all.length, truncated: true, hint: "Pass pageId for the comments of one page, or resolve those that are done" }));
+    }
     if (action === "add" || action === "reply") {
       if (!String(body ?? "").trim()) throw new ToolError("invalid_args", "body is missing", { path: "comments.body", field: "body" });
     }
@@ -1129,7 +1160,8 @@ export async function callForMcp(engine: McpEngine, name: string, args: unknown)
     const value = (await engine.call(name, args)) as Record<string, unknown>;
     if (typeof value.dataUrl === "string") {
       const { dataUrl, ...rest } = value;
-      return { content: [{ type: "image", data: (dataUrl as string).slice((dataUrl as string).indexOf(",") + 1), mimeType: "image/png" }, { type: "text", text: JSON.stringify(rest) }], structuredContent: rest };
+      // Some clients show a model only structuredContent if there is any, and then no picture. The text says the same.
+      return { content: [{ type: "image", data: (dataUrl as string).slice((dataUrl as string).indexOf(",") + 1), mimeType: "image/png" }, { type: "text", text: JSON.stringify(rest) }] };
     }
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   } catch (error) {

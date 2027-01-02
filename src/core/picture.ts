@@ -1,4 +1,5 @@
 import { exportInlineHtml } from "./codegen.ts";
+import { hash } from "./hash.ts";
 import { rootIdOf } from "./tree.ts";
 import type { CanvasDoc } from "./types.ts";
 
@@ -87,19 +88,6 @@ export function planPicture(boxes: readonly Box[], { scale, maxWidth }: Pick<Pic
   return layouts.reduce((best, plan) => (plan.scale > best.scale * 1.001 || (plan.scale > best.scale * 0.999 && plan.width * plan.height < best.width * best.height) ? plan : best));
 }
 
-/** Two short numbers made of all characters of a text. Equal texts give equal keys. Nothing relies on them to keep a secret. */
-function hash(text: string): string {
-  let [a, b] = [0xdeadbeef, 0x41c6ce57];
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    a = Math.imul(a ^ code, 2654435761);
-    b = Math.imul(b ^ code, 1597334677);
-  }
-  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
-  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
-  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
-}
-
 /** Raise it when the same document is drawn in another way. */
 const PAINTER = 1;
 
@@ -113,6 +101,7 @@ export function pictureKeys(doc: CanvasDoc, { ids, ...rest }: PictureRequest): s
     const frameId = rootIdOf(doc, id)!;
     const { width, height } = doc.frames[frameId]!;
     if (!boards.has(frameId)) boards.set(frameId, hash(exportInlineHtml(doc, frameId)));
-    return hash(JSON.stringify([PAINTER, boards.get(frameId), width, height, id, rest]));
+    // On a sheet everything is smaller the more there is on it.
+    return hash(JSON.stringify([PAINTER, boards.get(frameId), width, height, id, rest, ids.length]));
   });
 }

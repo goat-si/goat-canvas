@@ -43,6 +43,8 @@ describe("outline", () => {
       expect(total).toBe(158);
       // Every part is named, and the layers that are not shown are counted where they are.
       for (let i = 0; i < 12; i += 1) expect(text).toContain(`part${i} div`);
+      // With more room the closed layers say what is in them.
+      if (maxChars === 1500) expect(text).toMatch(/ part3 div\+12 Part 3 ~'.+ 3\.0/);
       const folded = [...text.matchAll(/ div\+(\d+)/g)].reduce((sum, [, count]) => sum + Number(count), 0);
       expect(shown + folded).toBe(total);
     }
@@ -64,6 +66,17 @@ describe("outline", () => {
   });
 });
 
+describe("layers without names", () => {
+  it("marks each drawing, so that the same one is known in any size and color", () => {
+    const draw = (d: string, more: string) => `<svg viewBox="0 0 8 8" ${more}><path d="${d}"/></svg>`;
+    const { doc } = applyLayerPatches(sampleDoc(), [{ op: "insert", parentId: "side", node: { html: `<div>${draw("M0 0h8", 'width="8" stroke="#ff0000"')}${draw("M0 4h8", 'width="8"')}${draw("M0 0h8", 'width="20"')}</div>` } }]);
+    const marks = [...outline(doc, ["side"], { maxChars: 4000 }).text.matchAll(/ svg@(\w{4}) Drawing/g)].map(([, mark]) => mark);
+    expect(marks).toHaveLength(3);
+    expect(marks[0]).toBe(marks[2]);
+    expect(marks[0]).not.toBe(marks[1]);
+  });
+});
+
 describe("brief HTML", () => {
   it("gives the same layers when it is sent back, without the drawings in it", () => {
     for (const id of ["demo-hero", "demo-pricing", "demo-mobile"]) {
@@ -72,12 +85,12 @@ describe("brief HTML", () => {
         const html = exportBriefHtml(doc, part);
         expect(html).not.toMatch(/<svg|<path|box-sizing/);
         const before = exportInlineHtml(doc, part);
-        const result = applyLayerPatches(doc, [{ op: "replace", nodeId: part, node: { html } }]);
+        const result = applyLayerPatches(doc, [{ op: "replace", nodeId: part, node: { html } }], { references: true });
         expect(result.dropped).toEqual([]);
         expect(exportInlineHtml(result.doc, part)).toBe(before);
         // Nothing has changed, so every layer keeps its ID and name.
         expect(result.doc.nodes).toEqual(doc.nodes);
-        const copy = applyLayerPatches(doc, [{ op: "insert", parentId: id, node: { html } }]);
+        const copy = applyLayerPatches(doc, [{ op: "insert", parentId: id, node: { html } }], { references: true });
         expect(exportInlineHtml(copy.doc, copy.created[0]!)).toBe(before);
       }
     }

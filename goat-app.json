@@ -84,6 +84,10 @@
             "cursor": {
               "type": "string",
               "description": "nextCursor of the answer before"
+            },
+            "full": {
+              "type": "boolean",
+              "description": "All artboards with all fields, whatever the size"
             }
           },
           "additionalProperties": false
@@ -247,7 +251,7 @@
                   },
                   "nodeId": {
                     "type": "string",
-                    "description": "Layer or artboard ID, or @name"
+                    "description": "Layer or artboard ID, @name, or @name/ID for the copy of that layer"
                   },
                   "nodeIds": {
                     "type": "array",
@@ -263,7 +267,7 @@
                       "string",
                       "object"
                     ],
-                    "description": "Instead of nodeId: a name or text, or these fields. Several matches are refused",
+                    "description": "Instead of nodeId (insert: the parent): a whole name or text, or these fields. Several matches are refused",
                     "additionalProperties": false,
                     "properties": {
                       "name": {
@@ -285,7 +289,7 @@
                       },
                       "nth": {
                         "type": "integer",
-                        "description": "1 first, -1 last"
+                        "description": "1 first, -1 last. Needs expectedRev"
                       }
                     }
                   },
@@ -396,7 +400,7 @@
               }
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing"
             },
             "label": {
               "type": "string",
@@ -654,7 +658,7 @@
               "description": "Artboard or layer ID"
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing"
             }
           },
           "required": [
@@ -689,7 +693,7 @@
               "description": "Place among the parent's children, counted without the moved layer"
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing"
             }
           },
           "required": [
@@ -744,7 +748,7 @@
               "description": "Only these, such as text, styles.color or styles. Default: all"
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing"
             }
           },
           "required": [
@@ -799,7 +803,7 @@
               "description": "tidy: smallest gap. Default 16"
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing"
             }
           },
           "required": [
@@ -972,7 +976,7 @@
               "description": "Viewport width in px for responsive Tailwind prefixes (defaults to target artboard width)"
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing"
             },
             "label": {
               "type": "string",
@@ -1170,7 +1174,7 @@
               }
             },
             "expectedRev": {
-              "description": "The rev you read, or {artboardId: rev} for every artboard the change touches. A stale one applies nothing"
+              "description": "The rev you read, or {artboardId: rev} for every artboard the ops name or change. A stale one applies nothing"
             },
             "label": {
               "type": "string",

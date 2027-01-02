@@ -83,7 +83,7 @@ export function sanitizeAttrs(tag: string, input: AttrInput | undefined, dropped
   const svg = isSvgTag(tag);
   for (const [rawName, raw] of Object.entries(input)) {
     const name = svg ? svgCase(rawName.replace(/^xlink:/i, "")) : rawName.toLowerCase();
-    if (name === "style" || name === "xmlns" || name === "data-name") continue;
+    if (name === "style" || name === "xmlns" || name === "data-name" || name === "data-text") continue;
     const drop = (reason: string) => dropped.push(`attribute ${show(name)} on ${where}: ${reason}`);
     if (/^on/i.test(name)) {
       drop("event handler");
@@ -149,12 +149,15 @@ const NAMES: Record<string, string> = {
   hr: "Divider", form: "Form", label: "Label", br: "Line break",
 };
 
+/** The name that a layer gets from its text. */
+export const nameFromText = (text: string): string => cleanName(text).slice(0, 32);
+
 export function cleanName(name: string): string {
   return name.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 }
 
 function defaultName(tag: string, text: string | undefined, styles: Readonly<Record<string, string>>): string {
-  if (text?.trim()) return cleanName(text).slice(0, 32);
+  if (text?.trim()) return nameFromText(text);
   if (NAMES[tag]) return NAMES[tag];
   if (styles.display?.includes("flex")) return styles["flex-direction"]?.startsWith("column") ? "Stack" : "Row";
   return isSvgTag(tag) ? tag : "Box";
@@ -196,9 +199,11 @@ function cleanTree(input: LayerTreeInput | UseInput, dropped: string[], budget: 
       dropped.push(`<${USE_TAG}>: ${budget.uses ? "nested too deep or too many layers" : "only an agent's edit can use a layer again"}`);
       return null;
     }
-    budget.nodes += 1;
     // An import has been through here once already. Then the reference is inside a checked layer.
     const use = typeof input.use === "object" && "use" in input.use ? (input.use as UseInput) : input;
+    const { set = [] } = use;
+    if (!Array.isArray(set) || set.some((edit) => !edit || typeof edit !== "object" || edit.find === undefined)) throw new UseError("set is a list of {find, text?, styles?, hidden?}");
+    budget.nodes += 1 + set.length;
     return { tag: "div", name: "", styles: {}, attrs: {}, children: [], use };
   }
   const rawTag = typeof input.tag === "string" ? input.tag.trim() : input.text !== undefined && !input.children ? "p" : "div";
@@ -269,6 +274,8 @@ function htmlToTree(element: HtmlElement, uses: boolean): LayerTreeInput | UseIn
   const parts = element.children.filter((child) => typeof child !== "string" || keepSpace || child.trim() !== "" || isInlineGap(element, child));
   const name = element.attrs["data-name"] ?? element.attrs["aria-label"];
   const base: LayerTreeInput = { tag: element.tag, attrs: element.attrs, ...(name ? { name } : {}) };
+  // A text with line breaks of its own cannot stand between tags, where they are only indentation.
+  if (element.attrs["data-text"] !== undefined && parts.length === 0) return { ...base, text: element.attrs["data-text"] };
   const squeeze = (text: string) => (keepSpace ? text : text.replace(/[ \t\n\r\f]+/g, " "));
   if (parts.every((part) => typeof part === "string")) {
     const text = squeeze(parts.join(""));

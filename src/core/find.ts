@@ -1,3 +1,4 @@
+import { hash } from "./hash.ts";
 import { isId } from "./ids.ts";
 import { ancestorsOf, rootIdOf, subtreeIds } from "./tree.ts";
 import type { CanvasDoc, LayerNode, LayerQuery } from "./types.ts";
@@ -24,11 +25,19 @@ function closest(layers: readonly LayerNode[], wanted: string, whole: boolean, f
   return [];
 }
 
+/** Attributes that only say how large or in which color something is, or how it is called. */
+const LOOKS = new Set("id class title role alt width height fill stroke stroke-width stroke-linecap stroke-linejoin stroke-opacity fill-opacity opacity color".split(" "));
 /** What a layer holds, without its own size, colors and name, so that one drawing is the same everywhere. */
-function content(doc: CanvasDoc, node: LayerNode, isTop = true): string {
-  const own = isTop ? [node.tag, node.attrs.viewBox, node.text] : [node.tag, node.attrs, node.styles, node.text, node.hidden];
-  return JSON.stringify([own, node.children.map((id) => content(doc, doc.nodes[id]!, false))]);
+const content = (doc: CanvasDoc, node: LayerNode): string => JSON.stringify(partsOf(doc, node, true));
+function partsOf(doc: CanvasDoc, node: LayerNode, isTop: boolean): unknown {
+  const attrs = isTop ? Object.entries(node.attrs).filter(([name]) => !LOOKS.has(name) && !name.startsWith("aria-")) : Object.entries(node.attrs);
+  const own = isTop ? [node.tag, attrs, node.text] : [node.tag, attrs, node.styles, node.text, node.hidden];
+  return [own, node.children.map((id) => partsOf(doc, doc.nodes[id]!, false))];
 }
+/** Whether a layer holds anything that others can hold too. Two empty boxes are not alike, they are only both empty. */
+export const holdsContent = (node: LayerNode): boolean => node.children.length > 0 || Boolean(node.text?.trim()) || ["src", "d", "points"].some((name) => node.attrs[name]);
+/** A short mark for a drawing. Drawings that `like` finds for each other have the same one. */
+export const markOf = (doc: CanvasDoc, node: LayerNode): string => hash(content(doc, node)).slice(0, 4);
 
 /** The artboards or the layer that `where` names: an ID, the name of artboards, or the name of a page. Empty if there is none. */
 export function scopeOf(doc: CanvasDoc, where: string): readonly string[] {
@@ -39,24 +48,26 @@ export function scopeOf(doc: CanvasDoc, where: string): readonly string[] {
   return named.length > 0 ? named : doc.pages.filter((item) => item.name === where).flatMap((item) => item.frameIds);
 }
 
+/** The layers of these artboards or layers, in document order. */
+export const layersIn = (doc: CanvasDoc, scope: readonly string[]): readonly LayerNode[] => scope.flatMap((id) => subtreeIds(doc.nodes, id)).map((id) => doc.nodes[id]!);
+
 /**
- * Every layer that fits `query`, in document order. A text alone is looked for in names and in shown words. `inside` replaces
- * `in`, and `whole` leaves out layers of which only a part of the name or text fits.
+ * Those of `layers` that fit `query`. A text alone is looked for in names and in shown words. `whole` leaves out layers of which
+ * only a part of the name or text fits. `in` and `nth` are up to the caller.
  */
-export function findLayers(doc: CanvasDoc, query: string | LayerQuery, { inside, whole = false }: { readonly inside?: string; readonly whole?: boolean } = {}): readonly LayerNode[] {
+export function matchLayers(doc: CanvasDoc, layers: readonly LayerNode[], query: string | LayerQuery, whole = false): readonly LayerNode[] {
   const wanted: LayerQuery & { readonly any?: string } = typeof query === "string" ? { any: query } : query;
-  const scope = inside !== undefined ? [inside] : wanted.in === undefined ? doc.pages.flatMap((page) => page.frameIds) : scopeOf(doc, wanted.in);
-  let layers: readonly LayerNode[] = scope.flatMap((id) => subtreeIds(doc.nodes, id)).map((id) => doc.nodes[id]!);
-  if (wanted.tag !== undefined) layers = layers.filter((node) => node.tag.toLowerCase() === wanted.tag!.trim().toLowerCase());
+  let found = layers;
+  if (wanted.tag !== undefined) found = found.filter((node) => node.tag.toLowerCase() === wanted.tag!.trim().toLowerCase());
   if (wanted.like !== undefined) {
     const model = isId(wanted.like) ? doc.nodes[wanted.like] : undefined;
     const same = model && content(doc, model);
-    layers = model ? layers.filter((node) => node.tag === model.tag && node.children.length === model.children.length && content(doc, node) === same) : [];
+    found = model ? found.filter((node) => node.tag === model.tag && node.children.length === model.children.length && content(doc, node) === same) : [];
   }
-  if (wanted.any !== undefined) layers = closest(layers, wanted.any, whole, ["name", "text"]);
-  if (wanted.name !== undefined) layers = closest(layers, wanted.name, whole, ["name"]);
-  if (wanted.text !== undefined) layers = closest(layers, wanted.text, whole, ["text"]);
-  return layers;
+  if (wanted.any !== undefined) found = closest(found, wanted.any, whole, ["name", "text"]);
+  if (wanted.name !== undefined) found = closest(found, wanted.name, whole, ["name"]);
+  if (wanted.text !== undefined) found = closest(found, wanted.text, whole, ["text"]);
+  return found;
 }
 
 export const pathOf = (doc: CanvasDoc, id: string) => ancestorsOf(doc, id).map((item) => item.name).reverse().join(" / ");

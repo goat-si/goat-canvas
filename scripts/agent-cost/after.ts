@@ -1,9 +1,9 @@
-import { COPY, FIX, WORD } from "./before.ts";
+import { COPY, FIX } from "./before.ts";
 import { details, main, NEW_BELL, NEW_SCREEN, root } from "./fixture.ts";
 import type { Flow, Tools } from "./meter.ts";
 
 /** The same five tasks with the tools of this folder, as `read_guide("short-edits")` teaches them. */
-const patch = async (tools: Tools, ops: readonly unknown[]) => (await tools.call("patch_layers", { ops })) as { created: string[]; found: { ids: string[] }[] };
+const patch = async (tools: Tools, ops: readonly unknown[]) => (await tools.call("patch_layers", { ops })) as { created: string[]; found: { id: string }[] };
 /** What an agent does not know it has to read. The page ID comes from the first look at the document. */
 const PAGE = "page-1";
 const use = (name: string) => `<use-layer name="${name}" in="Inbox"/>`;
@@ -23,8 +23,8 @@ function newScreen(): string {
 
 export const after: Readonly<Record<string, Flow>> = {
   async "change one word"(tools) {
-    const { found } = await patch(tools, [{ op: "update_text", find: { text: "That was quick", in: "Inbox, solved" }, text: WORD.new }]);
-    await tools.call("screenshot", { id: found[0]!.ids[0]!, pad: 40 });
+    const { found } = await patch(tools, [{ op: "update_text", find: { text: "That was quick", in: "Inbox, solved" }, old: "quick", text: "fast" }]);
+    await tools.call("screenshot", { id: found[0]!.id, pad: 40 });
   },
   async "copy a screen, change three places"(tools) {
     const { created } = await patch(tools, [

@@ -1,3 +1,5 @@
+import { markOf } from "./find.ts";
+import { nameFromText } from "./sanitizer.ts";
 import type { CanvasDoc, LayerNode } from "./types.ts";
 
 export interface OutlineOptions {
@@ -23,6 +25,8 @@ export interface Outline {
 }
 
 const LONG_TEXT = 80;
+/** How much of the words inside a closed layer is shown. The first that fits for all of them. */
+const PREVIEWS = [60, 25, 0];
 const LONG_VALUE = 160;
 const cut = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit).toWellFormed()}…+${text.length - limit}` : text);
 const encoder = new TextEncoder();
@@ -34,6 +38,17 @@ export function weigh(json: string): number {
   return Math.max(json.length, Math.ceil((encoder.encode(json).length * 4) / 7));
 }
 
+/** The largest number up to `limit` that passes. Each smaller one passes too. */
+function most(limit: number, passes: (count: number) => boolean): number {
+  let [good, bad] = [0, limit + 1];
+  while (bad - good > 1) {
+    const middle = Math.floor((good + bad) / 2);
+    if (passes(middle)) good = middle;
+    else bad = middle;
+  }
+  return good;
+}
+
 interface Row {
   readonly id: string;
   readonly head: string;
@@ -41,19 +56,43 @@ interface Row {
   readonly tail: string;
 }
 
-/** `id tag+12 {styles} Name 'text'`, where +12 means 12 layers inside that are not shown. */
-function toRow(doc: CanvasDoc, node: LayerNode, level: number, folded: number, styles: boolean): Row {
+/** The first words inside a layer that is not opened. */
+function preview(doc: CanvasDoc, node: LayerNode, limit: number): string {
+  if (limit === 0) return "";
+  const words: string[] = [];
+  let size = 0;
+  const visit = (id: string): boolean => {
+    const { text, children } = doc.nodes[id]!;
+    const shown = text?.replace(/\s+/g, " ").trim();
+    if (shown) {
+      words.push(shown);
+      size += shown.length + 3;
+    }
+    return size > limit || children.some(visit);
+  };
+  node.children.some(visit);
+  const all = words.join(" · ");
+  return all.length > limit ? `${all.slice(0, limit).toWellFormed()}…` : all;
+}
+
+/**
+ * `id tag+12 {styles} Name 'text'`, where +12 means 12 layers inside that are not shown. Everything that is no name or text is
+ * glued to the tag, because a name can look like anything. After `~` come the first words inside a closed layer.
+ */
+function toRow(doc: CanvasDoc, node: LayerNode, level: number, folded: number, styles: boolean, previews: number): Row {
   const text = node.text?.trim() ? node.text : undefined;
-  const isEcho = text !== undefined && text.replace(/\s+/g, " ").trim().startsWith(node.name);
+  const isEcho = text !== undefined && nameFromText(text) === node.name;
   const frame = doc.frames[node.id];
+  const first = folded > 0 ? preview(doc, node, previews) : "";
   const flags = [
-    folded > 0 ? `+${folded}` : "", node.component ? "!component" : "", node.instanceOf ? `!instance:${node.instanceOf}` : "", node.hidden ? "!hidden" : "", node.locked ? "!locked" : "",
+    node.tag === "svg" && node.name === "Drawing" && node.children.length > 0 ? `@${markOf(doc, node)}` : "",
+    folded > 0 ? `+${folded}` : "", node.component ? "!component" : "", node.instanceOf ? `!instance:${node.instanceOf}` : "", node.linkToArtboardId ? `!opens:${node.linkToArtboardId}` : "", node.hidden ? "!hidden" : "", node.locked ? "!locked" : "",
   ].join("");
   return {
     id: node.id,
     head: `${" ".repeat(level)}${node.id} ${node.tag}${flags}${frame ? ` ${frame.width}x${frame.height}@${frame.x},${frame.y} rev ${frame.rev}` : ""}`,
     css: styles ? Object.entries(node.styles).map(([name, value]) => `${name}:${cut(value, LONG_VALUE)}`).join(";") : "",
-    tail: `${isEcho ? "" : ` ${node.name}`}${text === undefined ? "" : ` '${cut(text, LONG_TEXT).replace(/\n/g, "\\n")}'`}`,
+    tail: `${isEcho ? "" : ` ${node.name}`}${text === undefined ? "" : ` '${cut(text, LONG_TEXT).replace(/\n/g, "\\n")}'`}${first ? ` ~'${first}'` : ""}`,
   };
 }
 
@@ -76,13 +115,14 @@ export function outline(doc: CanvasDoc, roots: readonly string[], options: Outli
   const { maxChars, styles = false, drawings = false } = options;
   const inside = (node: LayerNode) => (node.tag === "svg" && !drawings && !roots.includes(node.id) ? [] : node.children);
   const count = (id: string): number => inside(doc.nodes[id]!).reduce((sum, child) => sum + 1 + count(child), 0);
+  let previews = 0;
   const list = (isOpen: (id: string, level: number) => boolean): Row[] => {
     const rows: Row[] = [];
     const visit = (id: string, level: number) => {
       const node = doc.nodes[id]!;
       const children = inside(node);
       const open = children.length > 0 && isOpen(id, level);
-      rows.push(toRow(doc, node, level, children.length > 0 && !open ? count(id) : 0, styles));
+      rows.push(toRow(doc, node, level, children.length > 0 && !open ? count(id) : 0, styles, previews));
       if (open) for (const child of children) visit(child, level + 1);
     };
     for (const id of roots) visit(id, 0);
@@ -108,12 +148,18 @@ export function outline(doc: CanvasDoc, roots: readonly string[], options: Outli
       }
       // The first level is the whole answer to "what is in here". If it is too long, it comes in parts.
       if (open.size === 0) break;
+      // What is left goes to the words inside the closed layers first. Without names they are the only way to tell them apart.
+      previews = PREVIEWS.find((limit) => {
+        previews = limit;
+        return fits(list((id) => open.has(id)));
+      })!;
       // Several artboards are all shown to the same depth. Inside one, the room that is left goes to what still fits.
-      if (roots.length === 1) for (const id of next) {
-        open.add(id);
-        if (!fits(list((item) => open.has(item)))) open.delete(id);
-      }
-      return finish(list((id) => open.has(id)));
+      if (roots.length > 1) return finish(list((id) => open.has(id)));
+      const upTo = (count: number) => {
+        const some = new Set([...open, ...next.slice(0, count)]);
+        return list((id) => some.has(id));
+      };
+      return finish(upTo(most(next.length, (count) => fits(upTo(count)))));
     }
     depth = fits(list(() => false)) ? 1 : 0;
   }
@@ -122,12 +168,7 @@ export function outline(doc: CanvasDoc, roots: readonly string[], options: Outli
   const start = from === undefined ? 0 : rows.findIndex((row) => row.id === from);
   if (start < 0) return { text: "", shown: 0, total };
   // At least one line, so that going on always gets further.
-  let [end, tooMany] = [start + 1, rows.length + 1];
-  while (tooMany - end > 1) {
-    const middle = Math.floor((end + tooMany) / 2);
-    if (fits(rows.slice(start, middle))) end = middle;
-    else tooMany = middle;
-  }
+  const end = start + Math.max(1, most(rows.length - start, (count) => fits(rows.slice(start, start + count))));
   return { ...finish(rows.slice(start, end)), ...(end < rows.length ? { nextCursor: `${depth}:${rows[end]!.id}` } : {}) };
 
   function finish(shownRows: readonly Row[]): Outline {

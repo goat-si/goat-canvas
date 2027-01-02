@@ -23,8 +23,9 @@ export function readOutline(doc: CanvasDoc, head: Answer, roots: readonly string
   const room = Math.max(200, maxChars - sizeOf(head) - 260);
   const { text, shown, total, nextCursor } = outline(doc, roots, { ...options, maxChars: room });
   if (args.cursor !== undefined && shown === 0) throw new ToolError("not_found", "The cursor is out of date. Read again without it", { cursor: args.cursor });
+  if (shown === total) return { ...head, format: "outline", outline: text, shown, total, hint: args.styles ? "Everything: format tree" : "With styles: styles true. Everything: format tree" };
   const hint = nextCursor ? "More lines follow: pass nextCursor as cursor" : "+N means N layers inside that are not shown. Read one of them by its ID, or find a layer by name or text";
-  return { ...head, format: "outline", outline: text, shown, total, ...(shown < total ? { truncated: true, ...(nextCursor ? { nextCursor } : {}), hint } : {}) };
+  return { ...head, format: "outline", outline: text, shown, total, truncated: true, ...(nextCursor ? { nextCursor } : {}), hint };
 }
 
 export function readBrief(doc: CanvasDoc, head: Answer, id: string, maxChars: number | undefined): Answer {
@@ -38,20 +39,26 @@ export function readBrief(doc: CanvasDoc, head: Answer, id: string, maxChars: nu
 
 const number = (value: number) => Math.round(value * 100) / 100;
 
-export function listFrames(doc: CanvasDoc, head: Answer, ids: readonly string[], describe: (id: string) => Answer, cursor: string | undefined): Answer {
+export function listFrames(doc: CanvasDoc, head: Answer, ids: readonly string[], manyPages: boolean, describe: (id: string) => Answer, cursor: string | undefined, full: boolean): Answer {
   const start = cursor === undefined ? 0 : ids.indexOf(cursor);
   if (start < 0) throw new ToolError("not_found", "The cursor is out of date. List the artboards again without it", { cursor });
   const rest = ids.slice(start);
+  if (full) return { ...head, frames: rest.map(describe) };
   const short = (id: string): Answer => {
     const { x, y, width, height, rev } = doc.frames[id]!;
-    return { id, name: clip(doc.nodes[id]!.name, 60), x: number(x), y: number(y), width, height, rev };
+    return { id, name: clip(doc.nodes[id]!.name, 60), ...(manyPages ? { pageId: doc.frames[id]!.pageId } : {}), x: number(x), y: number(y), width, height, rev };
   };
-  return firstThatFits([
+  const line = (id: string) => `${id} ${doc.frames[id]!.width}x${doc.frames[id]!.height}@${number(doc.frames[id]!.x)},${number(doc.frames[id]!.y)} rev ${doc.frames[id]!.rev}${manyPages ? ` on ${doc.frames[id]!.pageId}` : ""} ${clip(doc.nodes[id]!.name, 60)}`;
+  const total = ids.length;
+  // A list that is not whole never stands under `frames`, so that code which goes through it fails instead of missing some.
+  const whole = cursor !== undefined ? [] : [
     () => ({ ...head, frames: rest.map(describe) }),
-    () => ({ ...head, frames: rest.map(short) }),
+    () => ({ ...head, frames: rest.map(short), total, truncated: true, hint: "Short rows, without the number of layers, hidden and locked. full: true gives everything" }),
+  ];
+  return firstThatFits([...whole,
     () => asManyAsFit(rest, (shown) => ({
-      ...head, frames: shown.map(short), total: ids.length,
-      ...(shown.length < rest.length ? { truncated: true, nextCursor: rest[shown.length], hint: "More artboards follow: pass nextCursor as cursor" } : {}),
+      ...head, lines: shown.map(line).join("\n"), total,
+      ...(shown.length < rest.length ? { truncated: true, nextCursor: rest[shown.length], hint: "More artboards follow: pass nextCursor as cursor, or full: true for all of them as frames" } : { hint: "full: true gives them as frames" }),
     })),
   ]);
 }
@@ -90,11 +97,8 @@ export function foundLayers(doc: CanvasDoc, found: readonly Hit[], needle: strin
     () => asManyAsFit(found.slice(0, 200), (shown) => ({
       total: found.length,
       byFrame: Object.fromEntries(counts().slice(0, 12).map((frame) => [frame.frameId, { ...frame, frameName: clip(frame.frameName, 40) }])),
-      layers: shown.map(short),
-      ...(shown.length < found.length || counts().length > 12 ? { truncated: true, frames: counts().length, hint: "Narrow it with frameId, tag or more words, or pass limit" } : {}),
+      layers: shown.map(short), truncated: true, frames: counts().length,
+      hint: `Short rows${shown.length < found.length ? ", and not all" : ""}. Narrow it with frameId, tag or more words, or pass limit for whole rows`,
     })),
   ]);
 }
-
-/** Long lists in answers to changes say how long they are. The first names are enough to go on. */
-export const capped = (name: string, items: readonly string[], limit = 20): Answer => (items.length > limit ? { [name]: items.slice(0, 5), [`${name}Total`]: items.length } : { [name]: items });

@@ -4,7 +4,7 @@ import { reactComponents, type ReactComponent } from "./reactComponents.ts";
 import { repairTree } from "./history.ts";
 import { createDoc } from "./pages.ts";
 import { parseComment, parseFrame, parseIndex, serializeComment, serializeFrame, serializeIndex } from "./records.ts";
-import { isSvgTag, isVoidTag, scopeValue } from "./sanitizer.ts";
+import { isSvgTag, isVoidTag, nameFromText, scopeValue } from "./sanitizer.ts";
 import { toTailwind } from "./tailwind.ts";
 import { checkTokenLimit, referencesToVars, resolveStyleTokens, resolveSvgAttrs, sanitizeTokens, styleTokensToVars, tokensToCss, usedTokens } from "./tokens.ts";
 import { ancestorsOf, rootIdOf } from "./tree.ts";
@@ -235,19 +235,24 @@ export function exportReactTailwind(doc: CanvasDoc, id: string, options: ExportC
 }
 
 /**
- * The shortest HTML that gives the same layers when it is sent back to `insert` or `replace`. Styles are those that a layer
- * sets itself, names are kept, and each drawing and each instance is a reference to the one that is there.
+ * The shortest HTML that gives the same layers when it is sent back to `replace`. Styles are those that a layer sets itself, names
+ * are kept, and each drawing, component and instance is a reference to the one that is there. What HTML cannot say stands in a
+ * comment in front of the layer. It stays with the layer as long as its tag and name do.
  */
 export function exportBriefHtml(doc: CanvasDoc, id: string): string {
   const { node: top } = target(doc, id);
   const write = (node: LayerNode): string => {
-    if (node !== top && (node.tag === "svg" || node.instanceOf)) return `<use-layer id="${node.id}"/>`;
+    const state = [node.hidden ? "hidden" : "", node.locked ? "locked" : "", node.linkToArtboardId ? `opens ${node.linkToArtboardId}` : ""].filter(Boolean).join(", ");
+    const note = state ? `<!--${state}-->` : "";
+    if (node !== top && (node.tag === "svg" || node.instanceOf || node.component)) return `${note}<use-layer id="${node.id}"/>`;
     const text = node.text ?? "";
-    const isEcho = text.trim() !== "" && text.replace(/\s+/g, " ").trim().startsWith(node.name);
+    const isEcho = text.trim() !== "" && nameFromText(text) === node.name;
+    // Blanks that HTML would fold stand in an attribute.
+    const isPlain = node.tag === "pre" || node.tag === "textarea" || node.children.length > 0 || text === text.replace(/\s+/g, " ").trim();
     const style = Object.entries(node.styles).map(([name, value]) => `${name}:${value}`).join(";");
     const attrs = Object.entries(node.attrs).map(([name, value]) => ` ${name}="${escapeAttr(value)}"`).join("");
-    const open = `<${node.tag}${isEcho || node.attrs["aria-label"] === node.name ? "" : ` data-name="${escapeAttr(node.name)}"`}${attrs}${style ? ` style="${escapeAttr(style)}"` : ""}`;
-    return isVoidTag(node.tag) ? `${open}>` : `${open}>${node.children.length > 0 ? node.children.map((child) => write(doc.nodes[child]!)).join("") : escapeText(text)}</${node.tag}>`;
+    const open = `${note}<${node.tag}${isEcho || node.attrs["aria-label"] === node.name ? "" : ` data-name="${escapeAttr(node.name)}"`}${attrs}${style ? ` style="${escapeAttr(style)}"` : ""}${isPlain ? "" : ` data-text="${escapeAttr(text).replace(/\n/g, "&#10;")}"`}`;
+    return isVoidTag(node.tag) ? `${open}>` : `${open}>${node.children.length > 0 ? node.children.map((child) => write(doc.nodes[child]!)).join("") : isPlain ? escapeText(text) : ""}</${node.tag}>`;
   };
   return write(top);
 }

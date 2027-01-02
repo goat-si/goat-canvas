@@ -180,7 +180,9 @@ export interface LoosePatchOp {
 export interface PatchResult {
   readonly doc: CanvasDoc;
   /** What `find` led to, by the place of the operation in the batch. */
-  readonly found?: readonly { readonly op: number; readonly ids: readonly string[] }[];
+  readonly found?: readonly { readonly op: number; readonly ids: readonly string[]; /** Others of which only a part fits. */ readonly similar?: number }[];
+  /** Things worth knowing that are no mistakes, one readable line each. */
+  readonly notes?: readonly string[];
   /** Old and new IDs of each duplicate, by the place of the operation in the batch. */
   readonly copies?: readonly { readonly op: number; readonly ids: ReadonlyMap<string, string> }[];
   /** Everything the sanitizer removed, one readable line each. */
